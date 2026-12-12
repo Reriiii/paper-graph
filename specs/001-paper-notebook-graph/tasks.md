@@ -73,7 +73,7 @@ integration tests in `crates/<name>/tests/`, dev automation in `xtask/`, test da
 - [X] T026 Implement the server entry point: parse CLI (`serve` default, hidden `extract <file>` subcommand placeholder), load config, install the ring provider, open the store, wire `Metered` OpenAI clients and the `UsageSink` adapter, build the Axum router (Leptos routes, static assets, guard), and bind `127.0.0.1` only, in `crates/web/src/main.rs` · tier:complex
 - [X] T027 [P] Implement the app shell: router with every route from `contracts/ui-routes.md` (placeholder pages), navigation layout, banner component for model/budget/key status, base styles, in `crates/web/src/app.rs`, `crates/web/src/pages/mod.rs`, `crates/web/src/components/banner.rs`, `crates/web/style/main.css` · tier:standard
 - [X] T028 [P] Implement safe Markdown rendering (pulldown-cmark, all raw HTML escaped) with a hook that turns `[S#]` markers into citation chips, with tests showing that `<script>` in input renders as text, in `crates/web/src/components/markdown.rs` (contracts/answer-format.md §3.5) · tier:standard
-- [ ] T029 [P] Create integration-test support (temp data dir, in-process router with stub model, stub embedder and fixture scholarly source, `oneshot` helpers that set a valid Host header) in `crates/web/tests/support/mod.rs` · tier:standard
+- [X] T029 [P] Create integration-test support (temp data dir, in-process router with stub model, stub embedder and fixture scholarly source, `oneshot` helpers that set a valid Host header) in `crates/web/tests/support/mod.rs` · tier:standard
 
 **Checkpoint**: Foundation ready. `cargo xtask check` passes. User story work can begin.
 
