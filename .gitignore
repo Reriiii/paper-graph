@@ -1,0 +1,41 @@
+# --- Secrets & local config ---
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+*.pem
+*.key
+
+# --- Local corpus & derived indexes (NotebookLM-style app data) ---
+# Uploaded source documents, extracted text, embeddings / vector stores, caches.
+data/
+uploads/
+storage/
+*.sqlite
+*.sqlite3
+*.db
+chroma/
+.lancedb/
+*.faiss
+
+# --- Rust ---
+# Build output. Cargo.lock IS committed (this is an application workspace).
+target/
+**/*.rs.bk
+*.pdb
+# Frontend build output (Trunk / Leptos / Dioxus)
+dist/
+pkg/
+# Coverage (cargo-llvm-cov / tarpaulin)
+lcov.info
+tarpaulin-report.html
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+.claude/*
+.agents/*
