@@ -19,6 +19,7 @@ directories = "6"
 insta = "1"
 leptos = "0.8"
 leptos_axum = "0.8"
+leptos_meta = "0.8"
 leptos_router = "0.8"
 pdf_oxide = { version = "0.3", default-features = false }
 proptest = "1"
