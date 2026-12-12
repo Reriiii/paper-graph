@@ -49,9 +49,20 @@ impl Default for Limits {
     }
 }
 
+/// Untrusted title/author/year from the PDF information dictionary (all optional).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PdfInfo {
+    pub title: Option<String>,
+    pub author: Option<String>,
+    pub year: Option<i32>,
+}
+
 /// A paper in reading order, retaining page boundaries for citations.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedDocument {
+    /// Document information dictionary fields, used as the last metadata fallback (T051 fills it).
+    #[serde(default)]
+    pub info: PdfInfo,
     /// Number of pages in the original PDF.
     pub page_count: u32,
     /// All pages, including those without text.
@@ -226,6 +237,7 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
     }
     let reference_start = last_reference_heading(&pages);
     Ok(ExtractedDocument {
+        info: PdfInfo::default(),
         page_count,
         pages,
         reference_start,

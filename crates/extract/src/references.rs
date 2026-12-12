@@ -566,6 +566,7 @@ mod tests {
             kind: BlockKind::Body,
         };
         let doc = ExtractedDocument {
+            info: Default::default(),
             page_count: 2,
             reference_start: Some(BlockRef { page: 1, block: 1 }),
             pages: vec![
@@ -605,6 +606,7 @@ mod tests {
     #[test]
     fn section_truncates_at_utf8_boundary() {
         let doc = ExtractedDocument {
+            info: Default::default(),
             page_count: 1,
             reference_start: Some(BlockRef { page: 1, block: 0 }),
             pages: vec![ExtractedPage {
