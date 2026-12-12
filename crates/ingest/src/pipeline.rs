@@ -43,7 +43,9 @@ pub struct ExtractConfig {
     pub timeout: Duration,
 }
 
-trait Extractor: Send + Sync {
+/// PDF extraction boundary. Production pipelines default to a child process.
+pub trait Extractor: Send + Sync {
+    /// Read one document under the configured limits.
     fn extract<'a>(
         &self,
         config: &'a ExtractConfig,
@@ -169,6 +171,13 @@ impl Pipeline {
             extracted_dir,
             chunk_config,
         }
+    }
+
+    /// Substitute an extractor, for example to process offline fixtures in tests.
+    #[must_use]
+    pub fn with_extractor(mut self, extractor: impl Extractor + 'static) -> Self {
+        self.extractor = Box::new(extractor);
+        self
     }
 
     /// Persist one stage and return its successor, or [`None`] after connection.
