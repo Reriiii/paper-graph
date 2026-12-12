@@ -1,11 +1,142 @@
-body {
-    margin: 0;
+:root {
+    color: #20262e;
+    background: #f8f9fb;
     font-family: system-ui, sans-serif;
-    line-height: 1.5;
+    line-height: 1.6;
+    --content-width: 64rem;
+    --gutter: clamp(1rem, 4vw, 2rem);
+    --border: #d6dce5;
+    --link: #174d86;
+    --muted: #505965;
 }
 
-main {
-    max-width: 48rem;
+body {
+    margin: 0;
+}
+
+a {
+    color: var(--link);
+    text-underline-offset: 0.18em;
+}
+
+:focus-visible {
+    outline: 3px solid var(--link);
+    outline-offset: 3px;
+}
+
+h1,
+h2 {
+    margin-block: 0 0.5rem;
+    line-height: 1.2;
+}
+
+h1 {
+    font-size: clamp(1.875rem, 5vw, 2.5rem);
+}
+
+h2 {
+    font-size: 1.5rem;
+}
+
+p {
+    max-width: 65ch;
+    margin-block: 0 1rem;
+}
+
+.site-header {
+    background: #fff;
+    border-bottom: 1px solid var(--border);
+}
+
+.site-nav,
+.site-main {
+    max-width: var(--content-width);
     margin-inline: auto;
-    padding: 3rem 1.5rem;
+    padding-inline: var(--gutter);
+}
+
+.site-nav {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding-block: 0.9rem;
+}
+
+.site-name {
+    color: inherit;
+    font-size: 1.25rem;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+.site-name:hover {
+    text-decoration: underline;
+}
+
+.site-main {
+    padding-block: clamp(2rem, 6vw, 4rem);
+}
+
+.topic-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5rem;
+    margin-block: 1.25rem 2rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.topic-tabs a {
+    padding: 0.5rem 0.85rem;
+    border-bottom: 3px solid transparent;
+    text-decoration: none;
+}
+
+.topic-tabs a:hover {
+    background: #eaf1f9;
+    text-decoration: underline;
+}
+
+.topic-tabs a[aria-current="page"] {
+    border-bottom-color: currentColor;
+    font-weight: 700;
+}
+
+.page-story {
+    color: var(--muted);
+    font-size: 0.875rem;
+}
+
+.status-banner {
+    margin-block-end: 1.5rem;
+    padding: 0.75rem 1rem;
+    border: 1px solid #aa701e;
+    border-radius: 0.5rem;
+    color: #513109;
+    background: #fff4d8;
+}
+
+.status-banner ul {
+    margin: 0;
+    padding-inline-start: 1.25rem;
+}
+
+.cite-chip {
+    display: inline-block;
+    padding: 0.05em 0.5em;
+    border: 1px solid #9cb3ce;
+    border-radius: 0.4em;
+    color: var(--link);
+    background: #eaf1f9;
+    font: inherit;
+    font-size: 0.875em;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.cite-chip:hover {
+    background: #dbe8f6;
+    text-decoration: underline;
 }
