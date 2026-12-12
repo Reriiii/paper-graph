@@ -53,6 +53,12 @@ fn main() -> ExitCode {
 }
 
 fn check(workspace_root: &Path) -> ExitCode {
+    // Extraction tests read the git-ignored generated PDFs; regenerate them (deterministic).
+    println!("==> cargo xtask fixtures");
+    if let Err(error) = fixtures::generate(workspace_root, false) {
+        eprintln!("check could not generate PDF fixtures ({error})");
+        return ExitCode::FAILURE;
+    }
     let cargo = match env::var_os("CARGO") {
         Some(cargo) => cargo,
         None => OsString::from("cargo"),
