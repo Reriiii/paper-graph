@@ -1055,6 +1055,7 @@ version = "0.1.0"
 dependencies = [
  "domain",
  "pdf_oxide",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
