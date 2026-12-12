@@ -1,5 +1,7 @@
 //! Development automation for the paper-graph workspace.
 
+mod fixtures;
+
 use std::env;
 use std::ffi::OsString;
 use std::path::Path;
@@ -8,31 +10,49 @@ use std::process::{self, ExitCode};
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Check,
+    Fixtures { encrypted_sample: bool },
     Usage,
 }
 
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Command {
     match args.next() {
         Some(subcommand) if subcommand == "check" && args.next().is_none() => Command::Check,
+        Some(subcommand) if subcommand == "fixtures" => match args.next() {
+            None => Command::Fixtures {
+                encrypted_sample: false,
+            },
+            Some(flag) if flag == "--encrypted-sample" && args.next().is_none() => {
+                Command::Fixtures {
+                    encrypted_sample: true,
+                }
+            }
+            _ => Command::Usage,
+        },
         _ => Command::Usage,
     }
 }
 
 fn main() -> ExitCode {
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     match parse_args(env::args_os().skip(1)) {
-        Command::Check => check(),
+        Command::Check => check(&workspace_root),
+        Command::Fixtures { encrypted_sample } => {
+            match fixtures::generate(&workspace_root, encrypted_sample) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("could not generate PDF fixtures: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Usage => {
-            eprintln!("Usage: cargo xtask check");
+            eprintln!("Usage: cargo xtask check\n       cargo xtask fixtures [--encrypted-sample]");
             ExitCode::from(2)
         }
     }
 }
 
-fn check() -> ExitCode {
-    let Some(workspace_root) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() else {
-        eprintln!("could not determine the workspace root");
-        return ExitCode::FAILURE;
-    };
+fn check(workspace_root: &Path) -> ExitCode {
     let cargo = match env::var_os("CARGO") {
         Some(cargo) => cargo,
         None => OsString::from("cargo"),
@@ -112,8 +132,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_fixtures_subcommand_and_encrypted_sample_flag() {
+        for (args, encrypted_sample) in [
+            (&["fixtures"][..], false),
+            (&["fixtures", "--encrypted-sample"][..], true),
+        ] {
+            assert_eq!(
+                parse_args(args.iter().copied().map(OsString::from)),
+                Command::Fixtures { encrypted_sample }
+            );
+        }
+    }
+
+    #[test]
     fn prints_usage_for_missing_help_unknown_or_extra_arguments() {
-        let cases: &[&[&str]] = &[&[], &["--help"], &["unknown"], &["check", "--extra"]];
+        let cases: &[&[&str]] = &[
+            &[],
+            &["--help"],
+            &["unknown"],
+            &["check", "--extra"],
+            &["fixtures", "--extra"],
+            &["fixtures", "--encrypted-sample", "--extra"],
+        ];
         for &args in cases {
             let command = parse_args(args.iter().copied().map(OsString::from));
             assert_eq!(command, Command::Usage, "arguments {args:?}");
