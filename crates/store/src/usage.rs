@@ -11,7 +11,10 @@ use domain::{
 use rusqlite::{Connection, params};
 use time::{OffsetDateTime, SignedDuration, UtcDateTime};
 
-use crate::db::{Db, StoreError};
+use crate::{
+    db::{Db, StoreError},
+    timestamp,
+};
 
 /// One model call and its cost as estimated at the time of the call.
 #[derive(Debug, Clone)]
@@ -60,7 +63,7 @@ impl UsageRepo {
             i64::try_from(record.output_tokens).map_err(|_| StoreError::Corrupt {
                 what: "output token count exceeds the SQLite integer range".to_owned(),
             })?;
-        let at = timestamp(record.at)?;
+        let at = timestamp::encode(record.at)?;
 
         self.db
             .call(move |db| {
@@ -93,7 +96,10 @@ impl UsageRepo {
         month_start: OffsetDateTime,
         month_end: OffsetDateTime,
     ) -> Result<f64, StoreError> {
-        let (start, end) = (timestamp(month_start)?, timestamp(month_end)?);
+        let (start, end) = (
+            timestamp::encode(month_start)?,
+            timestamp::encode(month_end)?,
+        );
         self.db
             .call(move |db| range_total_usd(db, &start, &end))
             .await
@@ -113,7 +119,7 @@ impl UsageRepo {
         start: OffsetDateTime,
         end: OffsetDateTime,
     ) -> Result<(Vec<TopicUsage>, Vec<OperationUsage>, f64), StoreError> {
-        let (start, end) = (timestamp(start)?, timestamp(end)?);
+        let (start, end) = (timestamp::encode(start)?, timestamp::encode(end)?);
         self.db
             .call(move |db| {
                 let transaction = db.transaction()?;
@@ -147,24 +153,6 @@ pub fn month_bounds(now: OffsetDateTime) -> (OffsetDateTime, OffsetDateTime) {
         start,
         start.saturating_add(SignedDuration::days(days_in_month)),
     )
-}
-
-fn timestamp(at: OffsetDateTime) -> Result<String, StoreError> {
-    let utc = at.checked_to_utc().ok_or_else(|| StoreError::Corrupt {
-        what: "usage timestamp is outside the representable UTC range".to_owned(),
-    })?;
-    if !(0..=9999).contains(&utc.year()) {
-        return Err(StoreError::Corrupt {
-            what: "usage timestamp requires a four-digit UTC year".to_owned(),
-        });
-    }
-
-    // Fixed-width RFC 3339 preserves nanosecond precision and SQLite text index ordering.
-    let (hour, minute, second, nanosecond) = utc.as_hms_nano();
-    Ok(format!(
-        "{}T{hour:02}:{minute:02}:{second:02}.{nanosecond:09}Z",
-        utc.date()
-    ))
 }
 
 fn valid_cost(cost: f64) -> Result<f64, StoreError> {

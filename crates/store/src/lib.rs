@@ -14,5 +14,6 @@ pub mod papers;
 pub mod passages;
 pub mod references;
 pub mod scholar_cache;
+pub mod timestamp;
 pub mod topics;
 pub mod usage;

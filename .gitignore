@@ -39,3 +39,5 @@ Thumbs.db
 
 .claude/*
 .agents/*
+# Generated test PDFs (cargo xtask fixtures): large, reproducible, never committed
+fixtures/pdf/generated/
