@@ -30,6 +30,9 @@ pub struct TopicSummary {
     /// When the topic was last updated, encoded as RFC 3339.
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+    /// The optional description entered by the user.
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 /// Bibliographic metadata and ingestion state for a library entry.
@@ -490,12 +493,31 @@ mod tests {
             name: TopicName::new("Attention")?,
             paper_count: 2,
             updated_at: OffsetDateTime::parse(timestamp, &Rfc3339)?,
+            description: Some("Research on attention.".into()),
         };
 
         assert_eq!(
             round_trip(&topic)?,
-            json!({"id": 1, "name": "Attention", "paper_count": 2, "updated_at": timestamp})
+            json!({
+                "id": 1,
+                "name": "Attention",
+                "paper_count": 2,
+                "updated_at": timestamp,
+                "description": "Research on attention."
+            })
         );
+        Ok(())
+    }
+
+    #[test]
+    fn topic_summary_accepts_older_payload_without_description() -> serde_json::Result<()> {
+        let topic: TopicSummary = from_value(json!({
+            "id": 1,
+            "name": "Attention",
+            "paper_count": 2,
+            "updated_at": "2026-12-12T01:02:03Z"
+        }))?;
+        assert_eq!(topic.description, None);
         Ok(())
     }
 

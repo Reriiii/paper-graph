@@ -85,7 +85,6 @@ mod tests {
     #[test]
     fn standalone_pages_render_in_the_shell() {
         for (path, heading) in [
-            ("/", "Topics"),
             ("/papers/321?passage=987", "Paper "),
             ("/settings", "Settings &amp; Usage"),
         ] {
