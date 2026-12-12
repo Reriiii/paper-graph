@@ -282,6 +282,21 @@ pub struct ReqwestFetch {
     client: reqwest::Client,
 }
 
+// Share connection policy while letting each transport set its own deadlines.
+fn public_https_client() -> reqwest::ClientBuilder {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[expect(deprecated, reason = "R5 selects ring for Windows build compatibility")]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+
+    reqwest::Client::builder()
+        .user_agent(concat!("paper-graph/", env!("CARGO_PKG_VERSION")))
+        .https_only(true)
+        .no_proxy()
+        .redirect(Policy::none())
+        .dns_resolver(PublicDns)
+}
+
 impl ReqwestFetch {
     /// Builds a shared HTTP client with the application's generic User-Agent.
     ///
@@ -289,18 +304,8 @@ impl ReqwestFetch {
     ///
     /// Returns [`ScholarError::Unavailable`] if the HTTP client cannot be built.
     pub fn new() -> Result<Self, ScholarError> {
-        if rustls::crypto::CryptoProvider::get_default().is_none() {
-            #[expect(deprecated, reason = "R5 selects ring for Windows build compatibility")]
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        }
-
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("paper-graph/", env!("CARGO_PKG_VERSION")))
+        let client = public_https_client()
             .timeout(Duration::from_secs(30))
-            .https_only(true)
-            .no_proxy()
-            .redirect(Policy::none())
-            .dns_resolver(PublicDns)
             .build()
             .map_err(|_| ScholarError::Unavailable {
                 reason: "could not initialize the scholarly HTTP client".to_owned(),
@@ -380,12 +385,23 @@ fn is_public_address(ip: IpAddr) -> bool {
                 && !ip.is_loopback()
                 && !ip.is_link_local()
                 && !ip.is_multicast()
-                && !ip.is_broadcast()
-                && !matches!(ip.octets(), [0, ..] | [100, 64..=127, ..])
+                && !ip.is_documentation()
+                && !matches!(
+                    ip.octets(),
+                    [0 | 240..=255, ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 88, 99, _]
+                        | [198, 18..=19, ..]
+                )
         }
-        // Require global unicast, excluding the 6to4 transition prefix.
+        // Exclude special assignments, documentation and 6to4 from global unicast.
         IpAddr::V6(ip) => {
-            matches!(ip.segments(), [prefix @ 0x2000..=0x3fff, ..] if prefix != 0x2002)
+            matches!(ip.segments(), [0x2000..=0x3fff, ..])
+                && !matches!(
+                    ip.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, 0..=0xfff, ..]
+                )
         }
     }
 }

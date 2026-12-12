@@ -8,6 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
+bytes = "1"
 domain = { path = "../domain" }
 futures = { workspace = true }
 quick-xml = { workspace = true }
@@ -15,10 +16,13 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+url = "2"
 
 [dev-dependencies]
 serde_json = { workspace = true }
