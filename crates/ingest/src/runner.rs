@@ -179,6 +179,7 @@ type Joined = Result<(Id, StageResult), JoinError>;
 mod tests {
     use super::*;
     use crate::{
+        embed::EmbedConfig,
         metadata::MetadataResolver,
         pipeline::{ExtractConfig, Extractor},
     };
@@ -191,14 +192,15 @@ mod tests {
         subprocess::ChildCommand,
     };
     use futures::future::BoxFuture;
-    use llm::stub::StubLanguageModel;
+    use llm::stub::{HashEmbedder, StubLanguageModel};
     use scholar::fixture::FixtureScholarlySource;
     use std::{
         path::Path,
         sync::atomic::{AtomicUsize, Ordering::SeqCst},
     };
     use store::{
-        authors::AuthorRepo, db::Db, files::FileStore, papers::NewPaper, passages::PassageRepo,
+        authors::AuthorRepo, db::Db, embedding::EMBEDDING_DIMS, files::FileStore, papers::NewPaper,
+        passages::PassageRepo,
     };
     use tokio::sync::oneshot;
 
@@ -273,6 +275,10 @@ mod tests {
                 AuthorRepo::new(db.clone()),
                 dir.path().join("extracted"),
                 Default::default(),
+                Arc::new(HashEmbedder),
+                EmbedConfig {
+                    model: "stub".into(),
+                },
             )
             .with_extractor(fake);
             let (tx, events) = broadcast::channel(32);
@@ -347,12 +353,12 @@ mod tests {
             PaperRepo::new(lib.db.clone()).get(paper).await?.status,
             PaperStatus::Ready
         );
-        assert!(
-            !PassageRepo::new(lib.db.clone())
-                .for_paper(paper)
-                .await?
-                .is_empty()
-        );
+        let passages = PassageRepo::new(lib.db.clone()).for_paper(paper).await?;
+        assert!(passages.iter().any(|passage| !passage.is_reference));
+        for passage in passages {
+            let expected = (!passage.is_reference).then_some(EMBEDDING_DIMS);
+            assert_eq!(passage.embedding.as_ref().map(Vec::len), expected);
+        }
         assert!(stop.send(()).is_ok());
         timeout(WAIT, worker).await??;
         Ok(())

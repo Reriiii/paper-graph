@@ -17,6 +17,7 @@ use extract::{
     subprocess::{ChildCommand, extract_isolated},
 };
 use futures::future::BoxFuture;
+use llm::traits::Embedder;
 use store::{
     authors::AuthorRepo,
     db::StoreError,
@@ -30,6 +31,7 @@ use tokio::task::spawn_blocking;
 
 use crate::{
     chunk::{self, ChunkConfig, ChunkError},
+    embed::{EmbedConfig, embed_paper},
     metadata::MetadataResolver,
 };
 
@@ -86,6 +88,20 @@ pub enum StageError {
     /// Passage splitting failed.
     #[error(transparent)]
     Chunk(#[from] ChunkError),
+    /// A passage exceeds the embedding batch token budget.
+    #[error("A passage in this paper is too long to embed.")]
+    EmbeddingInputTooLong,
+    /// The budget guard stopped a paid embedding call.
+    #[error(
+        "The monthly AI budget has been reached. Retry when more budget is available to resume processing."
+    )]
+    EmbeddingBudgetExceeded,
+    /// The configured embedding service could not be used.
+    #[error("The embedding service isn't available. Check the OpenAI key and retry.")]
+    EmbeddingUnavailable,
+    /// The provider response did not match the requested batch shape.
+    #[error("The embedding service returned invalid results. Retry to continue processing.")]
+    InvalidEmbeddings,
     /// A storage or worker operation failed.
     #[error("Something went wrong while processing this paper. Retry to try again.")]
     Processing,
@@ -142,6 +158,8 @@ pub struct Pipeline {
     authors: AuthorRepo,
     extracted_dir: PathBuf,
     chunk_config: ChunkConfig,
+    embedder: Arc<dyn Embedder>,
+    embed_config: EmbedConfig,
 }
 
 impl Pipeline {
@@ -159,6 +177,8 @@ impl Pipeline {
         authors: AuthorRepo,
         extracted_dir: PathBuf,
         chunk_config: ChunkConfig,
+        embedder: Arc<dyn Embedder>,
+        embed_config: EmbedConfig,
     ) -> Self {
         Self {
             papers,
@@ -170,6 +190,8 @@ impl Pipeline {
             authors,
             extracted_dir,
             chunk_config,
+            embedder,
+            embed_config,
         }
     }
 
@@ -184,7 +206,7 @@ impl Pipeline {
     /// Missing or damaged cached text restarts extraction so a retry can rebuild it.
     ///
     /// # Errors
-    /// Returns [`StageError`] for missing PDFs, extraction, chunking or persistence failures.
+    /// Returns [`StageError`] for missing PDFs or failed extraction, chunking, embedding, or persistence.
     pub async fn run(
         &self,
         paper: PaperId,
@@ -215,8 +237,17 @@ impl Pipeline {
                 self.passages.replace_for_paper(paper, passages).await?;
                 Embed
             }
-            // US2 and US3 will populate these stages.
-            Embed => References,
+            Embed => {
+                embed_paper(
+                    self.embedder.as_ref(),
+                    &self.passages,
+                    paper,
+                    &self.embed_config,
+                )
+                .await?;
+                References
+            }
+            // Further stages will be populated by later tasks.
             References => Connect,
             Connect => return Ok(None),
         };
@@ -330,7 +361,7 @@ mod tests {
     use super::*;
     use domain::enums::{JobStage::*, PaperStatus};
     use extract::pdf::extract_pdf;
-    use llm::stub::StubLanguageModel;
+    use llm::stub::{HashEmbedder, StubLanguageModel};
     use scholar::fixture::FixtureScholarlySource;
     use store::{db::Db, papers::NewPaper};
 
@@ -394,6 +425,10 @@ mod tests {
             AuthorRepo::new(db),
             root.join("extracted"),
             ChunkConfig::default(),
+            Arc::new(HashEmbedder),
+            EmbedConfig {
+                model: "test".into(),
+            },
         );
         pipeline.extractor = Box::new(FixtureExtractor);
         Ok((pipeline, paper))
