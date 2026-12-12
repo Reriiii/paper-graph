@@ -1055,6 +1055,10 @@ version = "0.1.0"
 dependencies = [
  "domain",
  "pdf_oxide",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -3178,7 +3182,15 @@ name = "scholar"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "futures",
+ "quick-xml",
+ "reqwest",
+ "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
