@@ -297,7 +297,8 @@ fn surname(text: &str) -> Option<&str> {
     last
 }
 
-fn identifiers(text: &str) -> (Option<Doi>, Option<ArxivId>) {
+/// Find the first DOI and arXiv ID, requiring an arXiv cue for bare modern IDs.
+pub fn identifiers(text: &str) -> (Option<Doi>, Option<ArxivId>) {
     let mut doi = None;
     let mut arxiv = None;
     let mut bare = None;

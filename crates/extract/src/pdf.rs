@@ -57,10 +57,86 @@ pub struct PdfInfo {
     pub year: Option<i32>,
 }
 
+/// Reject blank or oversized titles, common placeholders, Word export labels
+/// and document filenames. Other titles retain their original spelling.
+pub fn usable_pdf_title(title: &str) -> bool {
+    let title = title.trim();
+    if title.is_empty() || title.chars().nth(500).is_some() {
+        return false;
+    }
+    let lower = title.to_ascii_lowercase();
+    !matches!(
+        lower.as_str(),
+        "untitled" | "document" | "unknown" | "no title"
+    ) && !lower.starts_with("microsoft word -")
+        && ![".doc", ".docx", ".pdf", ".tex"]
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+}
+
+fn info_text(bytes: &[u8]) -> Option<String> {
+    // Bound decoding even for huge dictionary values (four bytes per scalar plus BOM).
+    if bytes.len() > 2003 {
+        return None;
+    }
+    let text = if let Some(bytes) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        let (pairs, tail) = bytes.as_chunks::<2>();
+        if !tail.is_empty() {
+            return None;
+        }
+        char::decode_utf16(pairs.iter().copied().map(u16::from_be_bytes))
+            .collect::<Result<String, _>>()
+            .ok()?
+    } else if let Some(bytes) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+        std::str::from_utf8(bytes).ok()?.to_owned()
+    } else {
+        bytes
+            .iter()
+            .copied()
+            .map(|byte| match byte {
+                // The font lookup approximates these text-string entries.
+                0x18..=0x1f => "˘ˇˆ˙˝˛˚˜".chars().nth(usize::from(byte - 0x18)),
+                0x7f | 0xad => None,
+                0x8d => Some('“'),
+                0x8e => Some('”'),
+                0xa0 => Some('€'),
+                _ => pdf_oxide::fonts::font_dict::pdfdoc_encoding_lookup(byte),
+            })
+            .collect::<Option<String>>()?
+    };
+    let text = text.trim();
+    (!text.is_empty() && text.chars().nth(500).is_none() && !text.contains(char::is_control))
+        .then(|| text.to_owned())
+}
+
+fn creation_year(date: &str) -> Option<i32> {
+    let year = date.strip_prefix("D:").unwrap_or(date).get(..4)?;
+    if !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    year.parse().ok()
+}
+
+fn pdf_info(pdf: &PdfDocument) -> Option<PdfInfo> {
+    let info = pdf
+        .resolve_object(pdf.trailer().as_dict()?.get("Info")?)
+        .ok()?;
+    let dict = info.as_dict()?;
+    let field = |key: &str| {
+        let value = pdf.resolve_object(dict.get(key)?).ok()?;
+        info_text(value.as_string()?)
+    };
+    Some(PdfInfo {
+        title: field("Title").filter(|title| usable_pdf_title(title)),
+        author: field("Author"),
+        year: field("CreationDate").as_deref().and_then(creation_year),
+    })
+}
+
 /// A paper in reading order, retaining page boundaries for citations.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedDocument {
-    /// Document information dictionary fields, used as the last metadata fallback (T051 fills it).
+    /// Document information dictionary fields, used as the last metadata fallback.
     #[serde(default)]
     pub info: PdfInfo,
     /// Number of pages in the original PDF.
@@ -237,7 +313,11 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
     }
     let reference_start = last_reference_heading(&pages);
     Ok(ExtractedDocument {
-        info: PdfInfo::default(),
+        // A failure parsing optional metadata must not discard extracted pages.
+        info: catch_unwind(AssertUnwindSafe(|| pdf_info(&pdf)))
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
         page_count,
         pages,
         reference_start,
@@ -411,6 +491,21 @@ mod tests {
     }
 
     #[test]
+    fn decodes_bounded_info_strings_and_dates() {
+        assert_eq!(info_text(b"\xfe\xff\0A\x03\xa9").as_deref(), Some("AΩ"));
+        assert_eq!(info_text(b"\xfe\xff\0"), None);
+        assert_eq!(info_text(b" Ren\xe9 \x84 A ").as_deref(), Some("René — A"));
+        assert_eq!(info_text(b"Ada").as_deref(), Some("Ada"));
+        assert_eq!(info_text(&[b'x'; 501]), None);
+        assert_eq!(creation_year("D:20241231000000Z"), Some(2024));
+        assert_eq!(creation_year("D:20"), None);
+        for title in [" ", "Untitled", "Microsoft Word - draft3.docx", "draft.PDF"] {
+            assert!(!usable_pdf_title(title));
+        }
+        assert!(usable_pdf_title("A Study of Graphs"));
+    }
+
+    #[test]
     fn headings_require_a_short_title_or_numbering() {
         for (line, expected) in [
             ("Introduction", Some(1)),
@@ -514,8 +609,27 @@ mod tests {
     }
 
     #[test]
+    fn reads_info_from_pdf_trailer() -> Result<(), Box<dyn std::error::Error>> {
+        // Insert after the xref table so all existing file offsets stay valid.
+        let mut bytes = std::fs::read(fixture("valid-3pages.pdf"))?;
+        let root = b"/Root 1 0 R";
+        let at = bytes
+            .windows(root.len())
+            .rposition(|s| s == root)
+            .ok_or("missing root")?;
+        let info = b"/Info << /Title <FEFF004103A9> /Author (Ada) /CreationDate (D:20240501) >> ";
+        bytes.splice(at..at, info.iter().copied());
+        let doc = parse_pdf(bytes, &Limits::default())?;
+        assert_eq!(doc.info.title.as_deref(), Some("AΩ"));
+        assert_eq!(doc.info.author.as_deref(), Some("Ada"));
+        assert_eq!(doc.info.year, Some(2024));
+        Ok(())
+    }
+
+    #[test]
     fn pages_and_reference_boundary() -> Result<(), ExtractError> {
         let doc = extract_pdf(&fixture("valid-3pages.pdf"), &Limits::default())?;
+        assert_eq!(doc.info, PdfInfo::default());
         assert_eq!(doc.page_count, 3);
         assert_eq!(doc.pages.len(), 3);
         for (page, (number, marker)) in doc.pages.iter().zip([
