@@ -18,6 +18,7 @@ pub struct EmbedConfig {
 /// Embed a paper's pending body passages and return the number stored.
 ///
 /// Each batch is committed separately so a retry can resume after the last save.
+/// A missing API key skips the pending batches and returns the number already stored.
 ///
 /// # Errors
 /// Returns [`StageError::EmbeddingInputTooLong`] if a passage exceeds the batch
@@ -70,28 +71,32 @@ pub async fn embed_paper(
             inputs,
             dimensions: EMBEDDING_DIMS,
         };
-        let response = embedder.embed(&request).await.map_err(embedding_failure)?;
-        check_embeddings(&request, &response).map_err(embedding_failure)?;
+        let response = match embedder.embed(&request).await {
+            Ok(response) => response,
+            Err(ModelError::MissingApiKey) => {
+                tracing::info!(paper_id = %paper, "embeddings skipped: no OpenAI key");
+                return Ok(embedded);
+            }
+            Err(ModelError::BudgetExceeded { .. }) => {
+                return Err(StageError::EmbeddingBudgetExceeded);
+            }
+            Err(
+                ModelError::Unauthorized
+                | ModelError::Unavailable { .. }
+                | ModelError::UnknownModel { .. },
+            ) => return Err(StageError::EmbeddingUnavailable),
+            Err(ModelError::InvalidResponse { .. }) => return Err(StageError::InvalidEmbeddings),
+            Err(ModelError::RateLimited { .. } | ModelError::Timeout | ModelError::Cancelled) => {
+                return Err(StageError::Processing);
+            }
+        };
+        check_embeddings(&request, &response).map_err(|_| StageError::InvalidEmbeddings)?;
         let batch: Vec<_> = ids.into_iter().zip(response.embeddings).collect();
         passages.set_embeddings(&batch).await?;
         embedded += batch.len();
     }
 
     Ok(embedded)
-}
-
-fn embedding_failure(error: ModelError) -> StageError {
-    match error {
-        ModelError::BudgetExceeded { .. } => StageError::EmbeddingBudgetExceeded,
-        ModelError::MissingApiKey
-        | ModelError::Unauthorized
-        | ModelError::Unavailable { .. }
-        | ModelError::UnknownModel { .. } => StageError::EmbeddingUnavailable,
-        ModelError::InvalidResponse { .. } => StageError::InvalidEmbeddings,
-        ModelError::RateLimited { .. } | ModelError::Timeout | ModelError::Cancelled => {
-            StageError::Processing
-        }
-    }
 }
 
 #[cfg(test)]
@@ -345,7 +350,7 @@ mod tests {
                 ModelError::BudgetExceeded { limit_usd: 5.0 },
                 "The monthly AI budget has been reached. Retry when more budget is available to resume processing.",
             ),
-            (ModelError::MissingApiKey, unavailable),
+            (ModelError::Unauthorized, unavailable),
             (
                 ModelError::UnknownModel {
                     model: MODEL.into(),
