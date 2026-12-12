@@ -146,6 +146,38 @@ pub struct PaperStatusEvent {
     pub failure_reason: Option<String>,
 }
 
+/// An exclusive-ended range in the paper's extracted text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharRange {
+    /// Inclusive start, counted in Unicode scalar values.
+    pub start: usize,
+    /// Exclusive end, counted in Unicode scalar values.
+    pub end: usize,
+}
+
+/// One page of extracted text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageText {
+    /// One-based PDF page number.
+    pub page: u32,
+    /// The page's blocks in reading order, separated by two newlines.
+    pub text: String,
+    /// The page's start in the full paper text, counted in Unicode scalar values.
+    /// Intersect a highlight with this page's text range, then subtract this start
+    /// to obtain page-local offsets. The full text includes two separating
+    /// newlines between the blocks of successive nonempty pages.
+    pub char_start: usize,
+}
+
+/// The extracted pages and optional citation highlight for the paper viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaperText {
+    /// PDF pages in order, including pages without text.
+    pub pages: Vec<PageText>,
+    /// Passage range in the same coordinate space as each page's start.
+    pub highlight: Option<CharRange>,
+}
+
 /// A retrieved source preview sent before streaming answer text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SourceRef {
