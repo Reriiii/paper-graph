@@ -2316,7 +2316,9 @@ dependencies = [
  "domain",
  "llm",
  "search",
+ "serde",
  "store",
+ "toml",
 ]
 
 [[package]]
