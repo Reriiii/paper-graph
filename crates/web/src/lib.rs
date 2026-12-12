@@ -8,6 +8,8 @@ pub mod config;
 pub mod guard;
 pub mod pages;
 #[cfg(feature = "ssr")]
+pub mod routes;
+#[cfg(feature = "ssr")]
 pub mod server;
 
 /// Hydrates the server-rendered application in the browser.

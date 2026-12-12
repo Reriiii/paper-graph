@@ -64,6 +64,7 @@ pub fn build_router(state: AppState) -> Router {
             shell(options.clone())
         })
         // On a static file miss Leptos provides AppState and sets the rendered page's status to 404.
+        .merge(crate::routes::router())
         .fallback(file_and_error_handler::<AppState, _>(shell))
         .with_state(state)
         .layer(from_fn_with_state(GuardConfig { port }, localhost_guard))
