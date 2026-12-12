@@ -78,6 +78,10 @@ against public sources on 2026-12-12, but crate versions move.
   - *sqlx*: async and has migrations, but its compile-time query checking needs a live DB or
     an offline cache in every build, which complicates parallel agent workflows. rusqlite plus
     `spawn_blocking` is simpler and gives direct FTS5/BLOB control.
+- **Spike result (T008, 2026-12-12)**: The in-memory test created an FTS5 table, inserted two
+  rows, and returned exactly the expected `MATCH` row with a finite `bm25(t)` score. It passed
+  with `rusqlite` 0.44.0, `libsqlite3-sys` 0.41.0, and bundled SQLite 3.55.0 without
+  `LIBSQLITE3_FLAGS`.
 
 ## R4. PDF text extraction (untrusted input)
 

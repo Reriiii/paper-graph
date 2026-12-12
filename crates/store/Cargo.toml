@@ -9,3 +9,4 @@ workspace = true
 
 [dependencies]
 domain = { path = "../domain" }
+rusqlite = { workspace = true }
