@@ -18,6 +18,7 @@ mod startup {
     };
 
     use domain::settings::Settings;
+    use extract::{pdf::Limits, subprocess::run_extract_child};
     use leptos::config::get_configuration;
     use llm::{
         metered::{Metered, Pricing},
@@ -40,14 +41,39 @@ mod startup {
         Serve(Option<PathBuf>),
         Help,
         Version,
-        Extract,
+        Extract(PathBuf, Limits),
+    }
+
+    fn positive(value: &OsString) -> Option<u64> {
+        let digits = value.to_str()?;
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok().filter(|&n| n > 0)
     }
 
     fn parse(args: &[OsString]) -> Option<Command> {
         let is_path =
             |value: &OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
         let args = match args {
-            [cmd, file] if cmd == "extract" && is_path(file) => return Some(Command::Extract),
+            [cmd, file, rest @ ..] if cmd == "extract" && is_path(file) => {
+                let limits = match rest {
+                    [] => Limits::default(),
+                    [size, bytes, pages, count, text, budget]
+                        if size == "--max-file-bytes"
+                            && pages == "--max-pages"
+                            && text == "--max-text-bytes" =>
+                    {
+                        Limits {
+                            max_file_bytes: positive(bytes)?,
+                            max_pages: positive(count)?.try_into().ok()?,
+                            max_text_bytes: positive(budget)?.try_into().ok()?,
+                        }
+                    }
+                    _ => return None,
+                };
+                return Some(Command::Extract(file.into(), limits));
+            }
             [cmd, rest @ ..] if cmd == "serve" => rest,
             other => other,
         };
@@ -73,9 +99,8 @@ mod startup {
                     return ExitCode::FAILURE;
                 }
             }
-            Some(Command::Extract) => {
-                eprintln!("not implemented yet");
-                return ExitCode::from(2);
+            Some(Command::Extract(path, limits)) => {
+                return run_extract_child(&path, &limits, &mut std::io::stdout().lock());
             }
             None => {
                 eprintln!("{USAGE}");
@@ -189,8 +214,43 @@ mod startup {
         fn standalone_commands() {
             assert_eq!(command(&["--help"]), Some(Command::Help));
             assert_eq!(command(&["--version"]), Some(Command::Version));
-            assert_eq!(command(&["extract", "paper.pdf"]), Some(Command::Extract));
+            assert_eq!(
+                command(&["extract", "paper.pdf"]),
+                Some(Command::Extract("paper.pdf".into(), Limits::default()))
+            );
             assert!(!USAGE.contains("extract"));
+        }
+
+        #[test]
+        fn extraction_requires_complete_positive_limits() {
+            let mut args = [
+                "extract",
+                "a",
+                "--max-file-bytes",
+                "23",
+                "--max-pages",
+                "4",
+                "--max-text-bytes",
+                "7",
+            ];
+            assert_eq!(
+                command(&args),
+                Some(Command::Extract(
+                    "a".into(),
+                    Limits {
+                        max_file_bytes: 23,
+                        max_pages: 4,
+                        max_text_bytes: 7,
+                    }
+                ))
+            );
+            for invalid in ["0", "-1", "+4", "", "abc", "18446744073709551616"] {
+                args[5] = invalid;
+                assert_eq!(command(&args), None);
+            }
+            args[5] = "1";
+            args[4] = "--unknown";
+            assert_eq!(command(&args), None);
         }
 
         #[test]

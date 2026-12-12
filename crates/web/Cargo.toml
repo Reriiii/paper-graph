@@ -13,6 +13,7 @@ name = "paper_graph_web"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+extract = { path = "../extract", optional = true }
 futures = { workspace = true, optional = true }
 llm = { path = "../llm", optional = true }
 store = { path = "../store", optional = true }
@@ -38,6 +39,7 @@ wasm-bindgen = { workspace = true, optional = true }
 
 [features]
 ssr = [
+    "dep:extract",
     "dep:futures",
     "dep:llm",
     "dep:store",
