@@ -1,20 +1,18 @@
 //! Placeholder pages and the shared layout for topic tabs.
 
+mod library;
+mod paper;
+mod topics;
+
+pub(crate) use library::LibraryPage;
+pub(crate) use paper::PaperPage;
+pub(crate) use topics::TopicsPage;
+
 use leptos::prelude::*;
 use leptos_router::{
     components::{A, Outlet},
     hooks::{use_location, use_params_map},
 };
-
-/// Lists the research topics in the workspace.
-#[component]
-pub(crate) fn TopicsPage() -> impl IntoView {
-    view! {
-        <h1>"Topics"</h1>
-        <p class="page-story">"User story 1"</p>
-        <p>"Create, rename, and delete topics to organize your research."</p>
-    }
-}
 
 /// Renders the topic heading and navigation around its selected tab.
 #[component]
@@ -58,16 +56,6 @@ fn TopicTabs(topic_id: Memo<Option<i64>>) -> impl IntoView {
     }
 }
 
-/// Shows the topic library, including at the topic's index route.
-#[component]
-pub(crate) fn LibraryPage() -> impl IntoView {
-    view! {
-        <h2>"Library"</h2>
-        <p class="page-story">"User story 1"</p>
-        <p>"Upload, import, and manage papers in this topic."</p>
-    }
-}
-
 /// Shows the topic's question and answer workspace.
 #[component]
 pub(crate) fn AskPage() -> impl IntoView {
@@ -108,22 +96,6 @@ pub(crate) fn NotesPage() -> impl IntoView {
     }
 }
 
-/// Shows a paper's details and passages.
-#[component]
-pub(crate) fn PaperPage() -> impl IntoView {
-    let paper_id = use_route_id();
-
-    view! {
-        <Show when=move || paper_id.get().is_some() fallback=|| view! {
-            <MissingPage title="Paper not found"/>
-        }>
-            <h1>"Paper " {move || paper_id.get()}</h1>
-            <p class="page-story">"User stories 1, 2, and 4"</p>
-            <p>"Read paper metadata, references, extracted passages, and the original PDF."</p>
-        </Show>
-    }
-}
-
 /// Shows the application's model settings and usage.
 #[component]
 pub(crate) fn SettingsPage() -> impl IntoView {
@@ -141,7 +113,7 @@ pub(crate) fn NotFoundPage() -> impl IntoView {
 }
 
 #[component]
-fn MissingPage(title: &'static str) -> impl IntoView {
+pub(crate) fn MissingPage(title: &'static str) -> impl IntoView {
     view! {
         <h1>{title}</h1>
         <p>"Check the address or return to the topic list."</p>
@@ -149,7 +121,7 @@ fn MissingPage(title: &'static str) -> impl IntoView {
     }
 }
 
-fn use_route_id() -> Memo<Option<i64>> {
+pub(crate) fn use_route_id() -> Memo<Option<i64>> {
     let params = use_params_map();
     Memo::new(move |_| params.with(|params| params.get_str("id")?.parse::<i64>().ok()))
 }
