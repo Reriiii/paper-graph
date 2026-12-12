@@ -3,12 +3,9 @@
 
 mod support;
 
-use std::{fs, io::Write};
+use std::fs;
 
-use axum::{
-    body::{Body, Bytes},
-    http::{Request, StatusCode, header},
-};
+use axum::{body::Bytes, http::StatusCode};
 use domain::{
     dto::UploadResult,
     enums::{JobStage, JobStatus, MetadataSource, PaperStatus},
@@ -22,49 +19,8 @@ use store::{
     papers::{NewPaper, PaperRepo},
     topics::TopicRepo,
 };
-use support::{TestApp, TestResult, fixtures_dir};
+use support::{TestApp, TestResult, fixtures_dir, multipart};
 use tower::ServiceExt;
-
-fn multipart(
-    path: &str,
-    id: Option<(&str, i64)>,
-    files: &[(&str, &[u8])],
-) -> TestResult<Request<Body>> {
-    let mut body = Vec::new();
-    for (name, bytes) in files {
-        write!(
-            body,
-            "--BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/pdf\r\n\r\n"
-        )?;
-        body.extend_from_slice(bytes);
-        body.extend_from_slice(b"\r\n");
-    }
-    if let Some((field, value)) = id {
-        write!(
-            body,
-            "--BOUNDARY\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
-        )?;
-    }
-    body.extend_from_slice(b"--BOUNDARY--\r\n");
-    // Yield between frames so the parser cannot buffer the entire batch in one poll.
-    let total = body.len();
-    let frames = futures::stream::unfold(Bytes::from(body), move |mut bytes| async move {
-        if bytes.is_empty() {
-            return None;
-        }
-        if bytes.len() < total {
-            tokio::task::yield_now().await;
-        }
-        let frame = bytes.split_to(bytes.len().min(16_384));
-        Some((Ok::<_, std::io::Error>(frame), bytes))
-    });
-    Ok(Request::post(path)
-        .header(
-            header::CONTENT_TYPE,
-            "multipart/form-data; boundary=BOUNDARY",
-        )
-        .body(Body::from_stream(frames))?)
-}
 
 fn pdf() -> TestResult<Vec<u8>> {
     Ok(fs::read(
