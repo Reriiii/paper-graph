@@ -1,36 +1,213 @@
-#[cfg(feature = "ssr")]
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{io, net::Ipv4Addr};
-
-    use axum::Router;
-    use leptos::{config::get_configuration, logging::log};
-    use leptos_axum::{LeptosRoutes, file_and_error_handler, generate_route_list};
-    use paper_graph_web::app::{App, shell};
-    use tokio::net::TcpListener;
-
-    let options = get_configuration(None)?.leptos_options;
-    let address = options.site_addr;
-    if address.ip() != Ipv4Addr::LOCALHOST {
-        return Err(
-            io::Error::new(io::ErrorKind::InvalidInput, "site-addr must use 127.0.0.1").into(),
-        );
-    }
-
-    let routes = generate_route_list(App);
-    let app = Router::new()
-        .leptos_routes(&options, routes, {
-            let options = options.clone();
-            move || shell(options.clone())
-        })
-        .fallback(file_and_error_handler(shell))
-        .with_state(options);
-
-    let listener = TcpListener::bind(address).await?;
-    log!("Listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
-    Ok(())
-}
-
 #[cfg(not(feature = "ssr"))]
 fn main() {}
+
+#[cfg(feature = "ssr")]
+#[tokio::main]
+async fn main() -> std::process::ExitCode {
+    startup::run().await
+}
+
+#[cfg(feature = "ssr")]
+mod startup {
+    use std::{
+        ffi::OsString,
+        net::{Ipv4Addr, SocketAddr},
+        path::PathBuf,
+        process::ExitCode,
+        sync::Arc,
+    };
+
+    use domain::settings::Settings;
+    use leptos::config::get_configuration;
+    use llm::{
+        metered::{Metered, Pricing},
+        openai::{OpenAi, install_crypto_provider},
+        traits::LanguageModel,
+    };
+    use paper_graph_web::{
+        config,
+        server::{AppState, StoreUsageSink, build_router},
+    };
+    use store::{db::Db, usage::UsageRepo};
+    use tokio::net::TcpListener;
+    use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
+
+    const USAGE: &str =
+        "Usage: paper-graph [serve] [--data-dir <path>]\n       paper-graph --help | --version";
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Command {
+        Serve(Option<PathBuf>),
+        Help,
+        Version,
+        Extract,
+    }
+
+    fn parse(args: &[OsString]) -> Option<Command> {
+        let is_path =
+            |value: &OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
+        let args = match args {
+            [cmd, file] if cmd == "extract" && is_path(file) => return Some(Command::Extract),
+            [cmd, rest @ ..] if cmd == "serve" => rest,
+            other => other,
+        };
+        match args {
+            [] => Some(Command::Serve(None)),
+            [flag] if flag == "--help" => Some(Command::Help),
+            [flag] if flag == "--version" => Some(Command::Version),
+            [flag, dir] if flag == "--data-dir" && is_path(dir) => {
+                Some(Command::Serve(Some(dir.into())))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) async fn run() -> ExitCode {
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        match parse(&args) {
+            Some(Command::Help) => println!("{USAGE}"),
+            Some(Command::Version) => println!("paper-graph {}", env!("CARGO_PKG_VERSION")),
+            Some(Command::Serve(dir)) => {
+                if let Err(error) = serve(dir).await {
+                    eprintln!("paper-graph: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            Some(Command::Extract) => {
+                eprintln!("not implemented yet");
+                return ExitCode::from(2);
+            }
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+        ExitCode::SUCCESS
+    }
+
+    async fn serve(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+        let filter = EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new("info"))
+            .add_directive("async_openai=off".parse()?);
+        // The SDK can log raw SSE bodies. Block even more specific RUST_LOG overrides.
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(filter_fn(|meta| !meta.target().starts_with("async_openai")))
+            .with(tracing_subscriber::fmt::layer())
+            .try_init()?;
+
+        let config::LoadedConfig {
+            settings,
+            data_dir,
+            warnings,
+            secrets,
+            ..
+        } = config::load(data_dir)?;
+        for warning in warnings {
+            tracing::warn!("{warning}");
+        }
+        install_crypto_provider()?;
+        tokio::fs::create_dir_all(data_dir.join("files")).await?;
+        let db = Db::open(&data_dir.join("paper-graph.db"))?;
+        let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
+        let client = Arc::new(Metered::new(
+            OpenAi::new(secrets.openai_api_key().map(str::to_owned)),
+            Arc::new(sink),
+            Pricing::from(&settings),
+        ));
+
+        let mut leptos_options = get_configuration(None)?.leptos_options;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, u16::try_from(settings.server.port)?));
+        leptos_options.site_addr = address;
+        let state = AppState {
+            db,
+            model: client.clone(),
+            embedder: client,
+            settings: Arc::new(settings),
+            data_dir,
+            openai_key_configured: secrets.openai_api_key().is_some(),
+            openalex_key_configured: secrets.openalex_api_key().is_some(),
+            leptos_options,
+        };
+        drop(secrets);
+        if state.openai_key_configured {
+            tokio::spawn(check_models(state.model.clone(), state.settings.clone()));
+        }
+
+        let app = build_router(state);
+        let listener = TcpListener::bind(address).await?;
+        tracing::info!("Listening on http://{address}");
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                if let Err(error) = tokio::signal::ctrl_c().await {
+                    tracing::error!(%error, "Could not listen for Ctrl-C");
+                }
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn check_models(model: Arc<dyn LanguageModel>, settings: Arc<Settings>) {
+        let Ok(available) = model.list_models().await else {
+            tracing::warn!("Could not check OpenAI model availability");
+            return;
+        };
+        let models = &settings.models;
+        for (role, name) in [
+            ("answer", &models.answer_model),
+            ("utility", &models.utility_model),
+            ("embedding", &models.embedding_model),
+        ] {
+            if !available.iter().any(|model| &model.id == name) {
+                tracing::warn!(role, model = %name, "Configured model unavailable to this account");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn command(args: &[&str]) -> Option<Command> {
+            parse(&args.iter().map(OsString::from).collect::<Vec<_>>())
+        }
+
+        #[test]
+        fn serve_is_optional() {
+            for prefix in [vec![], vec!["serve"]] {
+                assert_eq!(command(&prefix), Some(Command::Serve(None)));
+                let mut args = prefix;
+                args.extend(["--data-dir", "my papers"]);
+                assert_eq!(
+                    command(&args),
+                    Some(Command::Serve(Some("my papers".into())))
+                );
+            }
+        }
+
+        #[test]
+        fn standalone_commands() {
+            assert_eq!(command(&["--help"]), Some(Command::Help));
+            assert_eq!(command(&["--version"]), Some(Command::Version));
+            assert_eq!(command(&["extract", "paper.pdf"]), Some(Command::Extract));
+            assert!(!USAGE.contains("extract"));
+        }
+
+        #[test]
+        fn rejects_unknown_missing_and_extra_arguments() {
+            for args in [
+                &["--unknown"][..],
+                &["serve", "--host", "0.0.0.0"],
+                &["--data-dir"],
+                &["--data-dir", "--help"],
+                &["--data-dir", ""],
+                &["serve", "--data-dir", "one", "--data-dir", "two"],
+                &["extract"],
+                &["extract", "a", "b"],
+                &["--help", "extra"],
+            ] {
+                assert_eq!(command(args), None, "{args:?}");
+            }
+        }
+    }
+}
