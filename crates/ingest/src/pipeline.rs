@@ -1,1 +1,489 @@
-//! Stub: implemented by its task in specs/001-paper-notebook-graph/tasks.md.
+//! One restartable ingestion stage per call. Job and paper status belong to the runner.
+
+use std::{
+    fs,
+    io::{self, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use domain::{
+    enums::{JobStage, MetadataSource},
+    ids::PaperId,
+};
+use extract::{
+    pdf::{ExtractError, ExtractedDocument, Limits},
+    subprocess::{ChildCommand, extract_isolated},
+};
+use futures::future::BoxFuture;
+use store::{
+    authors::AuthorRepo,
+    db::StoreError,
+    files::FileStore,
+    papers::{MetadataUpdate, PaperRepo},
+    passages::PassageRepo,
+};
+use tempfile::NamedTempFile;
+use thiserror::Error;
+use tokio::task::spawn_blocking;
+
+use crate::{
+    chunk::{self, ChunkConfig, ChunkError},
+    metadata::MetadataResolver,
+};
+
+/// Child process and resource budgets for PDF extraction.
+pub struct ExtractConfig {
+    /// Executable and arguments, typically from [`ChildCommand::current`].
+    pub command: ChildCommand,
+    /// File, page and text limits.
+    pub limits: Limits,
+    /// Deadline for a single extraction.
+    pub timeout: Duration,
+}
+
+trait Extractor: Send + Sync {
+    fn extract<'a>(
+        &self,
+        config: &'a ExtractConfig,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>>;
+}
+
+struct Isolated;
+
+impl Extractor for Isolated {
+    fn extract<'a>(
+        &self,
+        config: &'a ExtractConfig,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+        let command = ChildCommand {
+            program: config.command.program.clone(),
+            leading_args: config.command.leading_args.clone(),
+        };
+        Box::pin(extract_isolated(
+            command,
+            path,
+            &config.limits,
+            config.timeout,
+        ))
+    }
+}
+
+/// A stage failure safe to display as a paper's failure reason.
+#[derive(Debug, Error)]
+pub enum StageError {
+    /// The paper has no attached PDF, or its file disappeared.
+    #[error("This paper has no PDF to process.")]
+    MissingPdf,
+    /// The isolated extractor rejected the PDF.
+    #[error(transparent)]
+    Extract(#[from] ExtractError),
+    /// Passage splitting failed.
+    #[error(transparent)]
+    Chunk(#[from] ChunkError),
+    /// A storage or worker operation failed.
+    #[error("Something went wrong while processing this paper. Retry to try again.")]
+    Processing,
+}
+
+impl StageError {
+    /// Plain text for the job and paper failure fields.
+    pub fn user_message(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl From<StoreError> for StageError {
+    fn from(error: StoreError) -> Self {
+        // Database diagnostics can include values from the document.
+        let kind = match error {
+            StoreError::Sqlite(_) => "sqlite",
+            StoreError::Migration { .. } => "migration",
+            StoreError::NewerSchema { .. } => "newer schema",
+            StoreError::Configuration { .. } => "configuration",
+            StoreError::Poisoned => "poisoned lock",
+            StoreError::TaskFailed(_) => "database task",
+            StoreError::NotFound { entity } => entity,
+            StoreError::Conflict { .. } => "conflict",
+            StoreError::Corrupt { .. } => "corrupt record",
+        };
+        tracing::debug!(kind, "Ingestion store operation failed");
+        Self::Processing
+    }
+}
+
+impl From<io::Error> for StageError {
+    fn from(error: io::Error) -> Self {
+        tracing::debug!(kind = ?error.kind(), code = error.raw_os_error(), "Ingestion file operation failed");
+        Self::Processing
+    }
+}
+
+impl From<tokio::task::JoinError> for StageError {
+    fn from(error: tokio::task::JoinError) -> Self {
+        tracing::debug!(cancelled = error.is_cancelled(), "Ingestion worker stopped");
+        Self::Processing
+    }
+}
+
+/// Dependencies shared by independently scheduled ingestion stages.
+pub struct Pipeline {
+    papers: PaperRepo,
+    files: FileStore,
+    passages: PassageRepo,
+    extract: ExtractConfig,
+    extractor: Box<dyn Extractor>,
+    resolver: Arc<MetadataResolver>,
+    authors: AuthorRepo,
+    extracted_dir: PathBuf,
+    chunk_config: ChunkConfig,
+}
+
+impl Pipeline {
+    /// Construct a pipeline that only parses PDFs in the extractor process.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The runner supplies each repository and stage configuration"
+    )]
+    pub fn new(
+        papers: PaperRepo,
+        files: FileStore,
+        passages: PassageRepo,
+        extract: ExtractConfig,
+        resolver: Arc<MetadataResolver>,
+        authors: AuthorRepo,
+        extracted_dir: PathBuf,
+        chunk_config: ChunkConfig,
+    ) -> Self {
+        Self {
+            papers,
+            files,
+            passages,
+            extract,
+            extractor: Box::new(Isolated),
+            resolver,
+            authors,
+            extracted_dir,
+            chunk_config,
+        }
+    }
+
+    /// Persist one stage and return its successor, or [`None`] after connection.
+    /// Missing or damaged cached text restarts extraction so a retry can rebuild it.
+    ///
+    /// # Errors
+    /// Returns [`StageError`] for missing PDFs, extraction, chunking or persistence failures.
+    pub async fn run(
+        &self,
+        paper: PaperId,
+        stage: JobStage,
+    ) -> Result<Option<JobStage>, StageError> {
+        use JobStage::*;
+        let next = match stage {
+            Extract => {
+                self.extract_paper(paper).await?;
+                Metadata
+            }
+            Metadata => {
+                let Some(doc) = self.load(paper).await? else {
+                    return Ok(Some(Extract));
+                };
+                let resolved = self.resolver.resolve(&doc).await;
+                self.resolver
+                    .apply(&self.papers, &self.authors, paper, resolved)
+                    .await?;
+                Chunk
+            }
+            Chunk => {
+                let Some(doc) = self.load(paper).await? else {
+                    return Ok(Some(Extract));
+                };
+                let config = self.chunk_config;
+                let passages = spawn_blocking(move || chunk::chunk(&doc, &config)).await??;
+                self.passages.replace_for_paper(paper, passages).await?;
+                Embed
+            }
+            // US2 and US3 will populate these stages.
+            Embed => References,
+            References => Connect,
+            Connect => return Ok(None),
+        };
+        Ok(Some(next))
+    }
+
+    async fn extract_paper(&self, paper: PaperId) -> Result<(), StageError> {
+        let path = self
+            .files
+            .path_for(paper)
+            .await?
+            .ok_or(StageError::MissingPdf)?;
+        if !tokio::fs::try_exists(&path).await? {
+            return Err(StageError::MissingPdf);
+        }
+        let doc = self.extractor.extract(&self.extract, &path).await?;
+        let page_count = Some(doc.page_count);
+        let dir = self.extracted_dir.clone();
+        spawn_blocking(move || save(&dir, paper, &doc)).await??;
+        self.papers
+            .apply_metadata(
+                paper,
+                MetadataUpdate {
+                    page_count,
+                    ..Default::default()
+                },
+                MetadataSource::Pdf,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn load(&self, paper: PaperId) -> Result<Option<ExtractedDocument>, StageError> {
+        let path = extracted_path(&self.extracted_dir, paper);
+        let limits = self.extract.limits.clone();
+        spawn_blocking(move || {
+            let file = match fs::File::open(path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            // Match the subprocess JSON budget, even if the file changed after extraction.
+            let cap = limits
+                .max_text_bytes
+                .saturating_mul(2)
+                .saturating_add(1024 * 1024);
+            let mut bytes = Vec::new();
+            file.take(cap.saturating_add(1) as u64)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > cap {
+                return Ok(None);
+            }
+            let Ok(doc) = serde_json::from_slice::<ExtractedDocument>(&bytes) else {
+                return Ok(None);
+            };
+            let text_bytes = doc
+                .pages
+                .iter()
+                .flat_map(|p| &p.blocks)
+                .map(|b| b.text.len())
+                .sum::<usize>();
+            if text_bytes == 0
+                || text_bytes > limits.max_text_bytes
+                || doc.pages.is_empty()
+                || doc.pages.len() != doc.page_count as usize
+                || doc.pages.len() > limits.max_pages
+                || doc
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| p.number as usize != i + 1)
+            {
+                return Ok(None);
+            }
+            Ok(Some(doc))
+        })
+        .await?
+    }
+}
+
+fn extracted_path(dir: &Path, paper: PaperId) -> PathBuf {
+    dir.join(format!("{paper}.json"))
+}
+
+fn save(dir: &Path, paper: PaperId, doc: &ExtractedDocument) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let mut temp = NamedTempFile::new_in(dir)?;
+    {
+        let mut writer = BufWriter::new(&mut temp);
+        serde_json::to_writer(&mut writer, doc)?;
+        writer.flush()?;
+    }
+    temp.persist(extracted_path(dir, paper))
+        .map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Remove cached text during paper deletion. An absent cache is already removed.
+///
+/// # Errors
+/// Returns the filesystem error if deletion fails for another reason.
+pub fn remove_extracted(extracted_dir: &Path, paper: PaperId) -> io::Result<()> {
+    match fs::remove_file(extracted_path(extracted_dir, paper)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::enums::{JobStage::*, PaperStatus};
+    use extract::pdf::extract_pdf;
+    use llm::stub::StubLanguageModel;
+    use scholar::fixture::FixtureScholarlySource;
+    use store::{db::Db, papers::NewPaper};
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+    const VALID: &str = "generated/valid-3pages.pdf";
+
+    struct FixtureExtractor;
+
+    impl Extractor for FixtureExtractor {
+        fn extract<'a>(
+            &self,
+            config: &'a ExtractConfig,
+            path: &'a Path,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async move { extract_pdf(path, &config.limits) })
+        }
+    }
+
+    async fn setup(root: &Path, fixture: Option<&str>) -> TestResult<(Pipeline, PaperId)> {
+        let db = Db::open_in_memory()?;
+        let papers = PaperRepo::new(db.clone());
+        let paper = papers
+            .insert(NewPaper::new(
+                "upload",
+                PaperStatus::Processing,
+                MetadataSource::Llm,
+            ))
+            .await?;
+        let files = FileStore::new(db.clone(), root.join("files"));
+        if let Some(name) = fixture {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/pdf")
+                .join(name);
+            let upload = root.join("upload");
+            let size = fs::copy(source, &upload)?;
+            files
+                .store_file(paper, &upload, &"a".repeat(64), "test.pdf", size)
+                .await?;
+        }
+        let response = serde_json::json!({
+            "title":"PAGE ONE ALPHA", "authors":[], "year":null, "abstract":null
+        });
+        let model = StubLanguageModel::new()
+            .with_json(response.clone())
+            .with_json(response);
+        let resolver = MetadataResolver::new(
+            vec![Arc::new(FixtureScholarlySource)],
+            Arc::new(model),
+            "test".into(),
+        );
+        let mut pipeline = Pipeline::new(
+            papers,
+            files,
+            PassageRepo::new(db.clone()),
+            ExtractConfig {
+                command: ChildCommand::current()?,
+                limits: Limits::default(),
+                timeout: Duration::from_secs(120),
+            },
+            Arc::new(resolver),
+            AuthorRepo::new(db),
+            root.join("extracted"),
+            ChunkConfig::default(),
+        );
+        pipeline.extractor = Box::new(FixtureExtractor);
+        Ok((pipeline, paper))
+    }
+
+    #[tokio::test]
+    async fn stages_can_be_replayed_without_duplicate_passages_or_temp_files() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (pipeline, paper) = setup(dir.path(), Some(VALID)).await?;
+        let mut previous = None;
+        for _ in 0..2 {
+            let mut next = Some(Extract);
+            for stage in [Extract, Metadata, Chunk, Embed, References, Connect] {
+                assert_eq!(next, Some(stage));
+                next = pipeline.run(paper, stage).await?;
+            }
+            assert_eq!(next, None);
+            let stored = pipeline.papers.get(paper).await?;
+            assert_eq!(stored.page_count, Some(3));
+            assert_eq!(stored.title, "PAGE ONE ALPHA");
+            let passages = pipeline.passages.for_paper(paper).await?;
+            for (marker, page) in [
+                ("PAGE ONE ALPHA", 1),
+                ("PAGE TWO BETA", 2),
+                ("PAGE THREE GAMMA", 3),
+            ] {
+                assert!(passages.iter().any(
+                    |p| p.text.contains(marker) && (p.page_start..=p.page_end).contains(&page)
+                ));
+            }
+            let content: Vec<_> = passages
+                .into_iter()
+                .map(|p| (p.ordinal, p.page_start, p.page_end, p.text))
+                .collect();
+            if let Some(first) = previous.replace(content.clone()) {
+                assert_eq!(first, content);
+            }
+            assert_eq!(fs::read_dir(&pipeline.extracted_dir)?.count(), 1);
+        }
+        remove_extracted(&pipeline.extracted_dir, paper)?;
+        remove_extracted(&pipeline.extracted_dir, paper)?;
+        assert_eq!(fs::read_dir(&pipeline.extracted_dir)?.count(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_and_corrupt_cache_restart_extraction() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (pipeline, paper) = setup(dir.path(), Some(VALID)).await?;
+        assert_eq!(pipeline.run(paper, Metadata).await?, Some(Extract));
+        pipeline.run(paper, Extract).await?;
+        let path = pipeline.extracted_dir.join(format!("{paper}.json"));
+        fs::write(path, b"{broken")?;
+        for stage in [Metadata, Chunk] {
+            assert_eq!(pipeline.run(paper, stage).await?, Some(Extract));
+        }
+        pipeline.run(paper, Extract).await?;
+        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Embed));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn encrypted_pdf_preserves_extractor_message() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (pipeline, paper) = setup(dir.path(), Some("encrypted.pdf")).await?;
+        let error = pipeline.run(paper, Extract).await.unwrap_err();
+        assert_eq!(error.user_message(), ExtractError::Encrypted.to_string());
+        assert!(!pipeline.extracted_dir.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_record_or_file_has_a_plain_failure_reason() -> TestResult {
+        for fixture in [None, Some(VALID)] {
+            let dir = tempfile::tempdir()?;
+            let (pipeline, paper) = setup(dir.path(), fixture).await?;
+            if let Some(path) = pipeline.files.path_for(paper).await? {
+                fs::remove_file(path)?;
+            }
+            let error = pipeline.run(paper, Extract).await.unwrap_err();
+            assert_eq!(error.user_message(), "This paper has no PDF to process.");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_rename_cleans_temp_file_and_hides_io_details() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (pipeline, paper) = setup(dir.path(), Some(VALID)).await?;
+        let destination = extracted_path(&pipeline.extracted_dir, paper);
+        fs::create_dir_all(&destination)?;
+        let error = pipeline.run(paper, Extract).await.unwrap_err();
+        assert_eq!(
+            error.user_message(),
+            "Something went wrong while processing this paper. Retry to try again."
+        );
+        assert_eq!(fs::read_dir(&pipeline.extracted_dir)?.count(), 1);
+        assert!(destination.is_dir());
+        assert_eq!(pipeline.papers.get(paper).await?.page_count, None);
+        Ok(())
+    }
+}
