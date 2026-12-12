@@ -3543,6 +3543,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]
