@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Resource budgets for one PDF.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// Maximum size on disk.
     pub max_file_bytes: u64,
@@ -18,6 +18,25 @@ pub struct Limits {
     pub max_pages: usize,
     /// Maximum total UTF-8 bytes before whitespace normalization.
     pub max_text_bytes: usize,
+}
+
+impl Limits {
+    /// Apply validated ingestion settings, falling back per field for invalid budgets.
+    pub fn from_settings(settings: &domain::settings::IngestSettings) -> Self {
+        let defaults = Self::default();
+        Self {
+            max_file_bytes: u64::try_from(settings.max_file_mb)
+                .ok()
+                .filter(|&mb| mb > 0)
+                .and_then(|mb| mb.checked_mul(1024 * 1024))
+                .unwrap_or(defaults.max_file_bytes),
+            max_pages: usize::try_from(settings.max_pages)
+                .ok()
+                .filter(|&pages| pages > 0)
+                .unwrap_or(defaults.max_pages),
+            ..defaults
+        }
+    }
 }
 
 impl Default for Limits {
@@ -83,6 +102,15 @@ pub struct BlockRef {
 /// User-facing failure for a single source, safe to send over the worker protocol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Error)]
 pub enum ExtractError {
+    /// The parent stopped the extraction process at its deadline.
+    #[error("Processing this PDF took too long and was stopped.")]
+    Timeout {
+        /// Configured timeout in seconds.
+        secs: u64,
+    },
+    /// The child failed to return a response.
+    #[error("The PDF could not be processed (the extractor stopped unexpectedly).")]
+    Crashed,
     /// File exceeded the input budget.
     #[error("The PDF is {bytes} bytes. The file size limit is {limit} bytes.")]
     TooLarge {
@@ -342,6 +370,23 @@ fn split_blocks(text: &str) -> Vec<TextBlock> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn settings_convert_megabytes_and_default_invalid_limits() {
+        let mut settings = domain::settings::IngestSettings {
+            max_file_mb: 2,
+            max_pages: 9,
+            ..Default::default()
+        };
+        let limits = Limits::from_settings(&settings);
+        assert_eq!(limits.max_file_bytes, 2 * 1024 * 1024);
+        assert_eq!(limits.max_pages, 9);
+        settings.max_pages = -1;
+        for mb in [0, -1, i64::MAX] {
+            settings.max_file_mb = mb;
+            assert_eq!(Limits::from_settings(&settings), Limits::default());
+        }
+    }
 
     fn fixture(name: &str) -> PathBuf {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pdf");

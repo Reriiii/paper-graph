@@ -1,1 +1,131 @@
-//! Isolated extraction child process: spawn, timeout, output cap, error mapping (T043).
+//! Bounded JSON protocol for the isolated PDF extractor.
+
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{ExitCode, Stdio},
+    time::{Duration, Instant},
+};
+
+use tokio::{io::AsyncReadExt, process::Command, time};
+
+use crate::pdf::{ExtractError, ExtractedDocument, Limits, extract_pdf};
+
+// Serde's Result representation already provides the Ok/Err envelope.
+type ChildOutput = Result<ExtractedDocument, ExtractError>;
+
+/// Write one response. PDF failures travel in JSON, transport failures in the exit code.
+pub fn run_extract_child(path: &Path, limits: &Limits, out: &mut impl Write) -> ExitCode {
+    let result: ChildOutput = extract_pdf(path, limits);
+    if serde_json::to_writer(&mut *out, &result).is_ok() && out.flush().is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Executable and arguments preceding the PDF path.
+pub struct ChildCommand {
+    /// Path to the executable.
+    pub program: PathBuf,
+    /// Subcommand or test helper arguments.
+    pub leading_args: Vec<OsString>,
+}
+
+impl ChildCommand {
+    /// Reinvoke the running server using its hidden extraction command.
+    pub fn current() -> io::Result<Self> {
+        Ok(Self {
+            program: std::env::current_exe()?,
+            leading_args: vec!["extract".into()],
+        })
+    }
+}
+
+/// Extract one PDF with a deadline and a separate budget for the JSON envelope.
+/// Oversized responses are malformed protocol data, distinct from a PDF text limit.
+pub async fn extract_isolated(
+    cmd: ChildCommand,
+    path: &Path,
+    limits: &Limits,
+    timeout: Duration,
+) -> ChildOutput {
+    let start = Instant::now();
+    let mut command = Command::new(cmd.program);
+    command
+        .args(cmd.leading_args)
+        .arg(path)
+        .arg("--max-file-bytes")
+        .arg(limits.max_file_bytes.to_string())
+        .arg("--max-pages")
+        .arg(limits.max_pages.to_string())
+        .arg("--max-text-bytes")
+        .arg(limits.max_text_bytes.to_string())
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Windows may need its system directory to load runtime libraries.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let mut child = command.spawn().map_err(|_| ExtractError::Io)?;
+    let stdout = child.stdout.take().ok_or(ExtractError::Crashed)?;
+    let stderr = child.stderr.take().ok_or(ExtractError::Crashed)?;
+    let cap = limits
+        .max_text_bytes
+        .saturating_mul(2)
+        .saturating_add(1024 * 1024);
+    let read_response = async {
+        let mut bytes = Vec::new();
+        stdout
+            .take(cap.saturating_add(1) as u64)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| ExtractError::Crashed)?;
+        if bytes.len() > cap {
+            return Err(ExtractError::Malformed);
+        }
+        Ok(bytes)
+    };
+    let drain_errors = async {
+        let mut prefix = Vec::new();
+        let mut reader = stderr.take(64 * 1024);
+        reader
+            .read_to_end(&mut prefix)
+            .await
+            .map_err(|_| ExtractError::Crashed)?;
+        // Keep document fragments out of logs. Drain excess without storing it.
+        if !prefix.is_empty() {
+            tracing::debug!(bytes = prefix.len(), "Extractor wrote diagnostics");
+        }
+        tokio::io::copy(&mut reader.into_inner(), &mut tokio::io::sink())
+            .await
+            .map_err(|_| ExtractError::Crashed)
+    };
+    let collect = async {
+        let wait = async { child.wait().await.map_err(|_| ExtractError::Crashed) };
+        tokio::try_join!(read_response, drain_errors, wait)
+    };
+    let result = time::timeout(timeout.saturating_sub(start.elapsed()), collect)
+        .await
+        .unwrap_or(Err(ExtractError::Timeout {
+            secs: timeout.as_secs(),
+        }));
+    let (bytes, _, status) = match result {
+        Ok(output) => output,
+        Err(error) => {
+            // The child may already have exited. Always wait to reap it.
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(error);
+        }
+    };
+    if !status.success() || bytes.is_empty() {
+        return Err(ExtractError::Crashed);
+    }
+    serde_json::from_slice::<ChildOutput>(&bytes).map_err(|_| ExtractError::Malformed)?
+}
