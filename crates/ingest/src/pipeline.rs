@@ -204,6 +204,7 @@ impl Pipeline {
 
     /// Persist one stage and return its successor, or [`None`] after connection.
     /// Missing or damaged cached text restarts extraction so a retry can rebuild it.
+    /// A missing OpenAI API key lets the embed stage advance with vectors still pending.
     ///
     /// # Errors
     /// Returns [`StageError`] for missing PDFs or failed extraction, chunking, embedding, or persistence.

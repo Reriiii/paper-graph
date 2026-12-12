@@ -63,6 +63,20 @@ impl Runner {
         self.papers.fail_stranded(INTERRUPTED).await
     }
 
+    /// Queue embedding backfill after recovery when an OpenAI key is configured.
+    /// Backfill runs only the embed stage and keeps papers ready even if embedding fails.
+    /// Returns the number of new jobs.
+    ///
+    /// # Errors
+    /// Returns a store error if the queue update fails.
+    pub async fn backfill_embeddings(&self) -> Result<usize, StoreError> {
+        let queued = self.jobs.enqueue_embedding_backfill().await?;
+        if queued > 0 {
+            self.wake.notify_one();
+        }
+        Ok(queued)
+    }
+
     /// Run until shutdown, allowing ten seconds for outstanding stages to finish.
     pub fn spawn(self, shutdown: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
         tokio::spawn(async move {
@@ -125,6 +139,16 @@ impl Runner {
 
     async fn persist(&self, job: &Job, outcome: StageResult) -> Result<(), StoreError> {
         let paper_id = job.paper_id;
+        if job.stage == JobStage::Embed
+            && self.papers.get(paper_id).await?.status == PaperStatus::Ready
+        {
+            // Backfill runs only the embed stage and keeps the paper searchable even on failure.
+            // The references and connect hooks are still no-ops. Revisit them with US3.
+            return match outcome {
+                Ok(_) => self.jobs.finish(job.id).await,
+                Err(error) => self.jobs.fail(job.id, &error.user_message()).await,
+            };
+        }
         let failure_reason = match outcome {
             Ok(Some(JobStage::Extract))
                 if self
@@ -192,15 +216,22 @@ mod tests {
         subprocess::ChildCommand,
     };
     use futures::future::BoxFuture;
-    use llm::stub::{HashEmbedder, StubLanguageModel};
+    use llm::{
+        stub::{HashEmbedder, StubLanguageModel},
+        traits::{Embedder, EmbeddingRequest, EmbeddingResponse, ModelError},
+    };
     use scholar::fixture::FixtureScholarlySource;
     use std::{
         path::Path,
         sync::atomic::{AtomicUsize, Ordering::SeqCst},
     };
     use store::{
-        authors::AuthorRepo, db::Db, embedding::EMBEDDING_DIMS, files::FileStore, papers::NewPaper,
-        passages::PassageRepo,
+        authors::AuthorRepo,
+        db::Db,
+        embedding::EMBEDDING_DIMS,
+        files::FileStore,
+        papers::NewPaper,
+        passages::{NewPassage, PassageRepo},
     };
     use tokio::sync::oneshot;
 
@@ -247,6 +278,50 @@ mod tests {
         }
     }
 
+    struct FailingEmbedder(ModelError);
+
+    impl Embedder for FailingEmbedder {
+        fn embed<'a>(
+            &'a self,
+            _: &'a EmbeddingRequest,
+        ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+            Box::pin(async { Err(self.0.clone()) })
+        }
+    }
+
+    #[derive(Default)]
+    struct GatedEmbedder {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    impl Embedder for GatedEmbedder {
+        fn embed<'a>(
+            &'a self,
+            request: &'a EmbeddingRequest,
+        ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.release.notified().await;
+                HashEmbedder.embed(request).await
+            })
+        }
+    }
+
+    fn passage(ordinal: i64, is_reference: bool) -> NewPassage {
+        let text = "Fixture passage";
+        NewPassage {
+            ordinal,
+            page_start: 1,
+            page_end: 1,
+            char_start: 0,
+            char_end: text.len() as i64,
+            section: None,
+            text: text.into(),
+            is_reference,
+        }
+    }
+
     struct Library {
         db: Db,
         dir: tempfile::TempDir,
@@ -255,6 +330,14 @@ mod tests {
 
     impl Library {
         fn setup(fake: Fake, concurrency: usize) -> TestResult<(Self, Runner)> {
+            Self::with_embedder(fake, concurrency, HashEmbedder)
+        }
+
+        fn with_embedder(
+            fake: Fake,
+            concurrency: usize,
+            embedder: impl Embedder + 'static,
+        ) -> TestResult<(Self, Runner)> {
             let db = Db::open_in_memory()?;
             let dir = tempfile::tempdir()?;
             let papers = PaperRepo::new(db.clone());
@@ -275,7 +358,7 @@ mod tests {
                 AuthorRepo::new(db.clone()),
                 dir.path().join("extracted"),
                 Default::default(),
-                Arc::new(HashEmbedder),
+                Arc::new(embedder),
                 EmbedConfig {
                     model: "stub".into(),
                 },
@@ -323,6 +406,15 @@ mod tests {
         async fn event(&mut self) -> TestResult<PaperStatusEvent> {
             Ok(timeout(WAIT, self.events.recv()).await??)
         }
+
+        async fn terminal_event(&mut self) -> TestResult<PaperStatusEvent> {
+            loop {
+                let event = self.event().await?;
+                if event.status != PaperStatus::Processing {
+                    return Ok(event);
+                }
+            }
+        }
     }
 
     fn start(runner: Runner) -> (oneshot::Sender<()>, JoinHandle<()>) {
@@ -361,6 +453,173 @@ mod tests {
         }
         assert!(stop.send(()).is_ok());
         timeout(WAIT, worker).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_api_key_leaves_new_paper_ready_without_vectors() -> TestResult {
+        let (mut lib, runner) =
+            Library::with_embedder(Fake::Pdf, 1, FailingEmbedder(ModelError::MissingApiKey))?;
+        let id = lib.upload().await?;
+        let (stop, worker) = start(runner);
+
+        let event = lib.terminal_event().await?;
+        assert_eq!(
+            (event.paper_id, event.status, event.stage),
+            (id, PaperStatus::Ready, Connect)
+        );
+        let paper = PaperRepo::new(lib.db.clone()).get(id).await?;
+        assert_eq!(paper.status, PaperStatus::Ready);
+        assert_eq!(paper.failure_reason, None);
+        let passages = PassageRepo::new(lib.db.clone()).for_paper(id).await?;
+        assert!(passages.iter().any(|passage| !passage.is_reference));
+        assert!(passages.iter().all(|passage| passage.embedding.is_none()));
+        assert!(stop.send(()).is_ok());
+        timeout(WAIT, worker).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unauthorized_embedding_fails_ingestion_with_plain_message() -> TestResult {
+        let (mut lib, runner) =
+            Library::with_embedder(Fake::Pdf, 1, FailingEmbedder(ModelError::Unauthorized))?;
+        let id = lib.upload().await?;
+        let (stop, worker) = start(runner);
+
+        let event = lib.terminal_event().await?;
+        assert_eq!(
+            (event.paper_id, event.status, event.stage),
+            (id, PaperStatus::Failed, Embed)
+        );
+        let paper = PaperRepo::new(lib.db.clone()).get(id).await?;
+        assert_eq!(paper.status, PaperStatus::Failed);
+        assert_eq!(
+            paper.failure_reason.as_deref(),
+            Some("The embedding service isn't available. Check the OpenAI key and retry.")
+        );
+        assert_eq!(event.failure_reason, paper.failure_reason);
+        assert!(stop.send(()).is_ok());
+        timeout(WAIT, worker).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn backfill_only_queues_missing_body_vectors_and_keeps_paper_ready() -> TestResult {
+        let embedder = GatedEmbedder::default();
+        let started = embedder.started.clone();
+        let release = embedder.release.clone();
+        let (mut lib, runner) = Library::with_embedder(Fake::Pdf, 1, embedder)?;
+        let papers = runner.papers.clone();
+        let jobs = runner.jobs.clone();
+        let passages = PassageRepo::new(lib.db.clone());
+        let missing = lib.paper().await?;
+        let complete = lib.paper().await?;
+        let empty = lib.paper().await?;
+        let processing = lib.paper().await?;
+        for paper in [missing, complete, empty] {
+            papers.set_status(paper, PaperStatus::Ready, None).await?;
+        }
+        let mut embedded = Vec::new();
+        for (paper, chunks) in [
+            (
+                missing,
+                vec![passage(0, false), passage(1, false), passage(2, true)],
+            ),
+            (complete, vec![passage(0, false), passage(1, true)]),
+        ] {
+            let ids = passages.replace_for_paper(paper, chunks).await?;
+            let body = ids.first().copied().ok_or("missing fixture passage")?;
+            embedded.push((body, vec![1.0; EMBEDDING_DIMS]));
+        }
+        passages.set_embeddings(&embedded).await?;
+        passages
+            .replace_for_paper(processing, vec![passage(0, false)])
+            .await?;
+        let before = papers.get(missing).await?;
+
+        assert_eq!(runner.backfill_embeddings().await?, 1);
+        assert_eq!(runner.backfill_embeddings().await?, 0);
+        let queued = jobs.for_paper(missing).await?;
+        assert!(
+            matches!(queued.as_slice(), [job] if job.stage == Embed && job.status == JobStatus::Queued)
+        );
+        for paper in [complete, empty, processing] {
+            assert!(jobs.for_paper(paper).await?.is_empty());
+        }
+
+        let (stop, worker) = start(runner);
+        timeout(WAIT, started.notified()).await?;
+        assert_eq!(papers.get(missing).await?, before);
+        assert!(
+            matches!(jobs.for_paper(missing).await?.as_slice(), [job] if job.status == JobStatus::Running)
+        );
+        assert_eq!(jobs.enqueue_embedding_backfill().await?, 0);
+        release.notify_one();
+        assert!(stop.send(()).is_ok());
+        timeout(WAIT, worker).await??;
+
+        assert_eq!(papers.get(missing).await?, before);
+        assert!(
+            matches!(jobs.for_paper(missing).await?.as_slice(), [job] if job.stage == Embed && job.status == JobStatus::Done)
+        );
+        let stored = passages.for_paper(missing).await?;
+        let [original, filled, reference] = stored.as_slice() else {
+            return Err("expected three fixture passages".into());
+        };
+        assert_eq!(
+            original.embedding.as_deref(),
+            Some(&[1.0; EMBEDDING_DIMS][..])
+        );
+        assert_eq!(
+            filled.embedding.as_ref().map(Vec::len),
+            Some(EMBEDDING_DIMS)
+        );
+        assert!(reference.is_reference && reference.embedding.is_none());
+        assert_eq!(jobs.enqueue_embedding_backfill().await?, 0);
+        assert!(matches!(
+            lib.events.try_recv(),
+            Err(broadcast::error::TryRecvError::Closed)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_backfill_is_requeued_and_failures_keep_paper_ready() -> TestResult {
+        let (lib, runner) =
+            Library::with_embedder(Fake::Pdf, 1, FailingEmbedder(ModelError::Unauthorized))?;
+        let paper = lib.paper().await?;
+        runner
+            .papers
+            .set_status(paper, PaperStatus::Ready, None)
+            .await?;
+        PassageRepo::new(lib.db)
+            .replace_for_paper(paper, vec![passage(0, false)])
+            .await?;
+        assert_eq!(runner.backfill_embeddings().await?, 1);
+        let interrupted = runner
+            .jobs
+            .claim_next()
+            .await?
+            .ok_or("missing initial backfill job")?;
+        runner.recover().await?;
+        assert_eq!(runner.papers.get(paper).await?.status, PaperStatus::Ready);
+        assert_eq!(runner.backfill_embeddings().await?, 1);
+        let job = runner
+            .jobs
+            .claim_next()
+            .await?
+            .ok_or("missing backfill job")?;
+        let outcome = runner.pipeline.run(job.paper_id, job.stage).await;
+        runner.persist(&job, outcome).await?;
+
+        assert_eq!(runner.papers.get(paper).await?.status, PaperStatus::Ready);
+        assert!(matches!(
+            runner.jobs.for_paper(paper).await?.as_slice(),
+            [previous, job] if previous.id == interrupted.id
+                && previous.status == JobStatus::Failed && job.status == JobStatus::Failed
+                && job.last_error.as_deref() == Some("The embedding service isn't available. Check the OpenAI key and retry.")
+        ));
+        assert_eq!(runner.backfill_embeddings().await?, 1);
         Ok(())
     }
 

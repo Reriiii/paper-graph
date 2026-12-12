@@ -142,8 +142,12 @@ mod startup {
         tokio::fs::create_dir_all(data_dir.join("tmp")).await?;
         let db = Db::open(&data_dir.join("paper-graph.db"))?;
         let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
+        let openai_api_key = secrets
+            .openai_api_key()
+            .filter(|key| !key.trim().is_empty());
+        let openai_key_configured = openai_api_key.is_some();
         let client = Arc::new(Metered::new(
-            OpenAi::new(secrets.openai_api_key().map(str::to_owned)),
+            OpenAi::new(openai_api_key.map(str::to_owned)),
             Arc::new(sink),
             Pricing::from(&settings),
         ));
@@ -184,22 +188,29 @@ mod startup {
             importer: Arc::new(importer),
             db,
             model: client.clone(),
-            embedder: client,
+            embedder: if openai_key_configured {
+                client
+            } else {
+                // A credential-free client sends no requests and reports the missing key
+                // before the paid-call budget or pricing checks can fail ingestion.
+                Arc::new(OpenAi::new(None))
+            },
             settings: Arc::new(settings),
             data_dir,
-            openai_key_configured: secrets.openai_api_key().is_some(),
+            openai_key_configured,
             openalex_key_configured: secrets.openalex_api_key().is_some(),
             leptos_options,
         };
         let runner = state.runner(state.pipeline(sources)?);
         drop(secrets);
+        let listener = TcpListener::bind(address).await?;
+        runner.recover().await?;
         if state.openai_key_configured {
+            runner.backfill_embeddings().await?;
             tokio::spawn(check_models(state.model.clone(), state.settings.clone()));
         }
 
         let app = build_router(state);
-        let listener = TcpListener::bind(address).await?;
-        runner.recover().await?;
         let (stop, stopped) = oneshot::channel();
         let worker = runner.spawn(async move {
             let _ = stopped.await;

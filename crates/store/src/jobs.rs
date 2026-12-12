@@ -1,7 +1,7 @@
 //! Persists the ingestion queue and its job state transitions.
 
 use domain::{
-    enums::{JobStage, JobStatus, ParseEnumError},
+    enums::{JobStage, JobStatus, PaperStatus, ParseEnumError},
     ids::{JobId, PaperId},
 };
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params, types::FromSql};
@@ -88,6 +88,40 @@ impl JobRepo {
                 };
                 transaction.commit()?;
                 Ok(JobId::new(id))
+            })
+            .await
+    }
+
+    /// Queues embedding jobs for ready papers with missing body embeddings.
+    /// Returns the number of new jobs, excluding papers with a queued or running embed job.
+    ///
+    /// # Errors
+    /// Returns an error if the insert or timestamp encoding fails.
+    pub async fn enqueue_embedding_backfill(&self) -> Result<usize, StoreError> {
+        self.db
+            .call(|db| {
+                Ok(db.execute(
+                    "INSERT INTO job (paper_id, stage, status, updated_at)
+                     SELECT paper.id, ?1, ?2, ?3 FROM paper
+                     WHERE paper.status = ?4
+                       AND EXISTS (
+                           SELECT 1 FROM passage
+                           WHERE passage.paper_id = paper.id
+                             AND passage.embedding IS NULL AND passage.in_references = 0
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM job WHERE job.paper_id = paper.id
+                             AND job.stage = ?1 AND job.status IN (?2, ?5)
+                       )
+                     ORDER BY paper.id",
+                    params![
+                        JobStage::Embed.as_str(),
+                        JobStatus::Queued.as_str(),
+                        timestamp::encode(OffsetDateTime::now_utc())?,
+                        PaperStatus::Ready.as_str(),
+                        JobStatus::Running.as_str(),
+                    ],
+                )?)
             })
             .await
     }
