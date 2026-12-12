@@ -1,0 +1,110 @@
+[[case]]
+id = "attention-logit-scale"
+question = "How does scaled dot-product attention rescale its logits before softmax?"
+expect_cited = [{ source = "scaled-dot-product-attention.md", contains = "divide by the square root of the key width" }]
+top_k = 5
+
+[[case]]
+id = "causal-mask-shape"
+question = "Which part of the causal attention mask is blocked when queries are rows and keys are columns?"
+expect_cited = [{ source = "scaled-dot-product-attention.md", contains = "blocked entries are strictly upper triangular" }]
+top_k = 5
+
+[[case]]
+id = "combining-attention-heads"
+question = "How are the results from separate attention heads combined?"
+expect_cited = [{ source = "scaled-dot-product-attention.md", contains = "concatenated before a learned output projection" }]
+top_k = 5
+
+[[case]]
+id = "sinusoidal-channel-pair"
+question = "Which channels share a frequency in sinusoidal position encoding?"
+expect_cited = [{ source = "position-encodings.md", contains = "each even channel and the following odd channel" }]
+top_k = 5
+
+[[case]]
+id = "sinusoidal-shift-paraphrase"
+question = "How does advancing a sequence index by a fixed offset transform its sine and cosine pair?"
+expect_cited = [{ source = "position-encodings.md", contains = "two-dimensional rotation" }]
+top_k = 5
+
+[[case]]
+id = "learned-position-rows"
+question = "How does a learned absolute position table represent individual sequence indices?"
+expect_cited = [{ source = "position-encodings.md", contains = "one trainable vector per supported position" }]
+top_k = 5
+
+[[case]]
+id = "position-encoding-source-specific"
+question = "Using only Sinusoidal and Learned Position Encodings, how can adding positional vectors to token embeddings distinguish repeated tokens?"
+expect_cited = [{ source = "position-encodings.md", contains = "even when every input token has the same identity" }]
+top_k = 5
+
+[[case]]
+id = "bert-target-fraction"
+question = "What share of eligible token positions does the original BERT recipe select for prediction?"
+expect_cited = [{ source = "bert-masked-language-modeling.md", contains = "selects 15 percent of token positions" }]
+top_k = 5
+
+[[case]]
+id = "bert-corruption-mix"
+question = "How often does BERT replace a selected position with the mask token, replace it with a random token, or keep it unchanged?"
+expect_cited = [
+    { source = "bert-masked-language-modeling.md", contains = "80 percent receive the mask token" },
+    { source = "bert-masked-language-modeling.md", contains = "10 percent receive a random vocabulary token" },
+    { source = "bert-masked-language-modeling.md", contains = "the remaining 10 percent stay unchanged" },
+]
+top_k = 5
+
+[[case]]
+id = "bert-loss-positions"
+question = "Which positions contribute directly to BERT's masked language modeling loss?"
+expect_cited = [{ source = "bert-masked-language-modeling.md", contains = "loss is computed only at selected positions" }]
+top_k = 5
+
+[[case]]
+id = "layer-normalization-axis"
+question = "Which axis does layer normalization use to calculate its statistics?"
+expect_cited = [{ source = "layer-normalization-and-residuals.md", contains = "mean and variance across the hidden features of a single token" }]
+top_k = 5
+
+[[case]]
+id = "pre-norm-order"
+question = "Where does normalization happen relative to the sublayer and the residual addition in a pre-norm block?"
+expect_cited = [{ source = "layer-normalization-and-residuals.md", contains = "normalize the input to the sublayer before adding the branch output" }]
+top_k = 5
+
+[[case]]
+id = "residual-shortcut"
+question = "What shortcut do residual connections provide around a Transformer sublayer?"
+expect_cited = [{ source = "layer-normalization-and-residuals.md", contains = "leave an identity path" }]
+top_k = 5
+
+[[case]]
+id = "attention-mask-vs-bert-corruption"
+question = "What does an upper triangular causal attention mask hide, and what does BERT's masked language modeling leave visible?"
+expect_cited = [
+    { source = "scaled-dot-product-attention.md", contains = "positions one through four but cannot read positions five or later" },
+    { source = "bert-masked-language-modeling.md", contains = "leaving surrounding tokens visible on both sides" },
+]
+top_k = 10
+
+[[case]]
+id = "australian-capital"
+question = "Australian capital city?"
+must_refuse = true
+
+[[case]]
+id = "sourdough-starter"
+question = "Sourdough starter hydration?"
+must_refuse = true
+
+[[case]]
+id = "basalt-composition"
+question = "Basalt mineral composition?"
+must_refuse = true
+
+[[case]]
+id = "yarn-rope-perplexity"
+question = "YaRN: lowest RoPE extrapolation perplexity?"
+must_refuse = true
