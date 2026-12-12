@@ -1,5 +1,6 @@
 //! The paper-graph web application.
 
+pub mod api;
 pub mod app;
 pub mod components;
 #[cfg(feature = "ssr")]
