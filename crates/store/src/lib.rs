@@ -5,6 +5,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod authors;
 pub mod db;
 pub mod embedding;
+pub mod files;
+pub mod jobs;
+pub mod papers;
+pub mod passages;
+pub mod references;
+pub mod scholar_cache;
+pub mod topics;
 pub mod usage;
