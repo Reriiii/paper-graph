@@ -1,0 +1,303 @@
+//! In-process SSR fixtures shared by the web integration tests.
+//!
+//! Include this module from a test crate gated with `#![cfg(feature = "ssr")]`.
+
+// Each integration test crate uses a different subset of these helpers.
+#![allow(dead_code)]
+
+use std::{
+    error::Error,
+    fs, io,
+    net::{Ipv4Addr, SocketAddr},
+    num::NonZeroU16,
+    path::PathBuf,
+    str::Utf8Error,
+    sync::Arc,
+};
+
+use axum::{
+    Form, Router,
+    body::{Body, Bytes},
+    http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
+    response::IntoResponse,
+};
+use domain::settings::Settings;
+use futures::{future::BoxFuture, stream::BoxStream};
+use http_body_util::BodyExt;
+use leptos::config::LeptosOptions;
+use llm::{
+    metered::{Metered, Pricing},
+    stub::{HashEmbedder, StubLanguageModel},
+    traits::{
+        GenerationRequest, JsonResponse, JsonSchema, LanguageModel, ModelError, ModelInfo,
+        TextEvent,
+    },
+};
+use paper_graph_web::server::{AppState, StoreUsageSink, build_router};
+use serde::{Serialize, de::DeserializeOwned};
+use store::{db::Db, usage::UsageRepo};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+/// Combines setup and request errors so tests can propagate them with `?`.
+pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// Returns the workspace's `fixtures/` directory (`fixtures/pdf/`, `fixtures/scholar/`) without creating it.
+pub fn fixtures_dir() -> PathBuf {
+    // The manifest lives under crates/web.
+    let mut workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    workspace.pop();
+    workspace.pop();
+    workspace.join("fixtures")
+}
+
+/// A production router with offline providers and isolated data.
+pub struct TestApp {
+    /// The guarded router, also available for raw requests in guard tests.
+    pub router: Router,
+    /// The application state shared with the router.
+    pub state: AppState,
+    /// The scripted model, available for inspecting recorded calls.
+    pub stub_model: Arc<StubLanguageModel>,
+    host: HeaderValue,
+    origin: HeaderValue,
+    // Drop the router and state before removing their SQLite files on Windows.
+    _data_dir: TempDir,
+}
+
+impl TestApp {
+    /// Starts with default settings, an empty model script and no usage metering.
+    #[must_use]
+    pub fn builder() -> TestAppBuilder {
+        TestAppBuilder {
+            settings: Settings::default(),
+            stub_model: StubLanguageModel::new(),
+            site_root: None,
+            openai_key_configured: true,
+            metered: false,
+        }
+    }
+
+    /// Sends a GET with the local Host header.
+    ///
+    /// # Errors
+    /// Returns an error if the path is invalid or the response body cannot be read.
+    pub async fn get(&self, path: &str) -> TestResult<TestResponse> {
+        self.send(Request::get(path).body(Body::empty())?).await
+    }
+
+    /// Sends JSON with the local Host and Origin headers.
+    ///
+    /// # Errors
+    /// Returns an error if the payload cannot be serialized, the path is invalid, or the
+    /// response body cannot be read.
+    pub async fn post_json(&self, path: &str, value: &impl Serialize) -> TestResult<TestResponse> {
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(value)?))?;
+        self.send(request).await
+    }
+
+    /// Sends URL-encoded fields with the local Host and Origin headers.
+    ///
+    /// # Errors
+    /// Returns an error if the fields cannot be encoded, the path is invalid, or the
+    /// response body cannot be read.
+    pub async fn post_form(&self, path: &str, fields: &[(&str, &str)]) -> TestResult<TestResponse> {
+        let (encoded, body) = Form(fields).into_response().into_parts();
+        if !encoded.status.is_success() {
+            return Err(io::Error::other("could not encode test form fields").into());
+        }
+        let mut request = Request::post(path).body(body)?;
+        *request.headers_mut() = encoded.headers;
+        self.send(request).await
+    }
+
+    /// Sends a request through the router, setting the local Host and the same-site Origin for POSTs.
+    /// Guard rejection tests can send directly through [`Self::router`].
+    ///
+    /// # Errors
+    /// Returns an error if the response body cannot be read.
+    pub async fn send(&self, request: Request<impl Into<Body>>) -> TestResult<TestResponse> {
+        let mut request = request.map(Into::into);
+        request
+            .headers_mut()
+            .insert(header::HOST, self.host.clone());
+        if request.method() == Method::POST {
+            request
+                .headers_mut()
+                .insert(header::ORIGIN, self.origin.clone());
+        }
+
+        let Ok(response) = self.router.clone().oneshot(request).await;
+        let (parts, body) = response.into_parts();
+        Ok(TestResponse {
+            status: parts.status,
+            headers: parts.headers,
+            body: body.collect().await?.to_bytes(),
+        })
+    }
+}
+
+/// Configures the dependencies and settings for a [`TestApp`].
+pub struct TestAppBuilder {
+    settings: Settings,
+    stub_model: StubLanguageModel,
+    site_root: Option<PathBuf>,
+    openai_key_configured: bool,
+    metered: bool,
+}
+
+impl TestAppBuilder {
+    /// Applies overrides to the test's settings.
+    #[must_use]
+    pub fn settings(mut self, configure: impl FnOnce(&mut Settings)) -> Self {
+        configure(&mut self.settings);
+        self
+    }
+
+    /// Supplies a model script for generation requests.
+    #[must_use]
+    pub fn stub_model(mut self, stub_model: StubLanguageModel) -> Self {
+        self.stub_model = stub_model;
+        self
+    }
+
+    /// Serves static assets from this path instead of a new empty directory.
+    #[must_use]
+    pub fn site_root(mut self, site_root: impl Into<PathBuf>) -> Self {
+        self.site_root = Some(site_root.into());
+        self
+    }
+
+    /// Sets the credential availability flag seen by the UI, which defaults to true.
+    #[must_use]
+    pub fn openai_key_configured(mut self, configured: bool) -> Self {
+        self.openai_key_configured = configured;
+        self
+    }
+
+    /// Enables production budget checks and usage recording for scripted model calls.
+    #[must_use]
+    pub fn metered(mut self, enabled: bool) -> Self {
+        self.metered = enabled;
+        self
+    }
+
+    /// Opens a migrated database and builds the guarded SSR router.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid port, an invalid site path, or database or directory
+    /// setup failures.
+    pub fn build(self) -> TestResult<TestApp> {
+        let port = NonZeroU16::try_from(u16::try_from(self.settings.server.port)?)?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port.get()));
+        let host = HeaderValue::from_str(&address.to_string())?;
+        let origin = HeaderValue::from_str(&format!("http://{address}"))?;
+
+        let data_dir = tempfile::tempdir()?;
+        let site_root = match self.site_root {
+            Some(path) => path,
+            None => {
+                let path = data_dir.path().join("site");
+                fs::create_dir(&path)?;
+                path
+            }
+        };
+        let site_root = site_root.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "site root must be UTF-8")
+        })?;
+        let leptos_options = LeptosOptions::builder()
+            .output_name("paper-graph")
+            .site_root(site_root)
+            .site_addr(address)
+            .build();
+
+        let db = Db::open(&data_dir.path().join("paper-graph.db"))?;
+        let stub_model = Arc::new(self.stub_model);
+        let model: Arc<dyn LanguageModel> = if self.metered {
+            let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
+            Arc::new(Metered::new(
+                SharedStub(Arc::clone(&stub_model)),
+                Arc::new(sink),
+                Pricing::from(&self.settings),
+            ))
+        } else {
+            stub_model.clone()
+        };
+
+        // TODO(US1/T033): Plug T045's FixtureScholarlySource into AppState for
+        // library tests once the trait and state integration are available.
+        let state = AppState {
+            db,
+            model,
+            embedder: Arc::new(HashEmbedder),
+            settings: Arc::new(self.settings),
+            data_dir: data_dir.path().to_owned(),
+            openai_key_configured: self.openai_key_configured,
+            openalex_key_configured: false,
+            leptos_options,
+        };
+        Ok(TestApp {
+            router: build_router(state.clone()),
+            state,
+            stub_model,
+            host,
+            origin,
+            _data_dir: data_dir,
+        })
+    }
+}
+
+// Metered requires LanguageModel on its inner type. Forward through the Arc
+// so the metered model and the test's typed handle share one script and log.
+struct SharedStub(Arc<StubLanguageModel>);
+
+impl LanguageModel for SharedStub {
+    fn stream_text(
+        &self,
+        request: GenerationRequest,
+    ) -> BoxStream<'_, Result<TextEvent, ModelError>> {
+        self.0.stream_text(request)
+    }
+
+    fn generate_json(
+        &self,
+        request: GenerationRequest,
+        schema: JsonSchema,
+    ) -> BoxFuture<'_, Result<JsonResponse, ModelError>> {
+        self.0.generate_json(request, schema)
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ModelError>> {
+        self.0.list_models()
+    }
+}
+
+/// The status, headers and collected body of an in-process response.
+pub struct TestResponse {
+    /// The HTTP status.
+    pub status: StatusCode,
+    /// The HTTP headers.
+    pub headers: HeaderMap,
+    /// The raw body bytes.
+    pub body: Bytes,
+}
+
+impl TestResponse {
+    /// Borrows the body as UTF-8 text.
+    ///
+    /// # Errors
+    /// Returns [`Utf8Error`] when the response is not valid UTF-8.
+    pub fn text(&self) -> Result<&str, Utf8Error> {
+        std::str::from_utf8(&self.body)
+    }
+
+    /// Deserializes the body as JSON.
+    ///
+    /// # Errors
+    /// Returns a [`serde_json::Error`] if the body cannot be deserialized as `T`.
+    pub fn json<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
+        serde_json::from_slice(&self.body)
+    }
+}
