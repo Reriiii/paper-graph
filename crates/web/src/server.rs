@@ -238,8 +238,12 @@ mod tests {
         body::{Body, to_bytes},
         http::{Request, StatusCode},
     };
-    use domain::enums::UsageOperation;
+    use domain::{
+        enums::UsageOperation,
+        values::{TopicDescription, TopicName},
+    };
     use llm::stub::{HashEmbedder, StubLanguageModel};
+    use store::topics::TopicRepo;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -300,6 +304,7 @@ mod tests {
         tokio::fs::create_dir_all(site.join("pkg")).await?;
         tokio::fs::write(site.join("pkg/test.css"), "body {}").await?;
         let db = Db::open_in_memory()?;
+        let topics = TopicRepo::new(db.clone());
         let app = build_router(AppState {
             events: broadcast::channel(256).0,
             jobs_wake: Arc::default(),
@@ -327,7 +332,25 @@ mod tests {
         let page = app.clone().oneshot(get("/", host)?).await?;
         assert_eq!(page.status(), StatusCode::OK);
         let html = to_bytes(page.into_body(), 1024 * 1024).await?;
-        assert!(std::str::from_utf8(&html)?.contains("paper-graph"));
+        let html = std::str::from_utf8(&html)?;
+        assert!(html.contains("<h1>Topics</h1>"));
+        assert!(html.contains("aria-label=\"Main navigation\""));
+        assert!(!html.contains("class=\"status-banner\""));
+        assert!(html.contains("Create a topic to organize your papers."));
+
+        let id = topics
+            .create(
+                TopicName::new("Transformers")?,
+                Some(TopicDescription::new("Attention & memory")?),
+            )
+            .await?;
+        let page = app.clone().oneshot(get("/", host)?).await?;
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = to_bytes(page.into_body(), 1024 * 1024).await?;
+        let html = std::str::from_utf8(&html)?;
+        assert!(html.contains(&format!("href=\"/topics/{id}\"")));
+        assert!(html.contains("Attention &amp; memory"));
+        assert!(html.contains("0 papers"));
 
         let asset = app.clone().oneshot(get("/pkg/test.css", host)?).await?;
         assert_eq!(asset.status(), StatusCode::OK);

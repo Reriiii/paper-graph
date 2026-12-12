@@ -16,7 +16,7 @@ use crate::{
 /// A topic's summary and editable settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TopicDetails {
-    /// The topic's display name, paper count, and last update.
+    /// The topic's display name, description, paper count, and last update.
     pub summary: TopicSummary,
     /// The optional description.
     pub description: Option<TopicDescription>,
@@ -266,11 +266,15 @@ impl TopicRepo {
         self.db
             .call(|db| {
                 let mut statement = db.prepare(
-                    "SELECT id, name, updated_at,
+                    "SELECT id, name, updated_at, description,
                             (SELECT COUNT(*) FROM topic_paper WHERE topic_id = topic.id) AS paper_count
                      FROM topic ORDER BY name_key",
                 )?;
-                statement.query_and_then([], read_summary)?.collect()
+                statement
+                    .query_and_then([], |row| {
+                        read_summary(row, read_description(row)?.map(String::from))
+                    })?
+                    .collect()
             })
             .await
     }
@@ -291,13 +295,12 @@ impl TopicRepo {
                 )?;
                 let mut rows = statement.query([id.get()])?;
                 let row = rows.next()?.ok_or(StoreError::NotFound { entity: "topic" })?;
-                let description = read_column::<Option<String>>(row, "description")?
-                    .as_deref()
-                    .map(TopicDescription::new)
-                    .transpose()
-                    .map_err(|error| StoreError::Corrupt { what: error.to_string() })?;
+                let description = read_description(row)?;
+                let display_description = description
+                    .as_ref()
+                    .map(|description| description.as_str().to_owned());
                 Ok(TopicDetails {
-                    summary: read_summary(row)?,
+                    summary: read_summary(row, display_description)?,
                     description,
                     similarity_threshold: valid_threshold(read_column(row, "similarity_threshold")?)?,
                     created_at: timestamp::decode(&read_column::<String>(row, "created_at")?)?,
@@ -356,7 +359,17 @@ fn read_topic_name(row: &Row<'_>) -> Result<TopicName, StoreError> {
     })
 }
 
-fn read_summary(row: &Row<'_>) -> Result<TopicSummary, StoreError> {
+fn read_description(row: &Row<'_>) -> Result<Option<TopicDescription>, StoreError> {
+    read_column::<Option<String>>(row, "description")?
+        .as_deref()
+        .map(TopicDescription::new)
+        .transpose()
+        .map_err(|error| StoreError::Corrupt {
+            what: error.to_string(),
+        })
+}
+
+fn read_summary(row: &Row<'_>, description: Option<String>) -> Result<TopicSummary, StoreError> {
     let paper_count = u64::try_from(read_column::<i64>(row, "paper_count")?).map_err(|_| {
         StoreError::Corrupt {
             what: "topic paper count is negative".to_owned(),
@@ -367,6 +380,7 @@ fn read_summary(row: &Row<'_>) -> Result<TopicSummary, StoreError> {
         name: read_topic_name(row)?,
         paper_count,
         updated_at: timestamp::decode(&read_column::<String>(row, "updated_at")?)?,
+        description,
     })
 }
 
@@ -417,8 +431,14 @@ mod tests {
         assert_eq!(details.similarity_threshold, 0.55);
         assert_eq!(details.summary.updated_at, details.created_at);
         assert_eq!(details.summary.paper_count, 0);
+        let topics = repo.list().await?;
+        let descriptions: Vec<_> = topics
+            .iter()
+            .map(|topic| topic.description.as_deref())
+            .collect();
+        assert_eq!(descriptions, vec![Some("  Research notes  "), None]);
         assert_eq!(
-            repo.list().await?,
+            topics,
             vec![details.summary, repo.get(zebra).await?.summary]
         );
         assert!(repo.papers_in(aquatic).await?.is_empty());
@@ -712,9 +732,11 @@ mod tests {
             Err(StoreError::Corrupt { .. })
         ));
 
+        assert!(matches!(repo.list().await, Err(StoreError::Corrupt { .. })));
+
         db.call(move |db| {
             db.execute(
-                "UPDATE topic SET updated_at = 'invalid' WHERE id = ?1",
+                "UPDATE topic SET description = NULL, updated_at = 'invalid' WHERE id = ?1",
                 [topic.get()],
             )?;
             Ok(())
