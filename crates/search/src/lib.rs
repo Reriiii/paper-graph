@@ -4,3 +4,5 @@
 //! Keep retrieval usable without a language model and leave answer generation to the caller.
 
 #![forbid(unsafe_code)]
+
+pub mod hybrid;

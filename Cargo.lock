@@ -3226,8 +3226,15 @@ name = "search"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "futures",
  "llm",
+ "proptest",
+ "rusqlite",
+ "serde",
  "store",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
