@@ -6,7 +6,7 @@ use axum::{Router, extract::FromRef, middleware::from_fn_with_state};
 use domain::settings::Settings;
 use futures::future::BoxFuture;
 use leptos::config::LeptosOptions;
-use leptos_axum::{LeptosRoutes, generate_route_list};
+use leptos_axum::{LeptosRoutes, file_and_error_handler, generate_route_list};
 use llm::{
     metered::{UsageEntry, UsageSink},
     traits::{Embedder, LanguageModel, ModelError},
@@ -16,7 +16,6 @@ use store::{
     usage::{NewUsageRecord, UsageRepo, month_bounds},
 };
 use time::OffsetDateTime;
-use tower_http::services::ServeDir;
 
 use crate::{
     app::{App, shell},
@@ -57,7 +56,6 @@ pub fn build_router(state: AppState) -> Router {
         return Router::new();
     };
     let options = LeptosOptions::from_ref(&state);
-    let assets = ServeDir::new(options.site_root.as_ref());
 
     // Leptos 0.8 registers server functions and calls provide_context(state.clone())
     // for both their handlers and page renders.
@@ -65,7 +63,8 @@ pub fn build_router(state: AppState) -> Router {
         .leptos_routes(&state, generate_route_list(App), move || {
             shell(options.clone())
         })
-        .fallback_service(assets)
+        // On a static file miss Leptos provides AppState and sets the rendered page's status to 404.
+        .fallback(file_and_error_handler::<AppState, _>(shell))
         .with_state(state)
         .layer(from_fn_with_state(GuardConfig { port }, localhost_guard))
 }
@@ -164,14 +163,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guards_pages_assets_and_server_functions() -> Result<(), Box<dyn std::error::Error>> {
+    async fn serves_and_guards_pages_assets_and_fallback() -> Result<(), Box<dyn std::error::Error>>
+    {
         let dir = tempfile::tempdir()?;
         let mut settings = Settings::default();
         settings.server.port = 8123;
         let host = "127.0.0.1:8123";
         let site = dir.path().join("site");
-        tokio::fs::create_dir(&site).await?;
-        tokio::fs::write(site.join("asset.txt"), "asset").await?;
+        tokio::fs::create_dir_all(site.join("pkg")).await?;
+        tokio::fs::write(site.join("pkg/test.css"), "body {}").await?;
         let app = build_router(AppState {
             db: Db::open_in_memory()?,
             model: Arc::new(StubLanguageModel::new()),
@@ -191,14 +191,17 @@ mod tests {
         assert_eq!(page.status(), StatusCode::OK);
         let html = to_bytes(page.into_body(), 1024 * 1024).await?;
         assert!(std::str::from_utf8(&html)?.contains("paper-graph"));
-        assert_eq!(
-            app.clone()
-                .oneshot(get("/asset.txt", host)?)
-                .await?
-                .status(),
-            StatusCode::OK
-        );
-        for path in ["/", "/asset.txt", "/missing"] {
+
+        let asset = app.clone().oneshot(get("/pkg/test.css", host)?).await?;
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert_eq!(to_bytes(asset.into_body(), 1024).await?, "body {}");
+
+        let missing = app.clone().oneshot(get("/nope", host)?).await?;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let html = to_bytes(missing.into_body(), 1024 * 1024).await?;
+        assert!(std::str::from_utf8(&html)?.contains("Page not found"));
+
+        for path in ["/", "/pkg/test.css", "/nope"] {
             let response = app.clone().oneshot(get(path, "evil.com")?).await?;
             assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
         }
