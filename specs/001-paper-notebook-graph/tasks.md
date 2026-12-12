@@ -124,7 +124,7 @@ reason without affecting the others (quickstart V1).
 - [ ] T058 [P] [US1] Implement the topic list page (create, rename, delete with confirmation) in `crates/web/src/pages/topics.rs` · tier:standard
 - [ ] T059 [US1] Implement the library page (drag-and-drop multi-file upload, DOI/arXiv import box, live status badges via `paper_status_stream`, filters, metadata edit form, Retry/Remove/Upload PDF actions) in `crates/web/src/pages/library.rs` · tier:standard
 - [ ] T060 [US1] Implement the paper detail page (metadata, topics, references list, extracted text with `?passage=` highlight, "Open PDF at page" link using `#page=N`) in `crates/web/src/pages/paper.rs` (FR-010) · tier:standard
-- [ ] T061 [US1] Run the `ingestion-safety-review` skill over `crates/extract`, `crates/scholar/src/download.rs`, `crates/web/src/routes/upload.rs`, and fix every critical/high finding · tier:complex
+- [X] T061 [US1] Run the `ingestion-safety-review` skill over `crates/extract`, `crates/scholar/src/download.rs`, `crates/web/src/routes/upload.rs`, and fix every critical/high finding · tier:complex
 
 **Checkpoint**: US1 is fully functional and testable on its own (quickstart V1). This is the MVP.
 
