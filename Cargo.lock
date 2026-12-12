@@ -1661,6 +1661,7 @@ dependencies = [
  "futures",
  "graph",
  "llm",
+ "proptest",
  "scholar",
  "serde",
  "serde_json",
