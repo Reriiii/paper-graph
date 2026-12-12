@@ -15,6 +15,7 @@ use domain::{
     enums::{JobStage, MetadataSource, PaperStatus},
     ids::{PaperId, TopicId},
 };
+use scholar::download::{PDF_HEADER_BYTES, has_pdf_magic};
 use sha2::{Digest, Sha256};
 use store::{
     db::StoreError,
@@ -32,8 +33,6 @@ type RequestError = (StatusCode, &'static str);
 const BAD_FIELDS: RequestError = (StatusCode::BAD_REQUEST, "Missing or invalid upload fields.");
 const SAVE_ERROR: &str = "Could not save this PDF. Please try again.";
 const NOT_PDF: &str = "This file isn't a PDF.";
-const HEADER_BYTES: usize = 1024;
-const MAGIC: &[u8] = b"%PDF-";
 
 /// Allow twenty default 50 MB files plus 1 MB of form overhead on these routes only.
 pub fn router() -> Router<AppState> {
@@ -44,9 +43,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn max_bytes(state: &AppState) -> u64 {
-    u64::try_from(state.settings.ingest.max_file_mb)
-        .unwrap_or_default()
-        .saturating_mul(1_000_000)
+    extract::pdf::Limits::from_settings(&state.settings.ingest).max_file_bytes
 }
 
 fn malformed(error: MultipartError) -> RequestError {
@@ -153,7 +150,7 @@ enum StageError {
     #[error("{SAVE_ERROR}")]
     Io(#[from] std::io::Error),
     #[error("This file is larger than {0} MB.")]
-    Oversize(i64),
+    Oversize(u64),
     #[error("{NOT_PDF}")]
     NotPdf,
 }
@@ -185,24 +182,23 @@ async fn stage(state: &AppState, field: &mut Field<'_>) -> Result<Staged, StageE
     let mut output = File::from_std(handle);
     let mut hash = Sha256::new();
     let mut size = 0_u64;
-    let mut header = Vec::with_capacity(HEADER_BYTES);
+    let mut header = Vec::with_capacity(PDF_HEADER_BYTES);
     let limit = max_bytes(state);
     while let Some(chunk) = field.chunk().await? {
         size = size.saturating_add(chunk.len() as u64);
         if size > limit {
-            return Err(StageError::Oversize(state.settings.ingest.max_file_mb));
+            return Err(StageError::Oversize(limit / 1_000_000));
         }
-        // Match scholar::download's private check, including split signatures.
-        if header.len() < HEADER_BYTES {
-            header.extend(chunk.iter().take(HEADER_BYTES - header.len()));
-            if header.len() == HEADER_BYTES && !has_magic(&header) {
+        if header.len() < PDF_HEADER_BYTES {
+            header.extend(chunk.iter().take(PDF_HEADER_BYTES - header.len()));
+            if header.len() == PDF_HEADER_BYTES && !has_pdf_magic(&header) {
                 return Err(StageError::NotPdf);
             }
         }
         hash.update(&chunk);
         output.write_all(&chunk).await?;
     }
-    if !has_magic(&header) {
+    if !has_pdf_magic(&header) {
         return Err(StageError::NotPdf);
     }
     output.flush().await?;
@@ -212,10 +208,6 @@ async fn stage(state: &AppState, field: &mut Field<'_>) -> Result<Staged, StageE
         hash: format!("{:x}", Bytes::copy_from_slice(&hash.finalize())),
         size,
     })
-}
-
-fn has_magic(header: &[u8]) -> bool {
-    header.windows(MAGIC.len()).any(|window| window == MAGIC)
 }
 
 #[derive(Clone, Copy)]
@@ -231,8 +223,8 @@ async fn finish(state: &AppState, target: Target, file: Result<Staged, String>) 
     };
     match save(state, target, file).await {
         Ok(result) => result,
-        Err(error) => {
-            tracing::error!(%error, "Could not persist upload");
+        Err(_) => {
+            tracing::error!("Could not persist upload");
             UploadResult::Rejected {
                 reason: SAVE_ERROR.into(),
             }

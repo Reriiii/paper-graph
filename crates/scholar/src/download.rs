@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 
 use bytes::Bytes;
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
-use reqwest::header::LOCATION;
+use reqwest::header::{CONTENT_TYPE, LOCATION};
 use sha2::{Digest, Sha256};
 use tempfile::{NamedTempFile, TempPath};
 use thiserror::Error;
@@ -14,7 +14,8 @@ use url::{Host, Url};
 use crate::{checked_url, public_https_client};
 
 const MAX_REDIRECTS: usize = 5;
-const HEADER_BYTES: usize = 1024;
+/// The entire PDF signature must fit in this prefix, including any leading bytes.
+pub const PDF_HEADER_BYTES: usize = 1024;
 const MAGIC: &[u8] = b"%PDF-";
 
 /// A temporary PDF ready for the file store. Dropping it removes the staged file.
@@ -47,8 +48,8 @@ pub enum DownloadError {
         /// Maximum permitted file size in bytes.
         max_bytes: u64,
     },
-    /// Missing PDF header.
-    #[error("The downloaded file has no PDF header.")]
+    /// Incompatible media type or missing PDF header.
+    #[error("The downloaded file is not a PDF.")]
     NotPdf,
     /// Request or overall deadline expired.
     #[error("The PDF download timed out.")]
@@ -95,6 +96,11 @@ impl PdfTransport for HttpTransport {
     fn get(&self, url: Url) -> BoxFuture<'_, Result<PdfResponse, DownloadError>> {
         Box::pin(async move {
             let response = self.0.get(url).send().await.map_err(network_error)?;
+            if response.status().is_success() {
+                for value in response.headers().get_all(CONTENT_TYPE) {
+                    check_media_type(value.as_bytes())?;
+                }
+            }
             Ok(PdfResponse {
                 status: response.status().as_u16(),
                 location: response
@@ -226,17 +232,17 @@ async fn stage(
     let mut hash = Sha256::new();
     let mut size_bytes = 0_u64;
     // PDF readers tolerate a short prefix. Require the entire signature in
-    // the first KiB, even across chunks, regardless of the Content-Type.
-    let mut header = Vec::with_capacity(HEADER_BYTES);
+    // the first KiB, even across chunks and when the server declares PDF.
+    let mut header = Vec::with_capacity(PDF_HEADER_BYTES);
     while let Some(part) = response.body.next().await {
         let bytes = part?;
         size_bytes = size_bytes
             .checked_add(bytes.len() as u64)
             .filter(|&size| size <= max_bytes)
             .ok_or(DownloadError::TooLarge { max_bytes })?;
-        if header.len() < HEADER_BYTES {
-            header.extend(bytes.iter().take(HEADER_BYTES - header.len()));
-            if header.len() == HEADER_BYTES && !has_magic(&header) {
+        if header.len() < PDF_HEADER_BYTES {
+            header.extend(bytes.iter().take(PDF_HEADER_BYTES - header.len()));
+            if header.len() == PDF_HEADER_BYTES && !has_pdf_magic(&header) {
                 return Err(DownloadError::NotPdf);
             }
         }
@@ -246,7 +252,7 @@ async fn stage(
             .await
             .map_err(|_| DownloadError::Io)?;
     }
-    if !has_magic(&header) {
+    if !has_pdf_magic(&header) {
         return Err(DownloadError::NotPdf);
     }
     writer.flush().await.map_err(|_| DownloadError::Io)?;
@@ -259,8 +265,33 @@ async fn stage(
     })
 }
 
-fn has_magic(header: &[u8]) -> bool {
-    header.windows(MAGIC.len()).any(|window| window == MAGIC)
+// Publishers use varied download types. Reject explicit text and structured
+// responses here and require PDF magic for every remaining body in stage().
+fn check_media_type(value: &[u8]) -> Result<(), DownloadError> {
+    let kind = value
+        .split(|&b| b == b';')
+        .next()
+        .unwrap_or_default()
+        .trim_ascii()
+        .to_ascii_lowercase();
+    if kind.starts_with(b"text/")
+        || kind == b"application/json"
+        || kind == b"application/xml"
+        || (kind.contains(&b'/') && (kind.ends_with(b"+xml") || kind.ends_with(b"+json")))
+    {
+        Err(DownloadError::NotPdf)
+    } else {
+        Ok(())
+    }
+}
+
+/// Check for a complete PDF signature within the first KiB of an upload or download.
+pub fn has_pdf_magic(header: &[u8]) -> bool {
+    header
+        .get(..PDF_HEADER_BYTES)
+        .unwrap_or(header)
+        .windows(MAGIC.len())
+        .any(|window| window == MAGIC)
 }
 
 #[cfg(test)]
@@ -274,6 +305,46 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
     const START: &str = "https://papers.example/a/b?token=secret";
+
+    #[test]
+    fn signature_must_end_in_first_kib() {
+        let mut bytes = vec![0; 1019];
+        bytes.extend_from_slice(MAGIC);
+        assert!(has_pdf_magic(&bytes));
+        bytes.insert(0, 0);
+        assert!(!has_pdf_magic(&bytes));
+    }
+
+    #[test]
+    fn checks_declared_media_type() {
+        for value in [
+            "Application/PDF; charset=binary",
+            "application/octet-stream",
+            "application/x-pdf",
+            "binary/octet-stream",
+            "application/download",
+            "application/force-download; filename=paper.pdf",
+            "application/x-download",
+            "application/pdfx",
+        ] {
+            assert_eq!(check_media_type(value.as_bytes()), Ok(()), "{value}");
+        }
+        for value in [
+            "text/html; charset=utf-8",
+            "TEXT/PLAIN",
+            "application/xhtml+xml",
+            "application/json",
+            "application/xml",
+            "image/svg+xml",
+            " Application/Problem+JSON ; charset=utf-8",
+        ] {
+            assert_eq!(
+                check_media_type(value.as_bytes()),
+                Err(DownloadError::NotPdf),
+                "{value}"
+            );
+        }
+    }
 
     struct Script(Mutex<std::vec::IntoIter<(&'static str, PdfResponse)>>);
 

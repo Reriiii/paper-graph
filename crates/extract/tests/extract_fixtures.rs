@@ -161,7 +161,7 @@ fn default_page_limit_rejects_the_501_page_pdf() {
 
 #[test]
 fn file_size_limits_reject_oversized_and_valid_pdfs() -> std::io::Result<()> {
-    let default_limit = 50 * 1024 * 1024;
+    let default_limit = 50_000_000;
     for (name, limit, limits) in [
         ("over-50mb.pdf", default_limit, Limits::default()),
         (

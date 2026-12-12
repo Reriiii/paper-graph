@@ -9,6 +9,9 @@ use pdf_oxide::PdfDocument;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+// Limit per-block allocation overhead even for millions of tiny paragraphs.
+pub(crate) const MAX_BLOCKS: usize = 100_000;
+
 /// Resource budgets for one PDF.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
@@ -28,7 +31,7 @@ impl Limits {
             max_file_bytes: u64::try_from(settings.max_file_mb)
                 .ok()
                 .filter(|&mb| mb > 0)
-                .and_then(|mb| mb.checked_mul(1024 * 1024))
+                .and_then(|mb| mb.checked_mul(1_000_000))
                 .unwrap_or(defaults.max_file_bytes),
             max_pages: usize::try_from(settings.max_pages)
                 .ok()
@@ -42,7 +45,7 @@ impl Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_file_bytes: 50 * 1024 * 1024,
+            max_file_bytes: 50_000_000,
             max_pages: 500,
             max_text_bytes: 50 * 1024 * 1024,
         }
@@ -245,25 +248,25 @@ pub fn extract_pdf(path: &Path, limits: &Limits) -> Result<ExtractedDocument, Ex
     let file = File::open(path).map_err(|_| ExtractError::Io)?;
     let size = file.metadata().map_err(|_| ExtractError::Io)?.len();
     let limit = limits.max_file_bytes;
-    if size > limit {
-        return Err(ExtractError::TooLarge { bytes: size, limit });
-    }
+    check_file_size(size, limit)?;
     // Also bound the read if the file grows after the metadata check.
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| ExtractError::Io)?;
-    if bytes.len() as u64 > limit {
-        return Err(ExtractError::TooLarge {
-            bytes: bytes.len() as u64,
-            limit,
-        });
-    }
+    check_file_size(bytes.len() as u64, limit)?;
 
     catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits))).map_err(|_| {
         tracing::debug!("PDF parser panicked");
         ExtractError::Malformed
     })?
+}
+
+fn check_file_size(bytes: u64, limit: u64) -> Result<(), ExtractError> {
+    if bytes > limit {
+        return Err(ExtractError::TooLarge { bytes, limit });
+    }
+    Ok(())
 }
 
 fn parser_error(error: pdf_oxide::Error) -> ExtractError {
@@ -290,6 +293,7 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
     let page_count = u32::try_from(count).map_err(|_| ExtractError::Malformed)?;
     let mut pages = Vec::new();
     let mut remaining = limits.max_text_bytes;
+    let mut blocks_left = MAX_BLOCKS;
     // Ignore isolated page numbers and watermarks. Require 50 alphanumerics
     // per page on average, capped at 200 so blank appendices don't disqualify a paper.
     let mut needed = count.clamp(1, 4) * 50;
@@ -305,7 +309,7 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
             .filter(|c| c.is_alphanumeric())
             .take(needed)
             .count();
-        let blocks = split_blocks(&text);
+        let blocks = split_blocks(&text, &mut blocks_left)?;
         pages.push(ExtractedPage { number, blocks });
     }
     if needed != 0 {
@@ -423,8 +427,15 @@ fn heading_level(line: &str) -> Option<u8> {
     level.or_else(|| known_title(title).then_some(1))
 }
 
-fn split_blocks(text: &str) -> Vec<TextBlock> {
+fn split_blocks(text: &str, blocks_left: &mut usize) -> Result<Vec<TextBlock>, ExtractError> {
     let mut blocks = Vec::new();
+    let mut push = |block| {
+        *blocks_left = blocks_left
+            .checked_sub(1)
+            .ok_or(ExtractError::TextTooLarge)?;
+        blocks.push(block);
+        Ok::<_, ExtractError>(())
+    };
     let mut body = String::new();
     for line in text.lines().chain(std::iter::once("")) {
         let mut text = String::new();
@@ -437,16 +448,16 @@ fn split_blocks(text: &str) -> Vec<TextBlock> {
         let heading = heading_level(&text);
         if text.is_empty() || heading.is_some() {
             if !body.is_empty() {
-                blocks.push(TextBlock {
+                push(TextBlock {
                     text: std::mem::take(&mut body),
                     kind: BlockKind::Body,
-                });
+                })?;
             }
             if let Some(level) = heading {
-                blocks.push(TextBlock {
+                push(TextBlock {
                     text,
                     kind: BlockKind::Heading { level },
-                });
+                })?;
             }
         } else if body.is_empty() {
             body = text;
@@ -455,13 +466,24 @@ fn split_blocks(text: &str) -> Vec<TextBlock> {
             body.push_str(&text);
         }
     }
-    blocks
+    Ok(blocks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn block_limit_counts_headings_and_paragraphs_across_pages() -> Result<(), ExtractError> {
+        let mut remaining = 2;
+        split_blocks("Introduction\nbody", &mut remaining)?;
+        assert_eq!(
+            split_blocks("x", &mut remaining),
+            Err(ExtractError::TextTooLarge)
+        );
+        Ok(())
+    }
 
     #[test]
     fn settings_convert_megabytes_and_default_invalid_limits() {
@@ -471,12 +493,29 @@ mod tests {
             ..Default::default()
         };
         let limits = Limits::from_settings(&settings);
-        assert_eq!(limits.max_file_bytes, 2 * 1024 * 1024);
+        assert_eq!(limits.max_file_bytes, 2_000_000);
         assert_eq!(limits.max_pages, 9);
         settings.max_pages = -1;
         for mb in [0, -1, i64::MAX] {
             settings.max_file_mb = mb;
             assert_eq!(Limits::from_settings(&settings), Limits::default());
+        }
+    }
+
+    #[test]
+    fn fifty_decimal_megabytes_is_inclusive() {
+        for limit in [
+            Limits::default().max_file_bytes,
+            Limits::from_settings(&Default::default()).max_file_bytes,
+        ] {
+            assert_eq!(check_file_size(50_000_000, limit), Ok(()));
+            assert_eq!(
+                check_file_size(50_000_001, limit),
+                Err(ExtractError::TooLarge {
+                    bytes: 50_000_001,
+                    limit: 50_000_000
+                })
+            );
         }
     }
 
@@ -538,7 +577,8 @@ mod tests {
     }
 
     #[test]
-    fn table_rows_headers_and_fragments_stay_in_the_body() {
+    fn table_rows_headers_and_fragments_stay_in_the_body() -> Result<(), ExtractError> {
+        let mut remaining = MAX_BLOCKS;
         for line in [
             "1 BERT 80.5 84.6",
             "3 45.2 67.1",
@@ -554,7 +594,7 @@ mod tests {
             "IV. Classification accuracy 80.5",
         ] {
             assert_eq!(
-                split_blocks(line),
+                split_blocks(line, &mut remaining)?,
                 [TextBlock {
                     text: line.into(),
                     kind: BlockKind::Body
@@ -562,11 +602,16 @@ mod tests {
                 "{line}"
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn paragraphs_and_titles_break_line_runs() {
-        let blocks = split_blocks("  first\t line\r\nwrapped\n  \n next\n2.1  Results\nbody\n\n");
+    fn paragraphs_and_titles_break_line_runs() -> Result<(), ExtractError> {
+        let mut remaining = MAX_BLOCKS;
+        let blocks = split_blocks(
+            "  first\t line\r\nwrapped\n  \n next\n2.1  Results\nbody\n\n",
+            &mut remaining,
+        )?;
         assert_eq!(
             blocks,
             [
@@ -588,24 +633,30 @@ mod tests {
                 },
             ]
         );
+        Ok(())
     }
 
     #[test]
-    fn last_reference_heading_wins_over_contents_and_earlier_titles() {
+    fn last_reference_heading_wins_over_contents_and_earlier_titles() -> Result<(), ExtractError> {
+        let mut remaining = MAX_BLOCKS;
         let pages = [
             ExtractedPage {
                 number: 1,
-                blocks: split_blocks("References"),
+                blocks: split_blocks("References", &mut remaining)?,
             },
             ExtractedPage {
                 number: 2,
-                blocks: split_blocks("Bibliography\n6. LITERATURE CITED\nReferences in prose."),
+                blocks: split_blocks(
+                    "Bibliography\n6. LITERATURE CITED\nReferences in prose.",
+                    &mut remaining,
+                )?,
             },
         ];
         assert_eq!(
             last_reference_heading(&pages),
             Some(BlockRef { page: 2, block: 1 })
         );
+        Ok(())
     }
 
     #[test]

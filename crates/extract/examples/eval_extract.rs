@@ -92,13 +92,11 @@ fn main() -> ExitCode {
     let mut output = io::stdout().lock();
     for path in &args.paths {
         let start = Instant::now();
-        if let Err(error) = evaluate(path, &args, &mut output, start) {
+        if evaluate(path, &args, &mut output, start).is_err() {
             let _ = writeln!(
                 io::stderr(),
-                "{} ({} ms): {}",
-                path.display(),
+                "PDF evaluation failed ({} ms)",
                 start.elapsed().as_millis(),
-                error.to_string().escape_debug(),
             );
             status = ExitCode::FAILURE;
         }

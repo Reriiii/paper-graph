@@ -1,0 +1,43 @@
+# T061 ingestion safety review
+
+Reviewed all of `crates/extract` (including the example and test targets), the PDF downloader and shared HTTPS helpers in `crates/scholar/src/lib.rs`, and both multipart handlers in `crates/web/src/routes/upload.rs`. The review applies Principles III and IV, FR-009, FR-031, FR-032, SC-008 and research R4/R6. Locations below refer to the revised tree. FINDING marks an issue observed during review even when fixed.
+
+## Findings
+
+| ID | Severity and checklist | Location | Scenario and disposition |
+|---|---|---|---|
+| F1 | Medium · 2 · file size | `crates/extract/src/pdf.rs:28`, `:48`, `crates/web/src/routes/upload.rs:45` | A 50,000,001-byte stored PDF passed extraction under the old binary multiplier. Fixed both default and configured file limits and reused the conversion for upload and its FileStore. Tested exact and one-byte-over limits. FileStore defaults to 50,000,000 bytes. PdfDownloader accepts a byte budget from its caller and tests both declared and streamed sizes. The separate extracted-text budget stays at 50 MiB. |
+| F2 | High · 2 · allocation counts | `crates/extract/src/pdf.rs:430` | A text layer with millions of one-letter paragraphs could allocate millions of strings and block records before the stdout cap applied. Fixed with a checked 100,000-block budget shared across pages, allowing an average of 200 blocks per page at the default page limit. The regression test exhausts a small budget with both block kinds and checks rejection on the next page. |
+| F3 | Medium · 2 · long parsing work | `crates/extract/src/subprocess.rs:132` | Decoding up to 101 MiB of JSON could occupy an async worker, and a response could use envelope slack for additional text or pages. Moved decoding to a blocking task and rechecked cumulative text, block count and page count. Tested over-budget responses inside the byte envelope. Applied `async-spawn-blocking`. |
+| F4 | Medium · 2 · decompression | `crates/extract/src/pdf.rs:282`, `:302` | A small compressed PDF can expand inside pdf_oxide before a page string is returned. Deferred a hard memory or expansion-ratio limit. The R4 child isolates parser exits and the deadline limits runtime, but neither bounds peak RAM or prevents system memory pressure. A portable process memory limit requires a separate platform and dependency decision. |
+| F5 | Medium · 2 · multipart buffering | `crates/web/src/routes/upload.rs:42` | An incomplete part header can buffer up to the aggregate request limit before Axum yields a field. The 1,001,000,000-byte route cap accommodates a batch of twenty default files. Deferred a separate header limit because Axum's field API exposes only parsed headers and changing the parser or batch contract needs separate review. |
+| F6 | Low · 3 · media type | `crates/scholar/src/download.rs:101`, `:270` | An HTML response containing a PDF marker could be staged, while a strict allowlist could turn a valid publisher download into a metadata-only import. Reject `text/*`, `application/json`, `application/xml` and subtypes ending in `+json` or `+xml` (including XHTML) before streaming. All other or absent types still require PDF magic. Tests cover case, parameters, `application/x-pdf`, `binary/octet-stream` and other download types. |
+| F7 | Low · 3 · signature | `crates/scholar/src/download.rs:289`, `crates/web/src/routes/upload.rs:173` | Two local rules allowed a future edit to accept a late signature on only one path. Both now use the same prefix length and `has_pdf_magic` slice check. Tested signatures ending at bytes 1,024 and 1,025. Applied `own-slice-over-vec`. |
+| F8 | Low · 1 and 4 · diagnostics | `crates/web/src/routes/upload.rs:227`, `crates/extract/examples/eval_extract.rs:98` | A save failure could log a nested storage error, and an evaluation failure printed the local path and raw parser message. Replaced both with fixed diagnostics. The example still intentionally previews the selected text on stdout. Applied `obs-no-sensitive-data`. |
+| F9 | Low · 2 · evaluation utility | `crates/extract/examples/eval_extract.rs:116` | A malformed local evaluation file could hang or abort the standalone comparison program. Deferred a second supervisor for this developer-only tool. Its file, page and text budgets apply, and the server never invokes it. |
+
+## Checklist and verification boundaries
+
+| Item | Result | Evidence |
+|---|---|---|
+| 1. Panic macros and forced results | PASS | No input-dependent unwrap, expect, panic, unreachable or todo in production paths. Test harness assertions and simulated worker exits are fixture-only. Applied `err-no-unwrap-prod`. |
+| 1. Indexing and UTF-8 | PASS | Checked slices, iterators, character boundaries and UTF-16 pairs handle short or multilingual input. |
+| 1. Arithmetic and casts | PASS | Checked or saturating byte totals, disjoint line offsets and bounded counters. Size casts to u64 are lossless on supported targets. Page indices derive from a usize count checked into u32, and heading depth is at most three before conversion to u8. Applied `num-cast-try-from`. |
+| 1. Recursion | PASS | Project loops are iterative. Serde JSON uses its default recursion limit. Third-party PDF recursion runs in the child in production. |
+| 1. Typed failures and diagnostics | FINDING F8 | ExtractError and DownloadError hide parser and transport details. Upload maps failed files to rejected results and continues the batch. No query string, document fragment or raw cause is logged by the reviewed server code. |
+| 2. Streaming upload | FINDING F1, F5 | Check each chunk before writing, bound scalar IDs to 20 bytes and file count to 1,024. Failed parts are drained independently. |
+| 2. Page, character, chunk and expansion limits | FINDING F1–F4 | Default 500 pages, cumulative UTF-8 bytes, bounded metadata, block limit and 1 MiB bibliography with 2,000 entries of at most 2,000 characters. Downstream indexing chunks are outside this crate. |
+| 2. Deadlines and executor isolation | FINDING F3, F9 | Downloads have a 120 s total deadline and 30 s connect and read timeouts. Extraction clears the environment except Windows SystemRoot, closes stdin, limits stdout to twice the text budget plus 1 MiB with one overflow probe, keeps at most 64 KiB of stderr then drains and discards. Timeout kills and reaps the child. Tests cover abort, sleep, output floods, invalid JSON and environment isolation. |
+| 3. Schemes | PASS | HTTPS only, no user information, default port for PDFs, automatic redirects and proxies disabled. |
+| 3. DNS and redirects | PASS | `crates/scholar/src/lib.rs:286`, `:349`, `:370`, `:381` check literals and filter resolved addresses used by the connector, including canonical mapped addresses, private, loopback and link-local ranges. Relative and absolute destinations are revalidated at each of at most five redirects. |
+| 3. Response size and content | FINDING F6, F7 | Declared length and checked streamed count enforce the byte cap. Split signatures are covered. |
+| 4. Generated storage names | PASS | Random temporary names and SHA-256 storage keys. Windows named temp files allow delete sharing. Writers are declared after TempPath so drop first on early returns. Success flushes before handing off the path. Interrupted download, timeout, rejected parts and failed storage have offline tests. |
+| 4. Traversal and reserved names | PASS | Only sanitized display metadata uses the submitted filename. Drive letters, UNC paths, dot segments and device names never select a filesystem path. |
+| 4. Ignored data directory | PASS | Upload staging and storage use the configured data root. The downloader takes a trusted staging directory. The repository ignores `data/`. |
+| 5. Prompt separation | PASS | No prompt assembly in these modules. Text remains structured data. |
+| 5. Side effects | PASS | Explicit upload, attachment or import initiates processing. Reference parsing is offline and extracted text never selects a command or URL here. |
+| 5. Escaped rendering | PASS | No model or source HTML rendering in scope. Upload returns JSON. |
+| 5. Citation validation | PASS | No answer generation or model citation acceptance here. Bibliography hints are data only. |
+| 6. Unsafe | PASS | All three crates inherit the workspace forbid lint. Extract and scholar additionally declare it at their library roots, as do the extract example and tests. |
+
+The checks are offline. Live DNS, live provider responses, OS memory exhaustion, downstream prompting, UI rendering, indexing and citation enforcement were not exercised. The SSR-only dependency on the existing internal Rust workspace crate `scholar` adds no external packages.

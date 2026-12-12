@@ -18,6 +18,7 @@ scholar = { path = "../scholar", optional = true }
 extract = { path = "../extract", optional = true }
 futures = { workspace = true, optional = true }
 llm = { path = "../llm", optional = true }
+scholar = { path = "../scholar", optional = true }
 store = { path = "../store", optional = true }
 time = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
@@ -50,6 +51,7 @@ ssr = [
     "dep:extract",
     "dep:futures",
     "dep:llm",
+    "dep:scholar",
     "dep:store",
     "dep:time",
     "dep:tracing-subscriber",

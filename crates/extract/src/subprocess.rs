@@ -127,5 +127,51 @@ pub async fn extract_isolated(
     if !status.success() || bytes.is_empty() {
         return Err(ExtractError::Crashed);
     }
-    serde_json::from_slice::<ChildOutput>(&bytes).map_err(|_| ExtractError::Malformed)?
+    // Decoding a full envelope can occupy a runtime thread for a long time.
+    let limits = limits.clone();
+    tokio::task::spawn_blocking(move || decode_response(&bytes, &limits))
+        .await
+        .map_err(|_| ExtractError::Crashed)?
+}
+
+fn decode_response(bytes: &[u8], limits: &Limits) -> ChildOutput {
+    let doc =
+        serde_json::from_slice::<ChildOutput>(bytes).map_err(|_| ExtractError::Malformed)??;
+    if doc.pages.len() > limits.max_pages || usize::try_from(doc.page_count) != Ok(doc.pages.len())
+    {
+        return Err(ExtractError::Malformed);
+    }
+    let mut remaining = limits.max_text_bytes;
+    for (index, block) in doc.pages.iter().flat_map(|page| &page.blocks).enumerate() {
+        if index >= crate::pdf::MAX_BLOCKS {
+            return Err(ExtractError::TextTooLarge);
+        }
+        remaining = remaining
+            .checked_sub(block.text.len())
+            .ok_or(ExtractError::TextTooLarge)?;
+    }
+    Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelope_overhead_is_not_extra_page_or_text_budget() {
+        let bytes = br#"{"Ok":{"page_count":1,"pages":[{"number":1,"blocks":[{"kind":"Body","text":"abcd"}]}]}}"#;
+        let mut limits = Limits {
+            max_text_bytes: 3,
+            ..Limits::default()
+        };
+        assert_eq!(
+            decode_response(bytes, &limits),
+            Err(ExtractError::TextTooLarge)
+        );
+        limits.max_pages = 0;
+        assert_eq!(
+            decode_response(bytes, &limits),
+            Err(ExtractError::Malformed)
+        );
+    }
 }
