@@ -17,6 +17,7 @@ axum = { version = "0.8", features = ["multipart", "ws"] }
 console_error_panic_hook = "0.1"
 directories = "6"
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+http-body-util = "0.1"
 insta = "1"
 leptos = "0.8"
 leptos_axum = "0.8"
