@@ -4,3 +4,9 @@
 //! Delegate PDF parsing to the extraction subprocess.
 
 #![forbid(unsafe_code)]
+
+pub mod chunk;
+pub mod import;
+pub mod metadata;
+pub mod pipeline;
+pub mod runner;

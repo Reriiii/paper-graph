@@ -14,3 +14,14 @@ graph = { path = "../graph" }
 llm = { path = "../llm" }
 scholar = { path = "../scholar" }
 store = { path = "../store" }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

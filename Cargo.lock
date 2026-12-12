@@ -1658,10 +1658,18 @@ version = "0.1.0"
 dependencies = [
  "domain",
  "extract",
+ "futures",
  "graph",
  "llm",
  "scholar",
+ "serde",
+ "serde_json",
  "store",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
