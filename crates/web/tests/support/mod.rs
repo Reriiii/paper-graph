@@ -7,7 +7,8 @@
 
 use std::{
     error::Error,
-    fs, io,
+    fs,
+    io::{self, Write},
     net::{Ipv4Addr, SocketAddr},
     num::NonZeroU16,
     path::PathBuf,
@@ -77,7 +78,7 @@ pub struct TestApp {
     sources: Vec<Arc<dyn ScholarlySource>>,
     stop: Option<oneshot::Sender<()>>,
     // Drop the router and state before removing their SQLite files on Windows.
-    _data_dir: TempDir,
+    _data_dir: Arc<TempDir>,
 }
 
 impl TestApp {
@@ -221,17 +222,25 @@ impl TestAppBuilder {
     /// Returns an error for an invalid port, an invalid site path, or database or directory
     /// setup failures.
     pub fn build(self) -> TestResult<TestApp> {
+        self.build_in(Arc::new(tempfile::tempdir()?))
+    }
+
+    /// Builds a fresh router and database connection in a directory shared across restarts.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid port, an invalid site path, or database or directory
+    /// setup failures.
+    pub fn build_in(self, data_dir: Arc<TempDir>) -> TestResult<TestApp> {
         let port = NonZeroU16::try_from(u16::try_from(self.settings.server.port)?)?;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port.get()));
         let host = HeaderValue::from_str(&address.to_string())?;
         let origin = HeaderValue::from_str(&format!("http://{address}"))?;
 
-        let data_dir = tempfile::tempdir()?;
         let site_root = match self.site_root {
             Some(path) => path,
             None => {
                 let path = data_dir.path().join("site");
-                fs::create_dir(&path)?;
+                fs::create_dir_all(&path)?;
                 path
             }
         };
@@ -257,7 +266,7 @@ impl TestAppBuilder {
             stub_model.clone()
         };
 
-        fs::create_dir(data_dir.path().join("tmp"))?;
+        fs::create_dir_all(data_dir.path().join("tmp"))?;
         let sources: Vec<Arc<dyn ScholarlySource>> = vec![
             Arc::new(FixtureScholarlySource),
             Arc::new(CrossrefClient::new(
@@ -299,6 +308,51 @@ impl TestAppBuilder {
             _data_dir: data_dir,
         })
     }
+}
+
+/// Builds a multipart request with PDF parts and an optional ID field, streamed in chunks.
+///
+/// # Errors
+/// Returns an error if the body cannot be encoded or the request path is invalid.
+pub fn multipart(
+    path: &str,
+    id: Option<(&str, i64)>,
+    files: &[(&str, &[u8])],
+) -> TestResult<Request<Body>> {
+    let mut body = Vec::new();
+    for (name, bytes) in files {
+        write!(
+            body,
+            "--BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/pdf\r\n\r\n"
+        )?;
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    if let Some((field, value)) = id {
+        write!(
+            body,
+            "--BOUNDARY\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+        )?;
+    }
+    body.extend_from_slice(b"--BOUNDARY--\r\n");
+    // Yield between frames so the parser cannot buffer the entire batch in one poll.
+    let total = body.len();
+    let frames = futures::stream::unfold(Bytes::from(body), move |mut bytes| async move {
+        if bytes.is_empty() {
+            return None;
+        }
+        if bytes.len() < total {
+            tokio::task::yield_now().await;
+        }
+        let frame = bytes.split_to(bytes.len().min(16_384));
+        Some((Ok::<_, io::Error>(frame), bytes))
+    });
+    Ok(Request::post(path)
+        .header(
+            header::CONTENT_TYPE,
+            "multipart/form-data; boundary=BOUNDARY",
+        )
+        .body(Body::from_stream(frames))?)
 }
 
 // Metered requires LanguageModel on its inner type. Forward through the Arc
