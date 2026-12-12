@@ -283,3 +283,99 @@ against public sources on 2026-12-12, but crate versions move.
 - OpenAlex API keys required from 2026-02-13: https://groups.google.com/g/openalex-users/c/rI1GIAySpVQ ; https://developers.openalex.org/api-reference/authentication
 - Semantic Scholar API limits: https://semanticscholar.org/product/api
 - forceatlas2 (AGPL-3.0, nightly): https://lib.rs/crates/forceatlas2 ; fdg: https://github.com/skylinecc/fdg
+
+## Dependency vetting (2026-12-12)
+
+The 30 rows cover `[workspace.dependencies]`. Versions come from `Cargo.lock` when
+compatible with the direct requirement, otherwise from the newest matching stable
+release in the cached crates.io index. Release dates are UTC and refer to the version
+shown. The review used the supplied `cargo info` and RustSec snapshots, cached release
+metadata, and the published manifests and API source. Live repository activity, download
+counts, issue metrics, and upstream fuzzing coverage were unavailable offline. Declared
+minimum Rust versions fit Rust 1.100.1. The skeleton passed the Windows/MSVC SSR and
+`wasm32-unknown-unknown` hydration checks. Candidates still awaiting integration were
+reviewed from source.
+
+Pure Rust refers to the selected features on the planned targets. Rust bindings to
+standard OS and browser APIs are identified where relevant.
+
+| Capability | Crate (version) | Pure Rust | License | Maintained | Why chosen / alternatives rejected |
+|---|---|---|---|---|---|
+| Full-stack UI | `leptos` (0.8.23) | Yes | MIT | Leptos release 2026-10-31 | Adopt for streaming SSR, server functions and `hydrate_body` (R1). Direct unsafe is in optional `subsecond` hot patching, disabled here. |
+| Full-stack UI | `leptos_axum` (0.8.10) | Yes | MIT | Leptos release 2026-06-25 | Adopt for `LeptosRoutes` and route generation on Axum (R1–R2). Forbids unsafe. |
+| Full-stack UI | `leptos_meta` (0.8.7) | Yes | MIT | Leptos release 2026-09-26 | Adopt for shell title and metadata through `provide_meta_context`. Forbids unsafe. |
+| Full-stack UI | `leptos_router` (0.8.17) | Yes | MIT | Leptos release 2026-10-05 | Adopt for shared SSR and browser routes through `Router`, `Routes` and `Route` (R1). Forbids unsafe. |
+| Browser hydration | `wasm-bindgen` (0.2.130) | Yes, generates browser JS glue | MIT OR Apache-2.0 | wasm-bindgen release 2026-10-30 | Adopt to export the Rust hydration entry point. Runtime internals use unsafe for ABI conversions and JS bindings. Match the CLI version. |
+| Browser hydration | `console_error_panic_hook` (0.1.7) | Yes, browser console bindings | Apache-2.0 OR MIT | Last release 2021-10-11 | Retain for hydration diagnostics via `set_once`. No direct unsafe found. The small hook runs on panic and has a stale release cadence. |
+| HTTP server | `axum` (0.8.9) | Yes | MIT | Tokio project release 2026-04-14 | Adopt for `Router`, multipart upload and WebSocket extraction with Leptos (R1–R2). No direct unsafe found. |
+| HTTP server | `tokio` (1.54.2) | Yes, OS bindings for I/O and processes | MIT | Tokio project release 2026-12-11 | Adopt for Axum, the R10 job runner and the PDF child process. Unsafe underpins scheduling, synchronization and platform I/O. |
+| HTTP middleware and tests | `tower` (0.5.3) | Yes | MIT | Tokio project release 2026-01-12 | Adopt for composable middleware and `ServiceExt::oneshot` in-process route tests (R2, R12). Forbids unsafe. |
+| HTTP middleware | `tower-http` (0.7.1) | Yes | MIT | Tokio project release 2026-08-31 | Adopt `ServeDir` and `TraceLayer` for UI assets and request tracing. Denies unsafe. The unsafe call found is in a Windows filesystem test. |
+| Storage and keyword search | `rusqlite` (0.44.0) | No, bundled SQLite C via `libsqlite3-sys` 0.41.0 | MIT, SQLite public domain | rusqlite release 2026-12-10 | Adopt the patched line for embedded transactions and FTS5 (R3). The wrapper uses unsafe for SQLite FFI, handles and callbacks. |
+| PDF text extraction | `pdf_oxide` (0.3.78) | Yes with defaults disabled, including Rust compression and image decoders | MIT OR Apache-2.0 | PDFOxide release 2026-09-08 | Adopt with R4 subprocess limits and the fixture spike. `PdfDocument` exposes page text and spans. Unsafe is concentrated in the native-target C ABI exports and optional rendering. The Rust API avoids the C ABI. |
+| OpenAI client | `async-openai` (0.43.0) | Rust client, native `ring` through the configured TLS stack | MIT | async-openai release 2026-11-01 | Adopt `responses().create_stream`, embeddings and model lookup behind the R5 traits. The direct unsafe found is in an upstream environment-variable test. |
+| TLS | `rustls` (0.23.49) | No with the selected provider, `ring` C/asm | Apache-2.0 OR ISC OR MIT | Rustls release 2026-12-11 | Adopt the stable 0.23 line and install the `ring` provider for outbound TLS (R5–R6). The TLS crate forbids unsafe. |
+| TLS crypto provider | `ring` (0.17.14) | No, bundled C and assembly | Apache-2.0 AND ISC | Last release 2025-03-11 | Retain the planned native exception with maintenance review. Unsafe wraps crypto FFI and low-level primitives. Packaged MSVC x64 builds use `cc` and preassembled objects. |
+| Scholarly HTTP | `reqwest` (0.13.5) | Rust client, native `ring` for TLS crypto and OS trust-store bindings | MIT OR Apache-2.0 | reqwest release 2026-09-08 | Adopt for streaming and JSON with `rustls-no-provider` (R6). Unsafe adapts connection I/O buffers. Keep the fetch and redirect limits from R6. |
+| Scholarly XML | `quick-xml` (0.42.0) | Yes | MIT | quick-xml release 2026-08-22 | Adopt for arXiv Atom with `Reader` or Serde deserialization (R6). Forbids unsafe. Apply the response-size limit before parsing. |
+| Scholarly and model JSON | `serde_json` (1.0.157) | Yes | MIT OR Apache-2.0 | Serde project release 2026-12-07 | Adopt for typed JSON from scholarly APIs and the PDF child process (R4–R6). Unsafe supports parser buffers, UTF-8 conversion and raw-value casts. |
+| Serialization | `serde` (1.0.230) | Yes | MIT OR Apache-2.0 | Serde project release 2026-12-08 | Adopt `Serialize` and `Deserialize` derives for shared types. Unsafe is used in internal formatting and serialization fast paths. |
+| Typed errors | `thiserror` (2.0.21) | Yes | MIT OR Apache-2.0 | dtolnay release 2026-09-23 | Adopt `derive(Error)` for domain and ingestion errors. No direct unsafe found in the library. |
+| Application errors | `anyhow` (1.0.105) | Yes | MIT OR Apache-2.0 | dtolnay release 2026-11-23 | Adopt `Context` at binary boundaries. Unsafe implements erased error storage, downcasts and pointer operations. |
+| Logging | `tracing` (0.1.44) | Yes | MIT | Tokio project release 2025-12-18 | Adopt structured spans and events for server and ingestion work. Unsafe covers pinned futures, internal string conversion and span internals. |
+| Logging | `tracing-subscriber` (0.3.23) | Yes | MIT | Tokio project release 2026-03-13 | Adopt `EnvFilter` and fallible formatter initialization. Unsafe supports subscriber and layer downcasts. |
+| Markdown rendering | `pulldown-cmark` (0.13.6) | Yes with defaults disabled | MIT | pulldown-cmark release 2026-10-30 | Adopt the event parser and escape raw HTML events as required by R9. Forbids unsafe with SIMD disabled. |
+| Hashing | `sha2` (0.11.3) | Yes, Rust CPU intrinsics and target-specific inline assembly | MIT OR Apache-2.0 | RustCrypto release 2026-11-30 | Adopt `Sha256` for content deduplication (FR-006). Unsafe is in CPU-specific accelerated backends. |
+| Time | `time` (0.3.55) | Yes | MIT OR Apache-2.0 | time project release 2026-08-01 | Adopt `OffsetDateTime` and RFC 3339 parsing and formatting for stored timestamps. Unsafe supports internal unchecked constructors and arithmetic invariants. |
+| Config | `toml` (1.2.3+spec-1.1.0) | Yes | MIT OR Apache-2.0 | toml-rs release 2026-11-25 | Adopt Serde-backed `from_str` and `to_string` for local config. Forbids unsafe. |
+| Config and data paths | `directories` (6.0.0) | Yes, OS directory APIs through `dirs-sys` | MIT OR Apache-2.0 | Last release 2025-01-12 | Retain pending maintenance confirmation before use. `ProjectDirs` resolves standard config and data paths. No direct unsafe found. `dirs-sys` uses unsafe for Windows Known Folder calls. |
+| Tests | `insta` (1.49.0) | Yes | Apache-2.0 | mitsuhiko release 2026-10-03 | Adopt as a dev dependency for fixture snapshots (R12). Unsafe projects a pinned scoped-settings future. |
+| Tests | `proptest` (1.12.0) | Yes | MIT OR Apache-2.0 | proptest-rs release 2026-10-10 | Adopt as a dev dependency for parser properties and shrinking (R12). Unsafe supports scoped panic hooks and test RNG setup. |
+
+### Flags
+
+- **RustSec report.** The supplied fresh audit covered 468 packages with all workspace
+  dependencies and both Leptos build features. It reported zero vulnerabilities and three
+  unmaintained dependencies, each with no fixed upgrade in the snapshot.
+  - `ttf-parser` 0.25.1 via `pdf_oxide` parses embedded fonts during extraction even
+    with rendering disabled. It forbids unsafe, but malformed fonts can still expose
+    parser bugs and resource exhaustion. This is the highest-priority maintenance flag.
+    Keep R4's child process and limits, exercise malformed PDFs in the fixture spike, and
+    track an upstream replacement. [RUSTSEC-2026-0192](https://rustsec.org/advisories/RUSTSEC-2026-0192)
+  - `chrono` 0.4.46 via `pdf_oxide` has lower exposure on the planned extraction path.
+    Its calls in the published PDF source obtain or format timestamps for writing,
+    reporting, and benchmarks. Track removal or replacement upstream.
+    [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543)
+  - `paste` 1.0.15 via `either_of` and Leptos is a compile-time proc macro. It has low
+    exposure to uploaded documents and remains a build supply-chain concern. Track the
+    Leptos dependency change. [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436)
+- **PDF isolation.** The planned subprocess and time, input, page, and output limits
+  reduce the impact of parser crashes and hangs. The child normally runs with the
+  app's OS privileges. Keep the extraction-only feature set. Optional native backends
+  include PDFium, ONNX Runtime, Little CMS and AWS-LC.
+- **SQLite deviation and native build cost.** The workspace uses `rusqlite` 0.44.0 and
+  patched `libsqlite3-sys` 0.41.0 in place of R3's 0.40 / 0.38 line affected by
+  RUSTSEC-2026-0459. The bundled build script enables `SQLITE_ENABLE_FTS5`. SQLite C and
+  `ring` C/asm need the native toolchain and remain the exceptions in the plan's
+  Complexity Tracking. The Leptos macro stack and PDF codecs also add compile weight.
+  [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459)
+- **Direct maintenance.** The older `ring` release matters most because it handles TLS
+  crypto. Recheck upstream activity before enabling outbound HTTPS. Check upstream
+  maintenance for `directories` before integrating it. The older
+  `console_error_panic_hook` only formats and logs browser panics. Reassess it when
+  updating the browser stack.
+- **Hydration tooling.** The locked `wasm-bindgen` crate and installed `wasm-bindgen`
+  CLI both report 0.2.130. Update them in lockstep because the CLI checks the metadata
+  schema emitted by the crate. Browser JS glue is generated by the Rust toolchain.
+- **Distribution.** No incompatible license was identified among the direct crates or
+  their identified bundled components. Preserve applicable notices, including both
+  `ring` licenses, the BSD-3-Clause Adobe Glyph List in `pdf_oxide`, and the Bitstream
+  Vera notice for any DejaVu fallback fonts shipped through `pdf_oxide`.
+  `directories` also brings in `option-ext` 0.2.0 via `dirs-sys`. Its MPL-2.0 license
+  is permitted by crate-vetting and carries its own distribution terms.
+- **Version families.** The direct `sha2` 0.11 and `tower-http` 0.7 requirements select
+  0.11.3 and 0.7.1. The current lock contains transitive 0.10.9 and 0.6.11 respectively.
+  Both major lines of `thiserror` are locked, with 2.0.21 matching the direct requirement.
+- **Markdown rendering.** Even with default features disabled, the parser emits
+  `Html` and `InlineHtml` events. Escape those events in the UI. If the optional HTML
+  renderer is enabled, it passes those events through by default.
