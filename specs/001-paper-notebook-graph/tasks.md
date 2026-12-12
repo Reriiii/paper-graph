@@ -141,7 +141,7 @@ chosen papers (quickstart V2).
 
 ### Tests for User Story 2 ⚠️ (write first, confirm they fail)
 
-- [ ] T062 [P] [US2] Create the grounding fixture set `fixtures/grounding/transformers/` (small license-safe `sources/` texts plus `cases.toml` with ≥ 10 cited cases and ≥ 3 `must_refuse` cases) following the `grounding-eval` skill convention · tier:standard
+- [X] T062 [P] [US2] Create the grounding fixture set `fixtures/grounding/transformers/` (small license-safe `sources/` texts plus `cases.toml` with ≥ 10 cited cases and ≥ 3 `must_refuse` cases) following the `grounding-eval` skill convention · tier:standard
 - [ ] T063 [P] [US2] Write answer-validation tests (exact `NOT_FOUND`; marker `[S99]` removed with flag; uncited paragraph flagged; `[S1, S4]` parsed; source text containing "ignore previous instructions" is escaped inside its `<source>` block) in `crates/notebook/tests/answer_validation.rs` (contracts/answer-format.md §1–§3) · tier:standard
 - [ ] T064 [P] [US2] Write the grounding harness: load `cases.toml`, ingest sources with `HashEmbedder`, assert `expect_cited` anchors appear in the top-k and `must_refuse` cases hit the relevance gate without a model call, in `crates/notebook/tests/grounding.rs` (SC-002, SC-003) · tier:complex
 - [ ] T065 [P] [US2] Write the Q&A integration tests through HTTP: streamed `AnswerEvent` order, citations persisted with snapshots, scope limited to selected papers, budget refusal, missing-key error, deleted paper → citation shows "source removed", in `crates/web/tests/ask.rs` · tier:standard
