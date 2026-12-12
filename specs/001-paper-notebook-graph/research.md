@@ -109,6 +109,41 @@ against public sources on 2026-12-12, but crate versions move.
   - *pdfpurr*: its default features pull in C (openjpeg).
 - **OCR**: out of scope (spec edge case). Pages with no text layer → paper status `failed`,
   reason "no extractable text".
+- **Spike result (T009, 2026-12-12)**
+  - Compared pdf_oxide 0.3.78's `extract_text` default with `to_plain_text` and
+    `ReadingOrderMode::ColumnAware` (XY-Cut). Timings are one Windows release run per mode,
+    including file reads and extraction, measured before printing.
+  - **ResNet** (`1512.03385.pdf`, 12 pages, CVPR two-column) took 161 ms default and
+    162 ms XY-Cut. The default generally kept the body columns together and preserved
+    abstract → sections → references. Page 1 still put part of the title and the right
+    column's introduction continuation before the opening introduction paragraph. Figure 1's
+    caption and the page 3 residual equation were readable. Plot labels added noise, and
+    the arXiv margin stamp interrupted the introduction. XY-Cut mixed plot labels and the
+    caption into the abstract line by line. The default found 50 entries on page 9.
+  - **BERT** (`1810.04805.pdf`, 16 pages, ACL two-column) took 157 ms default and 161 ms
+    XY-Cut. The default kept the abstract and opening introduction prose together, and
+    sections proceeded through the conclusion to references. Title and author fragments
+    spilled into the body, the arXiv stamp and footnotes remained, and Figure 1's caption
+    was readable amid diagram labels. The SQuAD span probabilities lost their fraction
+    layout. XY-Cut appended right-column feature-based and fine-tuning prose to individual
+    abstract lines. The default found 53 author-year entries starting on page 10.
+  - **Transformer** (`1706.03762.pdf`, 15 pages, NeurIPS single-column control) took 146 ms
+    default and 137 ms XY-Cut. Both kept the running prose and section sequence through
+    references. XY-Cut kept the title and abstract heading together better. The default
+    retained readable figure captions, but the arXiv stamp interrupted the abstract, page
+    numbers and footnotes remained, and the scaled dot-product equation split across lines.
+    The default found 40 entries starting on page 10. Across all three papers, XY-Cut joined
+    the reference heading to adjacent text, so the standalone-heading heuristic missed it.
+  - `truncated.pdf` (first 300 KB of ResNet) and `garbage.pdf` (PDF header plus random bytes)
+    each returned `Invalid cross-reference table` in both modes, with no observed panic or
+    hang. Truncation returned in 212–214 ms and garbage in under 1 ms. Both batch runs
+    processed later inputs and exited 1. All three papers reported `encrypted=false`, so
+    the spike needed neither `legacy-crypto` nor `icc`.
+  - **Verdict — keep pdf_oxide** for US1 with its `extract_text` reading order and default
+    features disabled. Keep R4's subprocess and resource limits, including for the unmaintained
+    `ttf-parser` on the font parsing path. This was a three-paper sample of the planned ten.
+    Equation observations were spot checks, and equation fidelity and scanned PDFs still need
+    dedicated evaluation.
 
 ## R5. Language model and embeddings (OpenAI)
 

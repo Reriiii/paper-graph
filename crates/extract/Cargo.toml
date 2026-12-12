@@ -9,3 +9,4 @@ workspace = true
 
 [dependencies]
 domain = { path = "../domain" }
+pdf_oxide = { workspace = true }
