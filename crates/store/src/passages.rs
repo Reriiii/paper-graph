@@ -252,7 +252,7 @@ impl PassageRepo {
             .await
     }
 
-    /// Lists the IDs and text of passages awaiting embeddings, in ordinal order.
+    /// Lists the IDs and text of non-reference passages awaiting embeddings, in ordinal order.
     ///
     /// # Errors
     ///
@@ -265,7 +265,8 @@ impl PassageRepo {
             .call(move |db| {
                 let mut statement = db.prepare(
                     "SELECT id, text FROM passage
-                     WHERE paper_id = ?1 AND embedding IS NULL ORDER BY ordinal",
+                     WHERE paper_id = ?1 AND embedding IS NULL AND in_references = 0
+                     ORDER BY ordinal",
                 )?;
                 let rows = statement.query_and_then([paper.get()], |row| {
                     Ok((

@@ -7,6 +7,7 @@ use domain::{dto::PaperStatusEvent, settings::Settings};
 use extract::{pdf::Limits, subprocess::ChildCommand};
 use futures::future::BoxFuture;
 use ingest::{
+    embed::EmbedConfig,
     import::Importer,
     metadata::MetadataResolver,
     pipeline::{ExtractConfig, Pipeline},
@@ -90,6 +91,10 @@ impl AppState {
             AuthorRepo::new(self.db.clone()),
             self.data_dir.join("extracted"),
             Default::default(),
+            self.embedder.clone(),
+            EmbedConfig {
+                model: self.settings.models.embedding_model.clone(),
+            },
         ))
     }
 
