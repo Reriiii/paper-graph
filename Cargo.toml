@@ -1,0 +1,84 @@
+[workspace]
+members = ["crates/*", "xtask"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1"
+async-openai = { version = "0.43", default-features = false, features = [
+    "embedding",
+    "model",
+    "responses",
+    "rustls-no-provider",
+] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
+console_error_panic_hook = "0.1"
+directories = "6"
+insta = "1"
+leptos = "0.8"
+leptos_axum = "0.8"
+leptos_router = "0.8"
+pdf_oxide = { version = "0.3", default-features = false }
+proptest = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+quick-xml = { version = "0.42", features = ["serialize"] }
+reqwest = { version = "0.13.5", default-features = false, features = [
+    "json",
+    "query",
+    "rustls-no-provider",
+    "stream",
+] }
+ring = "0.17"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
+tokio = { version = "1", features = [
+    "fs",
+    "io-util",
+    "macros",
+    "net",
+    "process",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+toml = "1.2"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wasm-bindgen = "0.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[[workspace.metadata.leptos]]
+name = "paper-graph"
+bin-package = "paper-graph"
+lib-package = "paper-graph"
+output-name = "paper-graph"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+style-file = "crates/web/style/main.css"
+site-addr = "127.0.0.1:7878"
+reload-port = 7879
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
