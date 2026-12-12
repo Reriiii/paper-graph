@@ -4,3 +4,7 @@
 //! Leave retrieval ranking and ingestion orchestration to their respective crates.
 
 #![forbid(unsafe_code)]
+
+pub mod db;
+pub mod embedding;
+pub mod usage;

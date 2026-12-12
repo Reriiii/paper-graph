@@ -13,6 +13,14 @@ name = "paper_graph_web"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+directories = { workspace = true, optional = true }
+domain = { path = "../domain" }
+pulldown-cmark = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }
+tower-http = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 console_error_panic_hook = { workspace = true, optional = true }
 leptos.workspace = true
@@ -25,6 +33,11 @@ wasm-bindgen = { workspace = true, optional = true }
 [features]
 ssr = [
     "dep:axum",
+    "dep:directories",
+    "dep:toml",
+    "dep:tower",
+    "dep:tower-http",
+    "dep:tracing",
     "dep:leptos_axum",
     "dep:tokio",
     "leptos/ssr",
@@ -32,3 +45,8 @@ ssr = [
     "leptos_router/ssr",
 ]
 hydrate = ["dep:console_error_panic_hook", "dep:wasm-bindgen", "leptos/hydrate"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }

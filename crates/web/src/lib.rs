@@ -1,6 +1,12 @@
 //! The paper-graph web application.
 
 pub mod app;
+pub mod components;
+#[cfg(feature = "ssr")]
+pub mod config;
+#[cfg(feature = "ssr")]
+pub mod guard;
+pub mod pages;
 
 /// Hydrates the server-rendered application in the browser.
 #[cfg(feature = "hydrate")]

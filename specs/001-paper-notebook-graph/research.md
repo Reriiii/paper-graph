@@ -370,6 +370,8 @@ standard OS and browser APIs are identified where relevant.
 | Config and data paths | `directories` (6.0.0) | Yes, OS directory APIs through `dirs-sys` | MIT OR Apache-2.0 | Last release 2025-01-12 | Retain pending maintenance confirmation before use. `ProjectDirs` resolves standard config and data paths. No direct unsafe found. `dirs-sys` uses unsafe for Windows Known Folder calls. |
 | Tests | `insta` (1.49.0) | Yes | Apache-2.0 | mitsuhiko release 2026-10-03 | Adopt as a dev dependency for fixture snapshots (R12). Unsafe projects a pinned scoped-settings future. |
 | Tests | `proptest` (1.12.0) | Yes | MIT OR Apache-2.0 | proptest-rs release 2026-10-10 | Adopt as a dev dependency for parser properties and shrinking (R12). Unsafe supports scoped panic hooks and test RNG setup. |
+| Async streams | `futures` (0.3.34) | Yes | MIT OR Apache-2.0 | rust-lang/futures-rs, already transitive via async-openai/reqwest | Added in Phase 2 (orchestrator) for `Stream`/`BoxStream`/`BoxFuture` in the `LanguageModel` trait and consuming async-openai streams; `default-features = false`, `std` + `async-await`. In the T007 audit tree, no advisories. |
+| Tests | `tempfile` (3.27.0) | Yes, OS bindings via rustix/windows-sys | MIT OR Apache-2.0 | Stebalien/tempfile, already transitive | Added in Phase 2 (orchestrator) as a dev dependency for temporary data dirs in store/web integration tests. In the T007 audit tree, no advisories. |
 
 ### Flags
 

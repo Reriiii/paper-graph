@@ -16,6 +16,7 @@ async-openai = { version = "0.43", default-features = false, features = [
 axum = { version = "0.8", features = ["multipart", "ws"] }
 console_error_panic_hook = "0.1"
 directories = "6"
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 insta = "1"
 leptos = "0.8"
 leptos_axum = "0.8"
@@ -37,6 +38,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
 tokio = { version = "1", features = [

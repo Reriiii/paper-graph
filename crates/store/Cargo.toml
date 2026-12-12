@@ -10,3 +10,10 @@ workspace = true
 [dependencies]
 domain = { path = "../domain" }
 rusqlite = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true }
