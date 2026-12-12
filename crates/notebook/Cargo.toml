@@ -1,0 +1,14 @@
+[package]
+name = "notebook"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+domain = { path = "../domain" }
+llm = { path = "../llm" }
+search = { path = "../search" }
+store = { path = "../store" }

@@ -1,0 +1,16 @@
+[package]
+name = "ingest"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+domain = { path = "../domain" }
+extract = { path = "../extract" }
+graph = { path = "../graph" }
+llm = { path = "../llm" }
+scholar = { path = "../scholar" }
+store = { path = "../store" }

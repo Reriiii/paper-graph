@@ -1,0 +1,6 @@
+//! Runs notebook workflows for questions, summaries, comparisons, overviews, and notes.
+//!
+//! Build prompts that treat source text as data and validate citations in generated answers.
+//! Keep HTTP and UI concerns in the web crate.
+
+#![forbid(unsafe_code)]
