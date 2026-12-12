@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod authors;
+pub mod conversations;
 pub mod db;
 pub mod embedding;
 pub mod files;

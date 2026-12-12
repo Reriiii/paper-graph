@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chunk;
+pub mod embed;
 pub mod import;
 pub mod metadata;
 pub mod pipeline;
