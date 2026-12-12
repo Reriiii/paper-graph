@@ -462,8 +462,9 @@ impl PaperRepo {
 
     /// Deletes a paper and returns its stored PDF file name if it is now unreferenced.
     ///
-    /// SQLite applies the reference and membership cascades. The caller removes the
-    /// returned file from disk after this method succeeds.
+    /// SQLite applies the reference and membership cascades. Explicit conversation
+    /// scopes are pruned in the same transaction. The caller removes the returned
+    /// file from disk after this method succeeds.
     ///
     /// # Errors
     ///
@@ -492,6 +493,19 @@ impl PaperRepo {
                 if transaction.execute("DELETE FROM paper WHERE id = ?1", [id.get()])? == 0 {
                     return Err(PAPER_NOT_FOUND);
                 }
+                transaction.execute(
+                    "UPDATE conversation
+                     SET scope_paper_ids = NULLIF((
+                         SELECT json_group_array(scope_paper_ids -> scoped.key ORDER BY scoped.key)
+                         FROM json_each(scope_paper_ids) AS scoped
+                         WHERE scoped.type <> 'integer' OR scoped.value <> ?1
+                     ), '[]')
+                     WHERE EXISTS (
+                         SELECT 1 FROM json_each(scope_paper_ids) AS scoped
+                         WHERE scoped.type = 'integer' AND scoped.value = ?1
+                     )",
+                    [id.get()],
+                )?;
                 transaction.commit()?;
                 Ok(name)
             })
