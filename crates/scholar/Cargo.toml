@@ -9,3 +9,6 @@ workspace = true
 
 [dependencies]
 domain = { path = "../domain" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

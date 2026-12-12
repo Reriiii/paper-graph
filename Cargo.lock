@@ -3178,6 +3178,7 @@ name = "scholar"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "serde_json",
 ]
 
 [[package]]
@@ -3543,6 +3544,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "unicode-normalization",
 ]
 
 [[package]]
