@@ -19,6 +19,7 @@ mod startup {
 
     use domain::settings::Settings;
     use extract::{pdf::Limits, subprocess::run_extract_child};
+    use ingest::import::Importer;
     use leptos::config::get_configuration;
     use llm::{
         metered::{Metered, Pricing},
@@ -27,10 +28,15 @@ mod startup {
     };
     use paper_graph_web::{
         config,
-        server::{AppState, StoreUsageSink, build_router},
+        server::{AppState, StoreScholarCache, StoreUsageSink, build_router},
     };
-    use store::{db::Db, usage::UsageRepo};
+    use scholar::{
+        ReqwestFetch, ScholarlySource, arxiv::ArxivClient, crossref::CrossrefClient,
+        download::PdfDownloader, openalex::OpenAlexClient,
+    };
+    use store::{db::Db, files::FileStore, scholar_cache::ScholarCacheRepo, usage::UsageRepo};
     use tokio::net::TcpListener;
+    use tokio::sync::{broadcast, oneshot};
     use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 
     const USAGE: &str =
@@ -133,6 +139,7 @@ mod startup {
         }
         install_crypto_provider()?;
         tokio::fs::create_dir_all(data_dir.join("files")).await?;
+        tokio::fs::create_dir_all(data_dir.join("tmp")).await?;
         let db = Db::open(&data_dir.join("paper-graph.db"))?;
         let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
         let client = Arc::new(Metered::new(
@@ -144,7 +151,37 @@ mod startup {
         let mut leptos_options = get_configuration(None)?.leptos_options;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, u16::try_from(settings.server.port)?));
         leptos_options.site_addr = address;
+        let fetch = Arc::new(ReqwestFetch::new()?);
+        let cache = Arc::new(StoreScholarCache(ScholarCacheRepo::new(db.clone())));
+        let mut sources: Vec<Arc<dyn ScholarlySource>> =
+            vec![Arc::new(ArxivClient::new(fetch.clone(), cache.clone()))];
+        // A disabled provider reports Unavailable even for unknown identifiers.
+        if let Some(key) = secrets.openalex_api_key() {
+            sources.push(Arc::new(OpenAlexClient::new(
+                fetch.clone(),
+                cache.clone(),
+                Some(key.to_owned()),
+            )));
+        }
+        sources.push(Arc::new(CrossrefClient::new(
+            fetch,
+            cache,
+            Some(settings.scholarly.crossref_mailto.clone()),
+        )));
+        let max_bytes = u64::try_from(settings.ingest.max_file_mb)?
+            .checked_mul(1_000_000)
+            .ok_or("File size limit is too large")?;
+        let importer = Importer::new(
+            sources.clone(),
+            Arc::new(PdfDownloader::new(max_bytes)?),
+            db.clone(),
+            FileStore::new(db.clone(), data_dir.join("files")).with_max_file_bytes(max_bytes),
+            data_dir.join("tmp"),
+        );
         let state = AppState {
+            events: broadcast::channel(256).0,
+            jobs_wake: Arc::default(),
+            importer: Arc::new(importer),
             db,
             model: client.clone(),
             embedder: client,
@@ -154,6 +191,7 @@ mod startup {
             openalex_key_configured: secrets.openalex_api_key().is_some(),
             leptos_options,
         };
+        let runner = state.runner(state.pipeline(sources)?);
         drop(secrets);
         if state.openai_key_configured {
             tokio::spawn(check_models(state.model.clone(), state.settings.clone()));
@@ -161,14 +199,22 @@ mod startup {
 
         let app = build_router(state);
         let listener = TcpListener::bind(address).await?;
+        runner.recover().await?;
+        let (stop, stopped) = oneshot::channel();
+        let worker = runner.spawn(async move {
+            let _ = stopped.await;
+        });
         tracing::info!("Listening on http://{address}");
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
+        let served = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
                 if let Err(error) = tokio::signal::ctrl_c().await {
                     tracing::error!(%error, "Could not listen for Ctrl-C");
                 }
+                let _ = stop.send(());
             })
-            .await?;
+            .await;
+        worker.await?;
+        served?;
         Ok(())
     }
 

@@ -22,8 +22,13 @@ use axum::{
     response::IntoResponse,
 };
 use domain::settings::Settings;
+use extract::pdf::{ExtractError, ExtractedDocument, extract_pdf};
 use futures::{future::BoxFuture, stream::BoxStream};
 use http_body_util::BodyExt;
+use ingest::{
+    import::Importer,
+    pipeline::{ExtractConfig, Extractor},
+};
 use leptos::config::LeptosOptions;
 use llm::{
     metered::{Metered, Pricing},
@@ -34,9 +39,17 @@ use llm::{
     },
 };
 use paper_graph_web::server::{AppState, StoreUsageSink, build_router};
+use scholar::{
+    MemoryCache, ScholarlySource,
+    crossref::CrossrefClient,
+    download::{DownloadError, PdfDownloader, PdfResponse, PdfTransport},
+    fixture::{FixtureFetch, FixtureScholarlySource},
+};
 use serde::{Serialize, de::DeserializeOwned};
+use store::files::FileStore;
 use store::{db::Db, usage::UsageRepo};
 use tempfile::TempDir;
+use tokio::sync::{broadcast, oneshot};
 use tower::ServiceExt;
 
 /// Combines setup and request errors so tests can propagate them with `?`.
@@ -61,6 +74,8 @@ pub struct TestApp {
     pub stub_model: Arc<StubLanguageModel>,
     host: HeaderValue,
     origin: HeaderValue,
+    sources: Vec<Arc<dyn ScholarlySource>>,
+    stop: Option<oneshot::Sender<()>>,
     // Drop the router and state before removing their SQLite files on Windows.
     _data_dir: TempDir,
 }
@@ -76,6 +91,22 @@ impl TestApp {
             openai_key_configured: true,
             metered: false,
         }
+    }
+
+    /// Start ingestion on the current runtime. Dropping the app signals shutdown.
+    pub async fn with_runner(mut self) -> TestResult<Self> {
+        let pipeline = self
+            .state
+            .pipeline(self.sources.clone())?
+            .with_extractor(FixtureExtractor);
+        let runner = self.state.runner(pipeline);
+        runner.recover().await?;
+        let (stop, stopped) = oneshot::channel();
+        self.stop = Some(stop);
+        runner.spawn(async move {
+            let _ = stopped.await;
+        });
+        Ok(self)
     }
 
     /// Sends a GET with the local Host header.
@@ -226,9 +257,28 @@ impl TestAppBuilder {
             stub_model.clone()
         };
 
-        // TODO(US1/T033): Plug T045's FixtureScholarlySource into AppState for
-        // library tests once the trait and state integration are available.
+        fs::create_dir(data_dir.path().join("tmp"))?;
+        let sources: Vec<Arc<dyn ScholarlySource>> = vec![
+            Arc::new(FixtureScholarlySource),
+            Arc::new(CrossrefClient::new(
+                Arc::new(FixtureFetch),
+                Arc::new(MemoryCache::default()),
+                None,
+            )),
+        ];
+        let max_bytes = u64::try_from(self.settings.ingest.max_file_mb)?.saturating_mul(1_000_000);
+        let importer = Importer::new(
+            sources.clone(),
+            Arc::new(PdfDownloader::with_transport(FixturePdf, max_bytes)),
+            db.clone(),
+            FileStore::new(db.clone(), data_dir.path().join("files"))
+                .with_max_file_bytes(max_bytes),
+            data_dir.path().join("tmp"),
+        );
         let state = AppState {
+            importer: Arc::new(importer),
+            events: broadcast::channel(256).0,
+            jobs_wake: Arc::default(),
             db,
             model,
             embedder: Arc::new(HashEmbedder),
@@ -239,6 +289,8 @@ impl TestAppBuilder {
             leptos_options,
         };
         Ok(TestApp {
+            sources,
+            stop: None,
             router: build_router(state.clone()),
             state,
             stub_model,
@@ -299,5 +351,35 @@ impl TestResponse {
     /// Returns a [`serde_json::Error`] if the body cannot be deserialized as `T`.
     pub fn json<T: DeserializeOwned>(&self) -> serde_json::Result<T> {
         serde_json::from_slice(&self.body)
+    }
+}
+
+struct FixtureExtractor;
+
+impl Extractor for FixtureExtractor {
+    fn extract<'a>(
+        &self,
+        config: &'a ExtractConfig,
+        path: &'a std::path::Path,
+    ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+        Box::pin(async move { extract_pdf(path, &config.limits) })
+    }
+}
+
+struct FixturePdf;
+
+impl PdfTransport for FixturePdf {
+    fn get(&self, _: url::Url) -> BoxFuture<'_, Result<PdfResponse, DownloadError>> {
+        Box::pin(async {
+            let bytes = tokio::fs::read(fixtures_dir().join("pdf/generated/valid-3pages.pdf"))
+                .await
+                .map_err(|_| DownloadError::Io)?;
+            Ok(PdfResponse {
+                status: 200,
+                location: None,
+                content_length: None,
+                body: Box::pin(futures::stream::iter([Ok(bytes.into())])),
+            })
+        })
     }
 }

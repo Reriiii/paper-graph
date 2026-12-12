@@ -3,19 +3,34 @@
 use std::{path::PathBuf, sync::Arc};
 
 use axum::{Router, extract::FromRef, middleware::from_fn_with_state};
-use domain::settings::Settings;
+use domain::{dto::PaperStatusEvent, settings::Settings};
+use extract::{pdf::Limits, subprocess::ChildCommand};
 use futures::future::BoxFuture;
+use ingest::{
+    import::Importer,
+    metadata::MetadataResolver,
+    pipeline::{ExtractConfig, Pipeline},
+    runner::Runner,
+};
 use leptos::config::LeptosOptions;
 use leptos_axum::{LeptosRoutes, file_and_error_handler, generate_route_list};
 use llm::{
     metered::{UsageEntry, UsageSink},
     traits::{Embedder, LanguageModel, ModelError},
 };
+use scholar::{CacheBackend, ScholarError, ScholarlySource, SourceKind};
 use store::{
+    authors::AuthorRepo,
     db::{Db, StoreError},
+    files::FileStore,
+    jobs::JobRepo,
+    papers::PaperRepo,
+    passages::PassageRepo,
+    scholar_cache::ScholarCacheRepo,
     usage::{NewUsageRecord, UsageRepo, month_bounds},
 };
 use time::OffsetDateTime;
+use tokio::sync::{Notify, broadcast};
 
 use crate::{
     app::{App, shell},
@@ -25,6 +40,12 @@ use crate::{
 /// Dependencies shared by server-rendered pages and server functions.
 #[derive(Clone)]
 pub struct AppState {
+    /// Ingestion status changes for connected clients.
+    pub events: broadcast::Sender<PaperStatusEvent>,
+    /// Signals newly queued ingestion work.
+    pub jobs_wake: Arc<Notify>,
+    /// Identifier lookup and PDF import service.
+    pub importer: Arc<Importer>,
     /// Local notebook database.
     pub db: Db,
     /// Text and structured generation provider.
@@ -41,6 +62,93 @@ pub struct AppState {
     pub openalex_key_configured: bool,
     /// Rendering and static asset configuration.
     pub leptos_options: LeptosOptions,
+}
+
+impl AppState {
+    /// Build the configured pipeline with the same providers used by imports.
+    pub fn pipeline(&self, sources: Vec<Arc<dyn ScholarlySource>>) -> std::io::Result<Pipeline> {
+        let settings = &self.settings.ingest;
+        let limits = Limits::from_settings(settings);
+        let resolver = MetadataResolver::new(
+            sources,
+            self.model.clone(),
+            self.settings.models.utility_model.clone(),
+        );
+        Ok(Pipeline::new(
+            PaperRepo::new(self.db.clone()).with_max_pages(settings.max_pages),
+            FileStore::new(self.db.clone(), self.data_dir.join("files"))
+                .with_max_file_bytes(limits.max_file_bytes),
+            PassageRepo::new(self.db.clone()),
+            ExtractConfig {
+                command: ChildCommand::current()?,
+                limits,
+                timeout: std::time::Duration::from_secs(
+                    settings.extract_timeout_secs.unsigned_abs(),
+                ),
+            },
+            Arc::new(resolver),
+            AuthorRepo::new(self.db.clone()),
+            self.data_dir.join("extracted"),
+            Default::default(),
+        ))
+    }
+
+    /// Attach a pipeline to this application's queue and status channels.
+    pub fn runner(&self, pipeline: Pipeline) -> Runner {
+        Runner::new(
+            JobRepo::new(self.db.clone()),
+            PaperRepo::new(self.db.clone()),
+            Arc::new(pipeline),
+            usize::try_from(self.settings.ingest.concurrent_jobs).unwrap_or(1),
+            self.events.clone(),
+            self.jobs_wake.clone(),
+        )
+    }
+}
+
+/// Persistent cache for UTF-8 scholarly responses.
+pub struct StoreScholarCache(pub ScholarCacheRepo);
+
+fn cache_error(_: StoreError) -> ScholarError {
+    ScholarError::Unavailable {
+        reason: "scholarly cache unavailable".into(),
+    }
+}
+
+impl CacheBackend for StoreScholarCache {
+    fn get(
+        &self,
+        source: SourceKind,
+        key: &str,
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, ScholarError>> {
+        let key = key.to_owned();
+        Box::pin(async move {
+            Ok(self
+                .0
+                .get(source.as_str(), &key)
+                .await
+                .map_err(cache_error)?
+                .map(String::into_bytes))
+        })
+    }
+
+    fn put(
+        &self,
+        source: SourceKind,
+        key: &str,
+        body: Vec<u8>,
+    ) -> BoxFuture<'_, Result<(), ScholarError>> {
+        let key = key.to_owned();
+        Box::pin(async move {
+            if let Ok(body) = String::from_utf8(body) {
+                self.0
+                    .put(source.as_str(), &key, body)
+                    .await
+                    .map_err(cache_error)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 impl FromRef<AppState> for LeptosOptions {
@@ -130,6 +238,19 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn scholarly_cache_scopes_text_and_skips_binary() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let cache = StoreScholarCache(ScholarCacheRepo::new(Db::open_in_memory()?));
+        let key = "10.18653/v1/n19-1423";
+        let body = "paper r\u{e9}sum\u{e9}".as_bytes().to_vec();
+        cache.put(SourceKind::Crossref, key, body.clone()).await?;
+        cache.put(SourceKind::OpenAlex, key, vec![0xff]).await?;
+        assert_eq!(cache.get(SourceKind::Crossref, key).await?, Some(body));
+        assert_eq!(cache.get(SourceKind::OpenAlex, key).await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn spending_only_counts_current_month() -> Result<(), Box<dyn std::error::Error>> {
         let repo = UsageRepo::new(Db::open_in_memory()?);
         let sink = StoreUsageSink::new(repo.clone());
@@ -173,8 +294,18 @@ mod tests {
         let site = dir.path().join("site");
         tokio::fs::create_dir_all(site.join("pkg")).await?;
         tokio::fs::write(site.join("pkg/test.css"), "body {}").await?;
+        let db = Db::open_in_memory()?;
         let app = build_router(AppState {
-            db: Db::open_in_memory()?,
+            events: broadcast::channel(256).0,
+            jobs_wake: Arc::default(),
+            importer: Arc::new(Importer::new(
+                vec![],
+                Arc::new(scholar::download::PdfDownloader::new(1)?),
+                db.clone(),
+                FileStore::new(db.clone(), dir.path().join("files")),
+                dir.path().join("tmp"),
+            )),
+            db,
             model: Arc::new(StubLanguageModel::new()),
             embedder: Arc::new(HashEmbedder),
             settings: Arc::new(settings),

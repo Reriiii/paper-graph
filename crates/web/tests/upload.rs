@@ -262,3 +262,39 @@ async fn attaches_once_and_does_not_merge_duplicate_papers() -> TestResult {
     assert_eq!(unchanged.content_hash, None);
     no_temps(&app)
 }
+
+#[tokio::test]
+async fn runner_indexes_uploaded_pdf() -> TestResult {
+    let app = TestApp::builder().build()?.with_runner().await?;
+    let mut events = app.state.events.subscribe();
+    let db = app.state.db.clone();
+    let topic = TopicRepo::new(db.clone())
+        .create(TopicName::new("Library")?, None)
+        .await?;
+    let results = upload(&app, topic, &[("valid-3pages.pdf", &pdf()?)]).await?;
+    let [UploadResult::Accepted { paper_id }] = results.as_slice() else {
+        return Err(format!("Unexpected result {results:?}").into());
+    };
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await?;
+            if event.status != PaperStatus::Processing {
+                return Ok::<_, tokio::sync::broadcast::error::RecvError>(event);
+            }
+        }
+    })
+    .await??;
+    assert_eq!(event.paper_id, *paper_id);
+    assert_eq!(event.status, PaperStatus::Ready, "{event:?}");
+    assert_eq!(
+        PaperRepo::new(db.clone()).get(*paper_id).await?.status,
+        PaperStatus::Ready
+    );
+    assert!(
+        !store::passages::PassageRepo::new(db)
+            .for_paper(*paper_id)
+            .await?
+            .is_empty()
+    );
+    Ok(())
+}

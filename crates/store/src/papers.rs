@@ -397,6 +397,27 @@ impl PaperRepo {
             .await
     }
 
+    /// After running jobs have been marked interrupted, fail stranded papers in one update.
+    ///
+    /// # Errors
+    /// Returns a database or timestamp error if the update fails.
+    pub async fn fail_stranded(&self, reason: &str) -> Result<(), StoreError> {
+        let reason = reason.to_owned();
+        validate_failure_reason(PaperStatus::Failed, Some(&reason))?;
+        self.db
+            .call(move |db| {
+                db.execute(
+                    "UPDATE paper SET status = 'failed', failure_reason = ?1, updated_at = ?2
+                 WHERE status = 'processing' AND NOT EXISTS (
+                     SELECT 1 FROM job WHERE paper_id = paper.id AND status = 'queued'
+                 )",
+                    params![reason, timestamp::encode(OffsetDateTime::now_utc())?],
+                )?;
+                Ok(())
+            })
+            .await
+    }
+
     /// Changes ingestion status if permitted by the domain state machine.
     ///
     /// Supply a plain-language reason when entering `Failed`. Other transitions clear it.
