@@ -23,6 +23,8 @@ directories = { workspace = true, optional = true }
 domain = { path = "../domain" }
 pulldown-cmark = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
@@ -39,6 +41,8 @@ wasm-bindgen = { workspace = true, optional = true }
 
 [features]
 ssr = [
+    "dep:sha2",
+    "dep:tempfile",
     "dep:extract",
     "dep:futures",
     "dep:llm",
