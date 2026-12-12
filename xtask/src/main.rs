@@ -48,6 +48,34 @@ fn check() -> ExitCode {
             "warnings",
         ],
         &["test", "--workspace"],
+        // The web crate's server code sits behind its `ssr` feature and its client code behind
+        // `hydrate`. The two are mutually exclusive, so `--workspace` with default features
+        // compiles neither: check each one explicitly.
+        &[
+            "clippy",
+            "-p",
+            "paper-graph",
+            "--features",
+            "ssr",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+        &["test", "-p", "paper-graph", "--features", "ssr"],
+        &[
+            "clippy",
+            "-p",
+            "paper-graph",
+            "--lib",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--features",
+            "hydrate",
+            "--",
+            "-D",
+            "warnings",
+        ],
     ];
 
     for &args in steps {
