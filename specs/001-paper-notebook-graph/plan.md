@@ -45,6 +45,8 @@ self-written force layout rendered as SVG. Decisions and alternatives: [research
 
 **Testing**: `cargo test --workspace`, offline by default: stub LLM and embedder, recorded scholarly fixtures, grounding/graph/PDF fixture sets, in-process HTTP integration tests. Live-model evals are behind `--features live-eval` (R12).
 
+The notebook grounding tests use the workspace's `extract` document types, `ingest` chunker and embedding stage, and Tokio test runtime as development dependencies. This exercises the production indexing path with synthetic Markdown and an in-memory database.
+
 **Target Platform**: Windows 11 primary (owner's machine); also builds on Linux/macOS. Desktop browsers (current Chromium, Firefox).
 
 **Project Type**: Local web application (single binary: Axum server + Leptos SSR, serving a WASM client).

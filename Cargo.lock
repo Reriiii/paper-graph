@@ -2314,10 +2314,13 @@ name = "notebook"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "extract",
+ "ingest",
  "llm",
  "search",
  "serde",
  "store",
+ "tokio",
  "toml",
 ]
 

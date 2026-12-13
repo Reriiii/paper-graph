@@ -64,6 +64,8 @@ pub struct RetrievedPassage {
     pub paper_id: PaperId,
     /// Display title of the paper.
     pub paper_title: String,
+    /// Publication year when available in the paper metadata.
+    pub year: Option<i32>,
     /// First page, starting at one.
     pub page_start: i64,
     /// Last page, inclusive.
@@ -225,7 +227,7 @@ fn match_expression(query: &str) -> String {
 }
 
 // Both lists use exactly the same eligibility test before limiting the results.
-const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, p.page_start, p.page_end,
+const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, b.year, p.page_start, p.page_end,
     p.section, p.text, p.char_start, p.char_end, p.embedding
     FROM passage p JOIN paper b ON b.id=p.paper_id
     JOIN topic_paper t ON t.paper_id=b.id
@@ -237,6 +239,7 @@ fn read_passage(row: &Row<'_>) -> rusqlite::Result<RetrievedPassage> {
         passage_id: PassageId::new(row.get("id")?),
         paper_id: PaperId::new(row.get("paper_id")?),
         paper_title: row.get("title")?,
+        year: row.get("year")?,
         page_start: row.get("page_start")?,
         page_end: row.get("page_end")?,
         section: row.get("section")?,
@@ -455,6 +458,7 @@ mod tests {
                     (1,'Wind','ready','user','',''), (2,'Flare','ready','user','',''),
                     (3,'Other','ready','user','',''), (4,'Draft','processing','user','',''),
                     (5,'Metadata','metadata_only','user','','');
+                UPDATE paper SET year = 2020 WHERE id = 1;
                 INSERT INTO topic_paper VALUES (1,1,''),(1,2,''),(2,3,''),(1,4,''),(1,5,'');")?;
             for (id, paper, refs) in [(1,1,false),(2,2,false),(3,3,false),(4,4,false),(5,5,false),(6,1,true)] {
                 let (text, blob) = if id == 2 { ("solar flare", &flare) } else { ("solar wind", &wind) };
@@ -489,6 +493,7 @@ mod tests {
             );
             for (i, p) in passages.iter().enumerate() {
                 assert!(p.text.contains("solar"));
+                assert_eq!(p.year, (p.paper_id == PaperId::new(1)).then_some(2020));
                 assert_eq!((p.fts_rank, p.vector_rank), (Some(i + 1), Some(i + 1)));
                 assert_eq!(
                     (p.page_start, p.page_end, p.section.as_deref()),
