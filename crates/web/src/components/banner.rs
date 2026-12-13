@@ -1,6 +1,30 @@
 //! Model availability, budget, and API key warnings.
 
+use crate::api::settings::{get_settings, usage_summary};
 use leptos::prelude::*;
+
+/// Refresh key and budget warnings after an Ask or Notes action completes.
+#[component]
+pub(crate) fn PaidStatus(version: RwSignal<usize>) -> impl IntoView {
+    let status = Resource::new_blocking(
+        move || version.get(),
+        |_| async { futures::join!(get_settings(), usage_summary(String::new())) },
+    );
+    view! {
+        <Suspense>
+            {move || status.get().map(|(settings, usage)| {
+                let usage = usage.ok();
+                let status = BannerStatus {
+                    openai_key_configured: settings.ok().map(|s| s.openai_key_configured),
+                    models_ok: None,
+                    budget_limit_usd: usage.as_ref().map_or(0.0, |u| u.limit_usd),
+                    budget_remaining_usd: usage.and_then(|u| u.remaining_usd),
+                };
+                view! { <StatusBanner status/> }
+            })}
+        </Suspense>
+    }
+}
 
 /// The known state of paid features, with an unknown status by default.
 #[derive(Clone, Debug, Default, PartialEq)]

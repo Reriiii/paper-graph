@@ -264,6 +264,9 @@ pub struct SearchHit {
     pub section: Option<String>,
     /// Excerpt to show in the result list.
     pub snippet: String,
+    /// Matching words, as ordered ranges of Unicode scalar values in the snippet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<CharRange>,
     /// Ranking score for this passage.
     pub score: f64,
 }
@@ -722,6 +725,7 @@ mod tests {
             page_start: 3,
             section: Some("Methods".into()),
             snippet: "The study used 100 samples.".into(),
+            highlights: vec![CharRange { start: 15, end: 18 }],
             score: 0.5,
         };
 

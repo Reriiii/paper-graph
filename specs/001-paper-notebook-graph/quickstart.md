@@ -94,17 +94,21 @@ Use 5–10 open-access papers on one subject (e.g. arXiv papers that cite each o
 
 ## Validation results
 
-### V1 on Windows, 2026-12-13 — partial
+### Windows and Chrome, 2026-12-13
 
-- In Chrome with an isolated workspace and no model key, created Transformers, imported
-  `1706.03762` to Ready, filtered by author, and imported `10.18653/v1/N19-1423` to
-  Metadata only with an Upload PDF control.
-- Submitted two valid fixtures, an encrypted PDF and renamed text in one multipart request.
-  The library updated live. Both valid files reached Ready, the encrypted file failed with
-  an explanation, and the text file was rejected. Editing the failed title and retrying
-  preserved the edit. The browser driver blocked local file selection, so drag-and-drop
-  and the file picker still need a manual check.
-- Repeating the upload returned the original paper ID. The current API automatically
-  reuses the existing copy. V1 step 4 calls for an explicit choice.
-- Opened the extracted text, checked the highlight and PDF page link for a matching
-  passage, and confirmed a passage belonging to a different paper showed an error.
+The browser used isolated workspaces. V1 included real public identifier imports with the
+OpenAI key unset. The paid actions in V2, V3, V5, and V6 used scripted responses through the
+production router and browser bundle. The hybrid tests used local fixture embeddings.
+
+| Scenario | Result | Observations |
+|---|---|---|
+| V1 Library | Pass | Created a topic, imported `1706.03762` to Ready, and imported `10.18653/v1/N19-1423` to Metadata only with an Upload PDF control. Dispatched a two-file drop in Chrome and both PDFs reached Ready. Repeated an upload through the browser's file-input handler in another topic and explicitly chose **Reuse in this topic**. A renamed text file was rejected and an encrypted PDF failed with an explanation. Ready reprocessing preserved an edited title. |
+| V2 Cited Q&A | Pass with scripted responses | A cited answer arrived in about 61 ms on the local fixture and its citation opened the highlighted passage. The unrelated question returned a refusal with unchanged answer usage. The single-paper scope and its citations survived reload. The initial pronoun follow-up returned a refusal. After the retrieval fix, the same browser sequence answered “And how is it trained?” with a citation from the selected paper. The no-key instance showed the setup message while local features worked. |
+| V3 Graph | Pass with fixtures | Three papers produced five links, including directed citations and dashed similarity links. The citation showed the reference and citing sentence. The similarity explanation linked both passages, and reopening it left recorded generation usage unchanged. A hidden link stayed hidden and an **extends** link remained after importing another paper. Kind and year filters narrowed the graph as expected. |
+| V4 Search | Pass with fixtures | Hybrid queries for “positional encoding” and “how token order is represented” returned paper and passage links. Keyword search returned results without a provider key. The local browser requests took 3–5 ms. The 200-paper benchmark covered 5,000 passages and finished in about 44 ms for Keyword and 141 ms for Hybrid. |
+| V5 Analysis | Pass with scripted responses | Summary showed all five required sections with citations. The three-paper comparison showed cited claims or **Not reported** in each cell. Both notes survived reload, and a comparison citation opened the highlighted passage. |
+| V6 Local-only and cost | Pass for checks run | The production listener bound only to `127.0.0.1`. The loopback request returned HTTP 200 and the machine's LAN address timed out. With fixture spending above a new $1 limit, Ask and Notes refused while Search and Graph still worked. |
+
+The file-selection and drop checks used browser events with synthetic files. Live-provider
+answer quality and latency, and a connection attempt from a second physical device, remain
+unverified.

@@ -11,13 +11,20 @@ use domain::{
 use leptos::{html, prelude::*};
 
 use crate::api::library::{
-    PaperFilter, delete_paper, import_identifier, list_papers, remove_paper_from_topic,
-    retry_paper, update_paper_metadata,
+    PaperFilter, add_paper_to_topic, delete_paper, import_identifier, list_papers,
+    remove_paper_from_topic, reprocess_paper, retry_paper, update_paper_metadata,
 };
 
 use super::use_route_id;
 
 type Papers = BTreeMap<PaperId, Arc<PaperSummary>>;
+
+#[derive(Clone, Copy)]
+struct TopicReuse {
+    topic_id: TopicId,
+    papers: RwSignal<Papers>,
+    refresh: Callback<()>,
+}
 
 const STATUSES: [PaperStatus; 4] = [
     PaperStatus::Processing,
@@ -108,11 +115,16 @@ fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl 
     #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
     browser::watch_status(topic_id, papers, refresh, revision, reload.pending());
 
+    let reuse = TopicReuse {
+        topic_id,
+        papers,
+        refresh,
+    };
     view! {
         <div class="library-add">
-            <PdfUpload target=UploadTarget::Topic(topic_id) refresh
+            <PdfUpload target=UploadTarget::Topic(topic_id) refresh reuse
                 enabled=Signal::derive(|| true) pending=RwSignal::new(false)/>
-            <IdentifierImport topic_id refresh/>
+            <IdentifierImport reuse/>
         </div>
         <div aria-live="polite">
             {move || refresh_error.get().map(|error| view! {
@@ -125,14 +137,14 @@ fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl 
 }
 
 #[component]
-fn IdentifierImport(topic_id: TopicId, refresh: Callback<()>) -> impl IntoView {
+fn IdentifierImport(reuse: TopicReuse) -> impl IntoView {
     let identifier = NodeRef::<html::Input>::new();
     let import = Action::new(move |value: &String| {
         let value = value.trim().to_owned();
         async move {
-            let result = import_identifier(topic_id, value).await;
-            if result.is_ok() {
-                refresh.try_run(());
+            let result = import_identifier(reuse.topic_id, value).await;
+            if matches!(result, Ok(ImportResult::Accepted { .. })) {
+                reuse.refresh.try_run(());
             }
             result
         }
@@ -154,14 +166,14 @@ fn IdentifierImport(topic_id: TopicId, refresh: Callback<()>) -> impl IntoView {
                 {move || if pending.get() {
                     Some(view! { <p>"Importing…"</p> }.into_any())
                 } else {
-                    import.value().get().map(import_feedback)
+                    import.value().get().map(|result| import_feedback(result, reuse))
                 }}
             </div>
         </form>
     }
 }
 
-fn import_feedback(result: Result<ImportResult, AppError>) -> AnyView {
+fn import_feedback(result: Result<ImportResult, AppError>, reuse: TopicReuse) -> AnyView {
     view! {
         <p>
             {match result {
@@ -174,13 +186,42 @@ fn import_feedback(result: Result<ImportResult, AppError>) -> AnyView {
                     "Queued. " <a href=paper_href(paper_id)>"Open paper"</a>
                 }.into_any(),
                 Ok(ImportResult::Duplicate { existing }) => view! {
-                    "Duplicate. " <a href=paper_href(existing)>"Existing paper"</a>
-                    " added to this topic."
+                    {duplicate_paper(existing, Some(reuse))}
                 }.into_any(),
                 Err(error) => error.to_string().into_any(),
             }}
         </p>
     }.into_any()
+}
+
+fn duplicate_paper(existing: PaperId, reuse: Option<TopicReuse>) -> impl IntoView {
+    view! {
+        "Duplicate. " <a href=paper_href(existing)>"Existing paper"</a>
+        {reuse.map(|topic| view! { <ReusePaper existing topic/> })}
+    }
+}
+
+#[component]
+fn ReusePaper(existing: PaperId, topic: TopicReuse) -> impl IntoView {
+    let member = Memo::new(move |_| topic.papers.with(|papers| papers.contains_key(&existing)));
+    let add = Action::new(move |_: &()| async move {
+        add_paper_to_topic(existing, topic.topic_id).await?;
+        topic.refresh.try_run(());
+        Ok::<_, AppError>(())
+    });
+    let pending = add.pending();
+    view! {
+        " "
+        <Show when=move || !member.get() fallback=|| "Already in this topic.">
+            <button type="button" disabled=move || pending.get()
+                on:click=move |_| { add.dispatch(()); }>"Reuse in this topic"</button>
+            {move || if pending.get() {
+                Some("Adding paper…".to_owned())
+            } else {
+                add.value().get().and_then(Result::err).map(|error| error.to_string())
+            }}
+        </Show>
+    }
 }
 
 fn status_label(status: PaperStatus) -> &'static str {
@@ -270,6 +311,7 @@ fn PaperList(topic_id: TopicId, papers: RwSignal<Papers>, refresh: Callback<()>)
 #[derive(Clone)]
 enum PaperMutation {
     Retry,
+    Reprocess,
     Remove(Removal),
     Edit(MetadataPatch),
 }
@@ -312,6 +354,10 @@ fn PaperRow(
                 PaperMutation::Retry => {
                     retry_paper(id).await?;
                     "Retry queued."
+                }
+                PaperMutation::Reprocess => {
+                    reprocess_paper(id).await?;
+                    "Reprocessing queued."
                 }
                 PaperMutation::Remove(Removal::Topic) => {
                     remove_paper_from_topic(id, topic_id).await?;
@@ -371,6 +417,10 @@ fn PaperRow(
                 <Show when=move || status.get() == Some(PaperStatus::Failed)>
                     <button type="button" disabled=move || busy.get()
                         on:click=move |_| { mutate.dispatch(PaperMutation::Retry); }>"Retry"</button>
+                </Show>
+                <Show when=move || status.get() == Some(PaperStatus::Ready)>
+                    <button type="button" disabled=move || busy.get()
+                        on:click=move |_| { mutate.dispatch(PaperMutation::Reprocess); }>"Reprocess"</button>
                 </Show>
                 <button type="button" disabled=move || busy.get() || editing.get()
                     on:click=move |_| editing.set(true)>"Edit metadata"</button>
@@ -533,6 +583,7 @@ fn PdfUpload(
     enabled: Signal<bool>,
     pending: RwSignal<bool>,
     #[prop(default = Signal::derive(|| false))] blocked: Signal<bool>,
+    #[prop(optional)] reuse: Option<TopicReuse>,
 ) -> impl IntoView {
     let bulk = matches!(target, UploadTarget::Topic(_));
     let results = RwSignal::new(Vec::<(String, UploadResult)>::new());
@@ -586,7 +637,7 @@ fn PdfUpload(
                     results.with(|files| (!files.is_empty()).then(|| view! {
                         <ul class="library-upload-results">
                             {files.iter().map(|(name, result)| view! {
-                                <li><strong>{name.clone()}</strong> " " {upload_feedback(result, bulk)}</li>
+                                <li><strong>{name.clone()}</strong> " " {upload_feedback(result, reuse)}</li>
                             }).collect_view()}
                         </ul>
                     }.into_any()))
@@ -596,17 +647,13 @@ fn PdfUpload(
     }
 }
 
-fn upload_feedback(result: &UploadResult, bulk: bool) -> AnyView {
+fn upload_feedback(result: &UploadResult, reuse: Option<TopicReuse>) -> AnyView {
     match result {
         UploadResult::Accepted { paper_id } => view! {
             "Accepted. " <a href=paper_href(*paper_id)>"Open paper"</a>
         }
         .into_any(),
-        UploadResult::Duplicate { existing } => view! {
-            "Duplicate. " <a href=paper_href(*existing)>"Existing paper"</a>
-            {bulk.then_some(" added to this topic.")}
-        }
-        .into_any(),
+        UploadResult::Duplicate { existing } => duplicate_paper(*existing, reuse).into_any(),
         UploadResult::Rejected { reason } => view! {
             "Rejected. " {reason.clone()}
         }
@@ -935,6 +982,7 @@ mod tests {
             assert!(page.contains(text), "{text}: {page}");
         }
         assert_eq!(page.matches(">Retry</button>").count(), 1);
+        assert_eq!(page.matches(">Reprocess</button>").count(), 1);
         assert_eq!(page.matches(">Upload PDF</label>").count(), 1);
         assert!(!page.contains("Confirm deletion"));
         assert!(!page.contains("A Graph of Papers <draft>"));
@@ -944,17 +992,31 @@ mod tests {
     #[test]
     fn duplicate_feedback_distinguishes_topic_upload_from_attachment() {
         Owner::new().with(|| {
-            let result = UploadResult::Duplicate {
-                existing: PaperId::new(8),
+            let existing = PaperId::new(8);
+            let result = UploadResult::Duplicate { existing };
+            let reuse = TopicReuse {
+                topic_id: TopicId::new(1),
+                papers: RwSignal::new(Papers::new()),
+                refresh: Callback::new(|()| ()),
             };
-            let bulk = upload_feedback(&result, true).to_html();
-            let attachment = upload_feedback(&result, false).to_html();
-            assert!(bulk.contains("added to this topic"));
-            for html in [&bulk, &attachment] {
+            let bulk = upload_feedback(&result, Some(reuse)).to_html();
+            let imported =
+                import_feedback(Ok(ImportResult::Duplicate { existing }), reuse).to_html();
+            let attachment = upload_feedback(&result, None).to_html();
+            for html in [&bulk, &imported, &attachment] {
                 assert!(html.contains("Duplicate."));
                 assert!(html.contains("href=\"/papers/8\""));
             }
-            assert!(!attachment.contains("added to this topic"));
+            assert!(bulk.contains("Reuse in this topic"));
+            assert!(imported.contains("Reuse in this topic"));
+            assert!(!attachment.contains("Reuse in this topic"));
+
+            reuse
+                .papers
+                .set(index_papers(vec![summary(8, PaperStatus::Ready)]));
+            let same_topic = upload_feedback(&result, Some(reuse)).to_html();
+            assert!(same_topic.contains("Already in this topic."));
+            assert!(!same_topic.contains("Reuse in this topic"));
         });
     }
 }

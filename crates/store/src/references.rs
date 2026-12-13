@@ -323,7 +323,7 @@ fn validate_openalex_id(id: Option<&str>) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn read_reference(row: &Row<'_>) -> Result<Reference, StoreError> {
+pub(crate) fn read_reference(row: &Row<'_>) -> Result<Reference, StoreError> {
     let citing_paper_id = PaperId::new(column(row, "citing_paper_id")?);
     let matched_paper_id = column::<Option<i64>>(row, "matched_paper_id")?.map(PaperId::new);
     let stored_method: ReferenceMatchMethod = column::<String>(row, "match_method")?

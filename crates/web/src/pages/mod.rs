@@ -1,4 +1,4 @@
-//! Placeholder pages and the shared layout for topic tabs.
+//! Notebook pages and the shared layout for topic tabs.
 
 mod library;
 mod paper;
@@ -56,55 +56,20 @@ fn TopicTabs(topic_id: Memo<Option<i64>>) -> impl IntoView {
     }
 }
 
-/// Shows the topic's question and answer workspace.
-#[component]
-pub(crate) fn AskPage() -> impl IntoView {
-    view! {
-        <h2>"Ask"</h2>
-        <p class="page-story">"User story 2"</p>
-        <p>"Ask questions about your papers and follow citations back to their sources."</p>
-    }
-}
+mod ask;
+pub(crate) use ask::AskPage;
 
-/// Shows the topic's paper connections.
-#[component]
-pub(crate) fn GraphPage() -> impl IntoView {
-    view! {
-        <h2>"Graph"</h2>
-        <p class="page-story">"User story 3"</p>
-        <p>"Explore and manage how papers in this topic connect."</p>
-    }
-}
+mod graph;
+pub(crate) use graph::GraphPage;
 
-/// Shows the topic's passage search.
-#[component]
-pub(crate) fn SearchPage() -> impl IntoView {
-    view! {
-        <h2>"Search"</h2>
-        <p class="page-story">"User story 4"</p>
-        <p>"Find passages in this topic with keyword or hybrid search."</p>
-    }
-}
+mod search;
+pub(crate) use search::SearchPage;
 
-/// Shows the topic's saved notes and analysis actions.
-#[component]
-pub(crate) fn NotesPage() -> impl IntoView {
-    view! {
-        <h2>"Notes"</h2>
-        <p class="page-story">"User story 5"</p>
-        <p>"Summarize and compare papers, review the topic, and find saved notes."</p>
-    }
-}
+mod notes;
+pub(crate) use notes::NotesPage;
 
-/// Shows the application's model settings and usage.
-#[component]
-pub(crate) fn SettingsPage() -> impl IntoView {
-    view! {
-        <h1>"Settings & Usage"</h1>
-        <p class="page-story">"FR-033 and FR-034"</p>
-        <p>"Configure models and a monthly budget, check API key status, and review usage."</p>
-    }
-}
+mod settings;
+pub(crate) use settings::SettingsPage;
 
 /// Shows a friendly fallback when no route matches.
 #[component]

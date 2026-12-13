@@ -5,5 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod analysis;
+pub mod ask;
+pub mod compare;
+pub mod link_description;
 pub mod prompt;
 pub mod validate;

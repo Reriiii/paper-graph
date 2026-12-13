@@ -1,0 +1,109 @@
+# Synthetic titles and identifiers for offline citation tests.
+[[paper]]
+title = "Attention in Neural Networks"
+author = "Maya Díaz"
+year = 2017
+doi = "10.1234/attention"
+
+[[paper]]
+title = "Encoding Text with Attention"
+author = "Alex Liu"
+year = 2018
+arxiv = "1804.01234"
+
+[[paper]]
+title = "Training Language Models"
+author = "Rei Kim"
+year = 2019
+openalex = "W1818"
+
+[[paper]]
+title = "Scaling Translation"
+author = "Jo Li"
+year = 2020
+
+[[paper]]
+title = "Scaling Translation!"
+author = "Kai Li"
+year = 2020
+
+[[paper]]
+title = "A Survey of Transformers"
+author = "Max Evans"
+year = 2022
+
+[[reference]]
+from = 2
+doi = "10.1234/attention"
+
+[[reference]]
+from = 3
+arxiv = "1804.01234"
+
+[[reference]]
+from = 3
+title = "ATTENTION in Neural Networks."
+author = "Diaz, M."
+year = 2018
+
+[[reference]]
+from = 4
+openalex = "W1818"
+
+[[reference]]
+from = 4
+title = "Encoding Text with Attention"
+author = "A. Liu"
+year = 2017
+
+[[reference]]
+from = 5
+doi = "10.1234/attention"
+
+[[reference]]
+from = 5
+openalex = "W1818"
+
+[[reference]]
+from = 6
+doi = "10.1234/attention"
+title = "Scaling Translation"
+author = "Li"
+year = 2020
+
+[[reference]]
+from = 6
+arxiv = "1804.01234"
+
+[[reference]]
+from = 6
+title = "Training language models"
+author = "Kim"
+year = 2019
+
+# Ambiguous, wrong year, wrong author, unknown identifier, and self.
+[[reference]]
+from = 6
+title = "Scaling Translation"
+author = "Li"
+year = 2020
+
+[[reference]]
+from = 1
+title = "Training Language Models"
+author = "Kim"
+year = 2017
+
+[[reference]]
+from = 2
+title = "Training Language Models"
+author = "Lee"
+year = 2019
+
+[[reference]]
+from = 2
+doi = "10.1234/outside"
+
+[[reference]]
+from = 1
+doi = "10.1234/attention"

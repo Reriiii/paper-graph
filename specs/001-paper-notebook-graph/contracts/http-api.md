@@ -38,14 +38,15 @@ Messages are plain language, never stack traces (Principle III).
 
 | Server fn / route | Input | Output | Notes |
 |---|---|---|---|
-| `POST /api/upload` *(Axum route, multipart)* | `topic_id`, one or more `file` parts | `Vec<UploadResult>` per file: `Accepted { paper_id }` \| `Duplicate { existing }` \| `Rejected { reason }` | Streams to a temp file; stops reading at 50 MB; checks `%PDF-` magic |
-| `import_identifier` | `topic_id, identifier: String` (DOI, arXiv ID, or URL containing one) | `ImportResult`: `Accepted { paper_id, status }` \| `Duplicate { existing }` | Status `processing` or `metadata_only` (FR-003). `Validation` if unparseable; `NotFound` if unknown |
+| `POST /api/upload` *(Axum route, multipart)* | `topic_id`, one or more `file` parts | `Vec<UploadResult>` per file: `Accepted { paper_id }` \| `Duplicate { existing }` \| `Rejected { reason }` | Streams to a temp file; stops reading at 50 MB; checks `%PDF-` magic. `Duplicate` leaves membership unchanged. |
+| `import_identifier` | `topic_id, identifier: String` (DOI, arXiv ID, or URL containing one) | `ImportResult`: `Accepted { paper_id, status }` \| `Duplicate { existing }` | Status `processing` or `metadata_only` (FR-003). `Validation` if unparseable; `NotFound` if unknown. `Duplicate` leaves membership unchanged. |
 | `list_papers` | `topic_id, filter { status?, author?, year_range?, text? }` | `Vec<PaperSummary>` | |
 | `get_paper` | `paper_id` | `PaperDetail` (metadata, status, failure_reason, topics, references summary) | |
 | `update_paper_metadata` | `paper_id, title?, authors?, year?, abstract?` | `()` | Records `user_edited_fields` (FR-004) |
 | `add_paper_to_topic` / `remove_paper_from_topic` | `paper_id, topic_id` | `()` | FR-007 / FR-008 |
 | `delete_paper` | `paper_id` | `()` | Removes file, passages, references; citations keep snapshots |
 | `retry_paper` | `paper_id` | `()` | `failed` → `processing` |
+| `reprocess_paper` | `paper_id` | `()` | `ready` → `processing` with a new extraction job. Requires the paper to have no active jobs. |
 | `attach_pdf` *(multipart route)* | `paper_id`, `file` | `UploadResult` | For `metadata_only` papers |
 | `paper_status_stream` | `topic_id` | stream of `PaperStatusEvent { paper_id, status, stage, failure_reason? }` | Drives live status in the library |
 | `GET /files/{paper_id}.pdf` | – | the original PDF, `Content-Type: application/pdf`, `Content-Disposition: inline` | Supports `#page=N` deep links (FR-010) |
@@ -84,10 +85,11 @@ The event sequence above is the contract, whatever the transport.
 
 | Server fn | Input | Output |
 |---|---|---|
-| `search` | `topic_id, query, mode: Hybrid \| Keyword, filter { paper_ids?, author?, year_range? }, limit ≤ 50` | `Vec<SearchHit { passage_id, paper_id, paper_title, page_start, section?, snippet, score }>` |
+| `search` | `topic_id, query, mode: Hybrid \| Keyword, filter { paper_ids?, author?, year_range? }, limit: 1–50` | `{ hits: Vec<SearchHit { passage_id, paper_id, paper_title, page_start, section?, snippet, highlights?, score }>, degraded: bool }` |
 
 `Keyword` mode needs no network (FR-025). `Hybrid` falls back to `Keyword` and sets
 `degraded: true` when embeddings are unavailable.
+`highlights` contains ordered, half-open character ranges within `snippet`.
 
 ## Graph (US3)
 

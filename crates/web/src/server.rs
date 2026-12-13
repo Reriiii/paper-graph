@@ -41,6 +41,12 @@ use crate::{
 /// Dependencies shared by server-rendered pages and server functions.
 #[derive(Clone)]
 pub struct AppState {
+    /// Shared with the metered embedding and generation clients.
+    pub pricing: llm::metered::Pricing,
+    /// Serialize paid generation for an uncached graph explanation.
+    pub description_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Runtime edits are shared across all requests.
+    pub runtime_settings: Arc<tokio::sync::RwLock<Option<Arc<Settings>>>>,
     /// Ingestion status changes for connected clients.
     pub events: broadcast::Sender<PaperStatusEvent>,
     /// Signals newly queued ingestion work.
@@ -66,6 +72,29 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Maximum number of similar neighbors chosen for each paper.
+    pub async fn graph_limit(&self) -> Result<usize, domain::error::AppError> {
+        Ok(usize::try_from(self.current_settings().await?.graph.similar_top_k).unwrap_or(5))
+    }
+    /// Use the settings in effect when the request starts.
+    pub async fn ask_service(&self) -> Result<notebook::ask::AskService, domain::error::AppError> {
+        Ok(notebook::ask::AskService {
+            db: self.db.clone(),
+            settings: self.current_settings().await?,
+            model: self.model.clone(),
+            embedder: self.embedder.clone(),
+            key_configured: self.openai_key_configured,
+        })
+    }
+    /// Settings in force for the next model request.
+    pub async fn current_settings(&self) -> Result<Arc<Settings>, domain::error::AppError> {
+        Ok(self
+            .runtime_settings
+            .read()
+            .await
+            .clone()
+            .unwrap_or_else(|| self.settings.clone()))
+    }
     /// Build the configured pipeline with the same providers used by imports.
     pub fn pipeline(&self, sources: Vec<Arc<dyn ScholarlySource>>) -> std::io::Result<Pipeline> {
         let settings = &self.settings.ingest;
@@ -95,7 +124,8 @@ impl AppState {
             EmbedConfig {
                 model: self.settings.models.embedding_model.clone(),
             },
-        ))
+        )
+        .with_graph_limit(usize::try_from(self.settings.graph.similar_top_k).unwrap_or(5)))
     }
 
     /// Attach a pipeline to this application's queue and status channels.
@@ -306,6 +336,9 @@ mod tests {
         let db = Db::open_in_memory()?;
         let topics = TopicRepo::new(db.clone());
         let app = build_router(AppState {
+            pricing: llm::metered::Pricing::from(&settings),
+            description_lock: Arc::default(),
+            runtime_settings: Arc::default(),
             events: broadcast::channel(256).0,
             jobs_wake: Arc::default(),
             importer: Arc::new(Importer::new(

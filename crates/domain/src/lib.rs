@@ -4,9 +4,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod chat;
 pub mod dto;
 pub mod enums;
 pub mod error;
 pub mod ids;
+pub mod notes;
+pub mod search;
 pub mod settings;
 pub mod values;

@@ -312,6 +312,41 @@ impl ConversationRepo {
             .await
     }
 
+    /// Resolve an in-progress assistant turn and its citation snapshots atomically.
+    pub async fn finish_answer(
+        &self,
+        conversation: ConversationId,
+        id: MessageId,
+        content: String,
+        outcome: Outcome,
+        flags: Vec<AnswerFlag>,
+        citations: Vec<NewCitation>,
+    ) -> Result<(), StoreError> {
+        self.db.call(move |db| {
+            let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let flags=serde_json::to_string(&flags).map_err(|_|corrupt("invalid answer flags"))?;
+            if tx.execute("UPDATE message SET content=?1,outcome=?2,flags=?3 WHERE conversation_id=?4 AND id=?5 AND role='assistant' AND outcome IS NULL",params![content,outcome.as_str(),flags,conversation.get(),id.get()])?!=1{return Err(CONVERSATION_NOT_FOUND)}
+            for c in citations {
+                tx.execute("INSERT INTO citation(message_id,marker,passage_id,snapshot_paper_title,snapshot_page,snapshot_quote) VALUES (?1,?2,?3,?4,?5,?6)",params![id.get(),c.marker,c.passage_id.map(PassageId::get),c.snapshot_paper_title,c.snapshot_page,c.snapshot_quote.chars().take(MAX_QUOTE_CHARS).collect::<String>()])?;
+            }
+            tx.commit()?;
+            Ok(())
+        }).await
+    }
+
+    /// A scope whose papers were all removed must never expand to the entire topic.
+    pub async fn was_scoped(&self, id: ConversationId) -> Result<bool, StoreError> {
+        self.db
+            .call(move |db| {
+                Ok(db.query_row(
+                    "SELECT scope_paper_ids IS NOT NULL FROM conversation WHERE id=?1",
+                    [id.get()],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+    }
+
     /// Inserts a batch of citations for one parent and returns their IDs in input order.
     ///
     /// # Errors
@@ -997,7 +1032,8 @@ mod tests {
                 )?)
             })
             .await?;
-        assert_eq!(stored_single_scope, None);
+        assert_eq!(stored_single_scope.as_deref(), Some("[]"));
+        assert!(repo.was_scoped(single).await?);
 
         let replacement = paper(&db, selected_topic, "Replacement paper").await?;
         assert_eq!(replacement, deleted);

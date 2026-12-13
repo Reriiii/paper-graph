@@ -85,13 +85,14 @@ async fn stores_and_deduplicates_across_topics() -> TestResult {
     };
     let paper = PaperRepo::new(app.state.db.clone()).get(*id).await?;
     assert_eq!(paper.title, "Research");
-    for topic in [first, second, second] {
+    for topic in [first, second] {
         assert_eq!(
             upload(&app, topic, &[("same.txt", &data)]).await?,
             [UploadResult::Duplicate { existing: *id }]
         );
-        assert_eq!(topics.papers_in(topic).await?, [*id]);
     }
+    assert_eq!(topics.papers_in(first).await?, [*id]);
+    assert!(topics.papers_in(second).await?.is_empty());
     check_stored(&app, *id, &data).await
 }
 

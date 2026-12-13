@@ -1,0 +1,29 @@
+//! Conversation data returned to the notebook UI.
+use crate::{
+    dto::CitationView,
+    enums::{AnswerFlag, MessageRole, Outcome},
+    ids::{ConversationId, MessageId, PaperId, TopicId},
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationSummary {
+    pub id: ConversationId,
+    pub topic_id: TopicId,
+    pub title: String,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversationView {
+    pub summary: ConversationSummary,
+    pub scope_paper_ids: Vec<PaperId>,
+    pub messages: Vec<MessageView>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageView {
+    pub id: MessageId,
+    pub role: MessageRole,
+    pub content: String,
+    pub outcome: Option<Outcome>,
+    pub flags: Vec<AnswerFlag>,
+    pub citations: Vec<CitationView>,
+}

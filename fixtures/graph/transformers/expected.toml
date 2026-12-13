@@ -1,0 +1,2 @@
+# One-based indexes into papers/works.toml. Direction is citing -> cited.
+pairs = [[2,1], [3,2], [3,1], [4,3], [4,2], [5,1], [5,3], [6,1], [6,2], [6,3]]

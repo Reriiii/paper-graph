@@ -352,7 +352,7 @@ fn fetch_passage(statement: &mut Statement<'_>, id: PassageId) -> Result<Passage
     read_passage(row)
 }
 
-fn read_passage(row: &Row<'_>) -> Result<Passage, StoreError> {
+pub(crate) fn read_passage(row: &Row<'_>) -> Result<Passage, StoreError> {
     let embedding = match row.get_ref("embedding")? {
         ValueRef::Null => None,
         blob => Some(decode_embedding(blob)?),

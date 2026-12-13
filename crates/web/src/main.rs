@@ -132,8 +132,10 @@ mod startup {
             data_dir,
             warnings,
             secrets,
+            config_path,
             ..
         } = config::load(data_dir)?;
+        tracing::info!(path=%config_path.display(),"Loaded notebook settings");
         for warning in warnings {
             tracing::warn!("{warning}");
         }
@@ -146,10 +148,11 @@ mod startup {
             .openai_api_key()
             .filter(|key| !key.trim().is_empty());
         let openai_key_configured = openai_api_key.is_some();
+        let pricing = Pricing::from(&settings);
         let client = Arc::new(Metered::new(
             OpenAi::new(openai_api_key.map(str::to_owned)),
             Arc::new(sink),
-            Pricing::from(&settings),
+            pricing.clone(),
         ));
 
         let mut leptos_options = get_configuration(None)?.leptos_options;
@@ -183,6 +186,9 @@ mod startup {
             data_dir.join("tmp"),
         );
         let state = AppState {
+            pricing,
+            description_lock: Arc::default(),
+            runtime_settings: Arc::default(),
             events: broadcast::channel(256).0,
             jobs_wake: Arc::default(),
             importer: Arc::new(importer),

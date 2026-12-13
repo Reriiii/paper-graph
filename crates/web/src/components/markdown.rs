@@ -1,5 +1,7 @@
 //! Safe Markdown rendering with `[S#]` citation chips.
 
+use std::collections::BTreeSet;
+
 use leptos::prelude::*;
 use pulldown_cmark::{
     Alignment, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream,
@@ -8,6 +10,10 @@ use pulldown_cmark::{
 /// Renders untrusted Markdown as HTML with buttons for citation markers.
 /// Citation IDs are syntactic here and must be validated against retrieved sources upstream.
 pub fn render_markdown(text: &str) -> String {
+    render_with_markers(text, |_| true)
+}
+
+fn render_with_markers(text: &str, allowed: impl Fn(&str) -> bool) -> String {
     let parser = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH);
     let mut events = TextMergeStream::new(parser);
     let mut html = String::new();
@@ -87,7 +93,9 @@ pub fn render_markdown(text: &str) -> String {
             Event::Start(tag) => write_tag(&mut html, tag.to_end(), false),
             Event::End(tag) => write_tag(&mut html, tag, true),
             // A chip is a button, so keep markers literal inside existing links.
-            Event::Text(text) if !in_code_block && !in_link => write_citations(&mut html, &text),
+            Event::Text(text) if !in_code_block && !in_link => {
+                write_citations(&mut html, &text, &allowed);
+            }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
                 write_escaped(&mut html, &text);
             }
@@ -105,10 +113,14 @@ pub fn render_markdown(text: &str) -> String {
     html
 }
 
-/// Displays rendered Markdown with `data-marker` attributes for citation click handling.
+/// Only validated markers can become buttons after Markdown entity decoding.
 #[component]
-pub fn Markdown(text: String) -> impl IntoView {
-    view! { <div class="markdown" inner_html=render_markdown(&text)></div> }
+pub fn Markdown(
+    text: String,
+    #[prop(optional)] allowed_markers: BTreeSet<String>,
+) -> impl IntoView {
+    let html = render_with_markers(&text, |id| allowed_markers.contains(id));
+    view! { <div class="markdown" inner_html=html></div> }
 }
 
 fn write_tag(html: &mut String, tag: TagEnd, closing: bool) {
@@ -174,14 +186,14 @@ fn write_plain_label<'a>(html: &mut String, events: &mut impl Iterator<Item = Ev
     }
 }
 
-fn write_citations(html: &mut String, text: &str) {
+fn write_citations(html: &mut String, text: &str, allowed: &impl Fn(&str) -> bool) {
     let mut chunks = text.split('[');
     if let Some(prefix) = chunks.next() {
         write_escaped(html, prefix);
     }
     for chunk in chunks {
         if let Some((marker, rest)) = chunk.split_once(']')
-            && citation_ids(marker).all(is_source_id)
+            && citation_ids(marker).all(|id| is_source_id(id) && allowed(id))
         {
             for (index, id) in citation_ids(marker).enumerate() {
                 if index > 0 {
@@ -228,6 +240,15 @@ fn write_escaped(html: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::render_markdown;
+
+    #[test]
+    fn entity_decoding_cannot_create_a_chip_for_an_unretrieved_source() {
+        let html = super::render_with_markers("[S1] and &#91;S99&#93;", |id| id == "S1");
+        assert!(html.contains("data-marker=\"S1\""));
+        assert!(!html.contains("data-marker=\"S99\""));
+        assert!(html.contains("[S99]"));
+        assert!(!super::render_with_markers("[S1]", |_| false).contains("<button"));
+    }
 
     #[test]
     fn escapes_html_blocks_and_inline_tags() {

@@ -1,5 +1,6 @@
 //! Cost estimation and monthly budget checks for paid model calls.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{collections::BTreeMap, sync::Arc};
 
 use domain::{
@@ -52,23 +53,32 @@ pub trait UsageSink: Send + Sync {
     fn month_spend_usd(&self) -> BoxFuture<'_, Result<f64, ModelError>>;
 }
 
-/// Snapshot of the token rates and monthly spending limit from settings.
+/// Token prices and the shared spending limit for all paid operations.
 #[derive(Debug, Clone)]
 pub struct Pricing {
     prices: BTreeMap<String, Price>,
-    monthly_limit_usd: f64,
+    monthly_limit_usd: Arc<AtomicU64>,
 }
 
 impl From<&Settings> for Pricing {
     fn from(settings: &Settings) -> Self {
         Self {
             prices: settings.prices.clone(),
-            monthly_limit_usd: settings.budget.monthly_limit_usd,
+            monthly_limit_usd: Arc::new(AtomicU64::new(
+                settings.budget.monthly_limit_usd.to_bits(),
+            )),
         }
     }
 }
 
 impl Pricing {
+    /// Apply the validated limit to subsequent calls through all clones.
+    pub fn set_budget(&self, settings: &Settings) {
+        self.monthly_limit_usd.store(
+            settings.budget.monthly_limit_usd.to_bits(),
+            Ordering::Relaxed,
+        );
+    }
     /// Estimate a completed call's cost in USD using the reported model's rates.
     ///
     /// # Errors
@@ -119,7 +129,7 @@ impl<M> Metered<M> {
     }
 
     async fn check_paid_call(&self, context: &CallContext) -> Result<(), ModelError> {
-        let limit_usd = self.pricing.monthly_limit_usd;
+        let limit_usd = f64::from_bits(self.pricing.monthly_limit_usd.load(Ordering::Relaxed));
         if limit_usd > 0.0 && self.sink.month_spend_usd().await? >= limit_usd {
             return Err(ModelError::BudgetExceeded { limit_usd });
         }

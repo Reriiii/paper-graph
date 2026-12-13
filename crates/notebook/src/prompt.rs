@@ -36,7 +36,7 @@ impl<'a> AnswerSources<'a> {
         let mut data = String::from("<sources>\n");
         for (index, passage) in self.passages.iter().enumerate() {
             data.push_str(&format!("<source id=\"S{}\" paper=\"", index + 1));
-            escape_into(&mut data, &passage.paper_title);
+            escape_into(&mut data, &bounded_title(passage));
             if let Some(year) = passage.year {
                 data.push_str(&format!("\" year=\"{year}"));
             }
@@ -82,11 +82,15 @@ fn page_label(passage: &RetrievedPassage) -> String {
     }
 }
 
+fn bounded_title(passage: &RetrievedPassage) -> String {
+    passage.paper_title.chars().take(1024).collect()
+}
+
 pub(crate) fn preview(passage: &RetrievedPassage, marker: String) -> SourceRef {
     SourceRef {
         marker,
         paper_id: passage.paper_id,
-        paper_title: passage.paper_title.clone(),
+        paper_title: bounded_title(passage),
         page: page_label(passage),
         quote: passage.text.chars().take(300).collect(),
     }

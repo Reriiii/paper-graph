@@ -8,6 +8,11 @@ publish = false
 workspace = true
 
 [dependencies]
+futures.workspace = true
+time.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+serde.workspace = true
 domain = { path = "../domain" }
 llm = { path = "../llm" }
 search = { path = "../search" }
@@ -16,6 +21,4 @@ store = { path = "../store" }
 [dev-dependencies]
 extract = { path = "../extract" }
 ingest = { path = "../ingest" }
-tokio = { workspace = true }
-serde = { workspace = true }
 toml = { workspace = true }

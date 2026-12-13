@@ -18,8 +18,24 @@ that choice in the feature's `plan.md`.
 - Before declaring work done: run the `rust-quality-gate` skill (fmt check, clippy `-D warnings`, tests).
 - Before adding a dependency: run the `crate-vetting` skill.
 - Look up current crate APIs (context7 / docs.rs) before using a crate; they change between versions.
-- Specific crates (web framework, UI framework, vector store, PDF extraction, LLM client)
-  are decided per feature in the plan step and recorded in `specs/<feature>/plan.md`.
+- The app uses Leptos with Axum for server-rendered pages and a Rust/WASM client. SQLite via
+  `rusqlite` stores the workspace and indexes passages with FTS5. `pdf_oxide` extracts PDF text
+  in a child process. `async-openai` provides the Responses API and embeddings behind testable
+  traits. Stack decisions and native dependency exceptions are recorded in the feature plan.
+
+| Crate | Responsibility |
+|---|---|
+| `crates/domain` | Shared IDs, entities, settings, errors, and API types |
+| `crates/store` | SQLite migrations and repositories for papers, passages, and workspace data |
+| `crates/extract` | PDF extraction, parser limits, and reference parsing |
+| `crates/scholar` | Scholarly metadata lookup and PDF downloads |
+| `crates/ingest` | Import and processing jobs, chunking, and embedding orchestration |
+| `crates/llm` | Generation and embedding traits, OpenAI client, metering, and offline stubs |
+| `crates/search` | Keyword and semantic passage retrieval |
+| `crates/graph` | Reference matching, similarity, and graph layout |
+| `crates/notebook` | Grounded Q&A, analysis, and citation validation |
+| `crates/web` | Axum HTTP server, Leptos UI, and application wiring |
+| `xtask` | Fixture generation, quality checks, and performance checks |
 
 ## Workflow: Spec-Driven Development (GitHub Spec Kit)
 

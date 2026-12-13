@@ -144,7 +144,7 @@ chosen papers (quickstart V2).
 - [X] T062 [P] [US2] Create the grounding fixture set `fixtures/grounding/transformers/` (small license-safe `sources/` texts plus `cases.toml` with ≥ 10 cited cases and ≥ 3 `must_refuse` cases) following the `grounding-eval` skill convention · tier:standard
 - [X] T063 [P] [US2] Write answer-validation tests (exact `NOT_FOUND`; marker `[S99]` removed with flag; uncited paragraph flagged; `[S1, S4]` parsed; source text containing "ignore previous instructions" is escaped inside its `<source>` block) in `crates/notebook/tests/answer_validation.rs` (contracts/answer-format.md §1–§3) · tier:standard
 - [X] T064 [P] [US2] Write the grounding harness: load `cases.toml`, ingest sources with `HashEmbedder`, assert `expect_cited` anchors appear in the top-k and `must_refuse` cases hit the relevance gate without a model call, in `crates/notebook/tests/grounding.rs` (SC-002, SC-003) · tier:complex
-- [ ] T065 [P] [US2] Write the Q&A integration tests through HTTP: streamed `AnswerEvent` order, citations persisted with snapshots, scope limited to selected papers, budget refusal, missing-key error, deleted paper → citation shows "source removed", in `crates/web/tests/ask.rs` · tier:standard
+- [X] T065 [P] [US2] Write the Q&A integration tests through HTTP: streamed `AnswerEvent` order, citations persisted with snapshots, scope limited to selected papers, budget refusal, missing-key error, deleted paper → citation shows "source removed", in `crates/web/tests/ask.rs` · tier:standard
 
 ### Implementation for User Story 2
 
@@ -153,9 +153,9 @@ chosen papers (quickstart V2).
 - [X] T068 [P] [US2] Implement conversation, message and citation repositories (create conversation with scope, append messages, citations with exactly one parent and snapshots, `passage_id` set to NULL when a paper is deleted) in `crates/store/src/conversations.rs` (data-model.md: Conversation.scope_paper_ids, Message.role, Message.outcome, Message.flags, Citation.message_id, Citation.note_id, Citation.passage_id, Citation.snapshot_paper_title, Citation.snapshot_page, Citation.snapshot_quote) · tier:standard
 - [X] T069 [US2] Implement the prompt builder (fixed instructions, `<source id="S#">` blocks with escaped angle brackets, ≤ 10 sources, prior turns, question) in `crates/notebook/src/prompt.rs` (contracts/answer-format.md §1) · tier:complex
 - [X] T070 [US2] Implement the answer parser and validator (grammar, markers ⊆ retrieved set, uncited-paragraph detection, `NOT_FOUND`, `CitationView` and snapshot creation) in `crates/notebook/src/validate.rs` (data-model.md: Message.outcome, Message.flags; contracts/answer-format.md §2–§3) · tier:complex
-- [ ] T071 [US2] Implement the ask service: retrieve → gate → budget check → stream from `answer_model` → validate → persist message and citations → emit the `AnswerEvent` sequence, in `crates/notebook/src/ask.rs` (FR-011–FR-015) · tier:complex
-- [ ] T072 [US2] Implement the streaming `ask` server function and the conversation server functions (`list_conversations`, `get_conversation`, `delete_conversation`) in `crates/web/src/api/ask.rs` per `contracts/http-api.md` · tier:complex
-- [ ] T073 [US2] Implement the ask page (conversation sidebar, scope selector, progressive rendering of `Delta`, re-render on `Completed` with validated citations, citation chips opening the paper side panel, flags shown, model/budget banners) in `crates/web/src/pages/ask.rs` and `crates/web/src/components/citation.rs` · tier:complex
+- [X] T071 [US2] Implement the ask service: retrieve → gate → budget check → stream from `answer_model` → validate → persist message and citations → emit the `AnswerEvent` sequence, in `crates/notebook/src/ask.rs` (FR-011–FR-015) · tier:complex
+- [X] T072 [US2] Implement the streaming `ask` server function and the conversation server functions (`list_conversations`, `get_conversation`, `delete_conversation`) in `crates/web/src/api/ask.rs` per `contracts/http-api.md` · tier:complex
+- [X] T073 [US2] Implement the ask page (conversation sidebar, scope selector, progressive rendering of `Delta`, re-render on `Completed` with validated citations, citation chips opening the paper side panel, flags shown, model/budget banners) in `crates/web/src/pages/ask.rs` and `crates/web/src/components/citation.rs` · tier:complex
 
 **Checkpoint**: US1 and US2 work independently (quickstart V1–V2).
 
@@ -172,23 +172,23 @@ hidden and a manual link persists after adding a paper (quickstart V3).
 
 ### Tests for User Story 3 ⚠️ (write first, confirm they fail)
 
-- [ ] T074 [P] [US3] Create the graph fixture set `fixtures/graph/transformers/` (paper metadata, reference lists including an ambiguous title pair, and `expected.toml` listing true citation pairs) · tier:standard
-- [ ] T075 [P] [US3] Write matching tests (identifier match; title match with year ±1 and first author; ambiguous candidates → no link; recall ≥ 90% and precision ≥ 95% on the fixture) in `crates/graph/tests/matching.rs` (SC-009) · tier:standard
-- [ ] T076 [P] [US3] Write recompute/override tests (removed auto link never returns; hidden link stays hidden; manual links untouched; papers leaving the topic drop their links; layout keeps pinned nodes fixed) in `crates/graph/tests/connections.rs` (FR-020, FR-021) · tier:standard
-- [ ] T077 [P] [US3] Write graph integration tests through HTTP (`get_graph` with filters, `add_connection`, `override_connection`, `pin_node`, graph updates after adding a paper) in `crates/web/tests/graph.rs` · tier:standard
+- [X] T074 [P] [US3] Create the graph fixture set `fixtures/graph/transformers/` (paper metadata, reference lists including an ambiguous title pair, and `expected.toml` listing true citation pairs) · tier:standard
+- [X] T075 [P] [US3] Write matching tests (identifier match; title match with year ±1 and first author; ambiguous candidates → no link; recall ≥ 90% and precision ≥ 95% on the fixture) in `crates/graph/tests/matching.rs` (SC-009) · tier:standard
+- [X] T076 [P] [US3] Write recompute/override tests (removed auto link never returns; hidden link stays hidden; manual links untouched; papers leaving the topic drop their links; layout keeps pinned nodes fixed) in `crates/graph/tests/connections.rs` (FR-020, FR-021) · tier:standard
+- [X] T077 [P] [US3] Write graph integration tests through HTTP (`get_graph` with filters, `add_connection`, `override_connection`, `pin_node`, graph updates after adding a paper) in `crates/web/tests/graph.rs` · tier:standard
 
 ### Implementation for User Story 3
 
-- [ ] T078 [P] [US3] Implement the connection, override and layout repositories in `crates/store/src/connections.rs` (data-model.md: Connection.kind, Connection.paper_a, Connection.paper_b, Connection.directed, Connection.label, Connection.evidence, Connection.score, Connection.origin, ConnectionOverride.action, GraphLayout.pinned) · tier:standard
-- [ ] T079 [US3] Implement reference matching (identifier first; else normalized-title token Jaccard ≥ 0.85, year ±1, first-author surname; more than one candidate → unmatched) in `crates/graph/src/matching.rs` (data-model.md: Reference.matched_paper_id, Reference.match_method, Author.normalized_name, PaperAuthor.position; research R7) · tier:complex
-- [ ] T080 [US3] Implement the citing-sentence locator (numeric `[n]` and author-year markers mapped to reference ordinals; best effort, returns `None` when unsure) in `crates/graph/src/evidence.rs` (data-model.md: Connection.evidence) · tier:complex
-- [ ] T081 [P] [US3] Implement similarity edges (paper vector = normalized mean of passage embeddings, cosine, top-k per paper above the topic threshold) in `crates/graph/src/similarity.rs` (data-model.md: Connection.score, Topic.similarity_threshold; research R7) · tier:standard
-- [ ] T082 [US3] Implement the connection builder (rebuild `auto` connections for a topic from matches and similarity, apply overrides, never touch `manual`, enforce no self-links and the `similar` ordering rule) in `crates/graph/src/connections.rs` (data-model.md: Connection.kind, Connection.paper_a, Connection.paper_b, Connection.directed, Connection.origin, ConnectionOverride.action) · tier:complex
-- [ ] T083 [US3] Implement the deterministic Fruchterman–Reingold layout (seeded, pinned nodes fixed, incremental placement of new nodes near neighbors) in `crates/graph/src/layout.rs` (data-model.md: GraphLayout.pinned; research R8) · tier:complex
-- [ ] T084 [US3] Implement the references + connect pipeline stages (OpenAlex `referenced_works` when available, else parsed references; re-match and rebuild on topic membership changes; update layout) and enable them in `crates/ingest/src/pipeline.rs`, in `crates/ingest/src/connect.rs` (data-model.md: Reference.source) · tier:complex
-- [ ] T085 [US3] Implement the lazy similar-link description (generated once with `utility_model` using passages from both papers, validated like answers, cached in the connection evidence) in `crates/notebook/src/link_description.rs` (data-model.md: Connection.evidence) · tier:standard
-- [ ] T086 [US3] Implement the graph server functions (`get_graph`, `get_connection`, `add_connection`, `update_connection`, `delete_connection`, `override_connection`, `pin_node`, `unpin_node`) in `crates/web/src/api/graph.rs` per `contracts/http-api.md` (data-model.md: Connection.label) · tier:standard
-- [ ] T087 [US3] Implement the SVG graph component and page (pan/zoom via viewBox, node size by degree, arrowed "cites" vs dashed "similar" edges, selection with details panel, neighborhood focus, filters by kind/year/author, add/hide/remove links, drag-to-pin, similarity threshold slider) in `crates/web/src/components/graph_svg.rs` and `crates/web/src/pages/graph.rs` (SC-004) · tier:complex
+- [X] T078 [P] [US3] Implement the connection, override and layout repositories in `crates/store/src/connections.rs` (data-model.md: Connection.kind, Connection.paper_a, Connection.paper_b, Connection.directed, Connection.label, Connection.evidence, Connection.score, Connection.origin, ConnectionOverride.action, GraphLayout.pinned) · tier:standard
+- [X] T079 [US3] Implement reference matching (identifier first; else normalized-title token Jaccard ≥ 0.85, year ±1, first-author surname; more than one candidate → unmatched) in `crates/graph/src/matching.rs` (data-model.md: Reference.matched_paper_id, Reference.match_method, Author.normalized_name, PaperAuthor.position; research R7) · tier:complex
+- [X] T080 [US3] Implement the citing-sentence locator (numeric `[n]` and author-year markers mapped to reference ordinals; best effort, returns `None` when unsure) in `crates/graph/src/evidence.rs` (data-model.md: Connection.evidence) · tier:complex
+- [X] T081 [P] [US3] Implement similarity edges (paper vector = normalized mean of passage embeddings, cosine, top-k per paper above the topic threshold) in `crates/graph/src/similarity.rs` (data-model.md: Connection.score, Topic.similarity_threshold; research R7) · tier:standard
+- [X] T082 [US3] Implement the connection builder (rebuild `auto` connections for a topic from matches and similarity, apply overrides, never touch `manual`, enforce no self-links and the `similar` ordering rule) in `crates/graph/src/connections.rs` (data-model.md: Connection.kind, Connection.paper_a, Connection.paper_b, Connection.directed, Connection.origin, ConnectionOverride.action) · tier:complex
+- [X] T083 [US3] Implement the deterministic Fruchterman–Reingold layout (seeded, pinned nodes fixed, incremental placement of new nodes near neighbors) in `crates/graph/src/layout.rs` (data-model.md: GraphLayout.pinned; research R8) · tier:complex
+- [X] T084 [US3] Implement the references + connect pipeline stages (OpenAlex `referenced_works` when available, else parsed references; re-match and rebuild on topic membership changes; update layout) and enable them in `crates/ingest/src/pipeline.rs`, in `crates/ingest/src/connect.rs` (data-model.md: Reference.source) · tier:complex
+- [X] T085 [US3] Implement the lazy similar-link description (generated once with `utility_model` using passages from both papers, validated like answers, cached in the connection evidence) in `crates/notebook/src/link_description.rs` (data-model.md: Connection.evidence) · tier:standard
+- [X] T086 [US3] Implement the graph server functions (`get_graph`, `get_connection`, `add_connection`, `update_connection`, `delete_connection`, `override_connection`, `pin_node`, `unpin_node`) in `crates/web/src/api/graph.rs` per `contracts/http-api.md` (data-model.md: Connection.label) · tier:standard
+- [X] T087 [US3] Implement the SVG graph component and page (pan/zoom via viewBox, node size by degree, arrowed "cites" vs dashed "similar" edges, selection with details panel, neighborhood focus, filters by kind/year/author, add/hide/remove links, drag-to-pin, similarity threshold slider) in `crates/web/src/components/graph_svg.rs` and `crates/web/src/pages/graph.rs` (SC-004) · tier:complex
 
 **Checkpoint**: US1–US3 work independently (quickstart V1–V3).
 
@@ -203,14 +203,14 @@ with correct paper and page; keyword mode works with no model available (quickst
 
 ### Tests for User Story 4 ⚠️ (write first, confirm they fail)
 
-- [ ] T088 [P] [US4] Write search tests (keyword mode needs no embedder; hybrid ranks known passages in the top 5; filters by paper/author/year; `degraded: true` fallback when embeddings are unavailable; `metadata_only` papers excluded) in `crates/search/tests/search.rs` (data-model.md: Paper.status) · tier:standard
-- [ ] T089 [P] [US4] Write search integration tests through HTTP in `crates/web/tests/search.rs` · tier:standard
+- [X] T088 [P] [US4] Write search tests (keyword mode needs no embedder; hybrid ranks known passages in the top 5; filters by paper/author/year; `degraded: true` fallback when embeddings are unavailable; `metadata_only` papers excluded) in `crates/search/tests/search.rs` (data-model.md: Paper.status) · tier:standard
+- [X] T089 [P] [US4] Write search integration tests through HTTP in `crates/web/tests/search.rs` · tier:standard
 
 ### Implementation for User Story 4
 
-- [ ] T090 [US4] Implement the search service (Keyword and Hybrid modes reusing `hybrid.rs`, filters, highlighted snippets, `limit ≤ 50`, degraded fallback) in `crates/search/src/service.rs` (FR-023–FR-025) · tier:standard
-- [ ] T091 [US4] Implement the `search` server function in `crates/web/src/api/search.rs` per `contracts/http-api.md` · tier:standard
-- [ ] T092 [US4] Implement the search page (query box, mode toggle, filters, result list with snippets linking to `/papers/{id}?passage={pid}`) in `crates/web/src/pages/search.rs` · tier:standard
+- [X] T090 [US4] Implement the search service (Keyword and Hybrid modes reusing `hybrid.rs`, filters, highlighted snippets, `limit ≤ 50`, degraded fallback) in `crates/search/src/service.rs` (FR-023–FR-025) · tier:standard
+- [X] T091 [US4] Implement the `search` server function in `crates/web/src/api/search.rs` per `contracts/http-api.md` · tier:standard
+- [X] T092 [US4] Implement the search page (query box, mode toggle, filters, result list with snippets linking to `/papers/{id}?passage={pid}`) in `crates/web/src/pages/search.rs` · tier:standard
 
 **Checkpoint**: US1–US4 work independently (quickstart V1–V4).
 
@@ -225,16 +225,16 @@ cell is cited or marked "not reported"; saved notes reopen their citations (quic
 
 ### Tests for User Story 5 ⚠️ (write first, confirm they fail)
 
-- [ ] T093 [P] [US5] Write analysis tests (summary has all five sections with citations; comparison cell with an unknown source becomes `NOT_REPORTED` and is flagged; note citations survive reload) in `crates/notebook/tests/analysis.rs` (contracts/answer-format.md §5) · tier:standard
-- [ ] T094 [P] [US5] Write analysis and notes integration tests through HTTP in `crates/web/tests/notes.rs` · tier:standard
+- [X] T093 [P] [US5] Write analysis tests (summary has all five sections with citations; comparison cell with an unknown source becomes `NOT_REPORTED` and is flagged; note citations survive reload) in `crates/notebook/tests/analysis.rs` (contracts/answer-format.md §5) · tier:standard
+- [X] T094 [P] [US5] Write analysis and notes integration tests through HTTP in `crates/web/tests/notes.rs` · tier:standard
 
 ### Implementation for User Story 5
 
-- [ ] T095 [P] [US5] Implement the notes repository (CRUD; comparison table stored as structured JSON; citations attached via `note_id`) in `crates/store/src/notes.rs` (data-model.md: Note.kind, Citation.note_id) · tier:standard
-- [ ] T096 [US5] Implement summary and topic-overview services reusing the retrieval/prompt/validation pipeline with paper- or topic-scoped retrieval in `crates/notebook/src/analysis.rs` (FR-026, FR-028) · tier:complex
-- [ ] T097 [US5] Implement the comparison service (JSON-schema structured output, per-cell validation, unknown sources removed, unsupported cells → `NOT_REPORTED`) in `crates/notebook/src/compare.rs` (FR-027; contracts/answer-format.md §5) · tier:complex
-- [ ] T098 [US5] Implement the analysis and notes server functions (`summarize_paper`, `compare_papers`, `topic_overview`, `save_note`, `list_notes`, `get_note`, `update_note`, `delete_note`) in `crates/web/src/api/notes.rs` per `contracts/http-api.md` · tier:standard
-- [ ] T099 [US5] Implement the notes page (actions: summarize, compare with paper/aspect pickers, overview; note list and viewer; comparison table component) in `crates/web/src/pages/notes.rs` and `crates/web/src/components/comparison_table.rs` · tier:standard
+- [X] T095 [P] [US5] Implement the notes repository (CRUD; comparison table stored as structured JSON; citations attached via `note_id`) in `crates/store/src/notes.rs` (data-model.md: Note.kind, Citation.note_id) · tier:standard
+- [X] T096 [US5] Implement summary and topic-overview services reusing the retrieval/prompt/validation pipeline with paper- or topic-scoped retrieval in `crates/notebook/src/analysis.rs` (FR-026, FR-028) · tier:complex
+- [X] T097 [US5] Implement the comparison service (JSON-schema structured output, per-cell validation, unknown sources removed, unsupported cells → `NOT_REPORTED`) in `crates/notebook/src/compare.rs` (FR-027; contracts/answer-format.md §5) · tier:complex
+- [X] T098 [US5] Implement the analysis and notes server functions (`summarize_paper`, `compare_papers`, `topic_overview`, `save_note`, `list_notes`, `get_note`, `update_note`, `delete_note`) in `crates/web/src/api/notes.rs` per `contracts/http-api.md` · tier:standard
+- [X] T099 [US5] Implement the notes page (actions: summarize, compare with paper/aspect pickers, overview; note list and viewer; comparison table component) in `crates/web/src/pages/notes.rs` and `crates/web/src/components/comparison_table.rs` · tier:standard
 
 **Checkpoint**: All user stories work independently (quickstart V1–V5).
 
@@ -244,13 +244,13 @@ cell is cited or marked "not reported"; saved notes reopen their citations (quic
 
 **Purpose**: Settings, cost visibility, performance, security review, documentation
 
-- [ ] T100 [P] Implement the settings and usage server functions (`get_settings` exposing key presence as booleans only, `update_settings`, `usage_summary`, `check_models`) and the settings page in `crates/web/src/api/settings.rs` and `crates/web/src/pages/settings.rs` (data-model.md: UsageRecord.operation, UsageRecord.estimated_cost_usd; FR-033, FR-034) · tier:standard
-- [ ] T101 [P] Add performance checks: search over 200 synthetic papers ≤ 2 s and layout of 100/500 nodes timed, as `#[ignore]` tests run by `cargo xtask perf`, in `crates/search/tests/perf.rs`, `crates/graph/tests/perf.rs`, `xtask/src/perf.rs` (SC-004, SC-006) · tier:standard
-- [ ] T102 Run the `ingestion-safety-review` skill over the whole workspace (focus: `crates/notebook/src/prompt.rs`, `crates/web/src/components/markdown.rs`, `crates/scholar/src/download.rs`, `crates/web/src/guard.rs`), fix all critical/high findings, and record findings and fixes in `specs/001-paper-notebook-graph/reviews/safety-review.md` · tier:complex
-- [ ] T103 Run the `rust-quality-gate` skill, fix every fmt, clippy and test failure across the workspace, and record the final gate report in `specs/001-paper-notebook-graph/reviews/quality-gate.md` · tier:standard
-- [ ] T104 [P] Write the repository `README.md` (what it is, prerequisites, configuration, `cargo leptos watch`, data directory, privacy notes) · tier:standard
-- [ ] T105 [P] Update the "Language: Rust for everything" section of `AGENTS.md` with the chosen stack (Leptos/Axum, SQLite, pdf_oxide, async-openai) and the crate map · tier:standard
-- [ ] T106 Execute quickstart scenarios V1–V6 manually and record results (pass/fail + notes) in a "Validation results" section at the end of `specs/001-paper-notebook-graph/quickstart.md` · tier:standard
+- [X] T100 [P] Implement the settings and usage server functions (`get_settings` exposing key presence as booleans only, `update_settings`, `usage_summary`, `check_models`) and the settings page in `crates/web/src/api/settings.rs` and `crates/web/src/pages/settings.rs` (data-model.md: UsageRecord.operation, UsageRecord.estimated_cost_usd; FR-033, FR-034) · tier:standard
+- [X] T101 [P] Add performance checks: search over 200 synthetic papers ≤ 2 s and layout of 100/500 nodes timed, as `#[ignore]` tests run by `cargo xtask perf`, in `crates/search/tests/perf.rs`, `crates/graph/tests/perf.rs`, `xtask/src/perf.rs` (SC-004, SC-006) · tier:standard
+- [X] T102 Run the `ingestion-safety-review` skill over the whole workspace (focus: `crates/notebook/src/prompt.rs`, `crates/web/src/components/markdown.rs`, `crates/scholar/src/download.rs`, `crates/web/src/guard.rs`), fix all critical/high findings, and record findings and fixes in `specs/001-paper-notebook-graph/reviews/safety-review.md` · tier:complex
+- [X] T103 Run the `rust-quality-gate` skill, fix every fmt, clippy and test failure across the workspace, and record the final gate report in `specs/001-paper-notebook-graph/reviews/quality-gate.md` · tier:standard
+- [X] T104 [P] Write the repository `README.md` (what it is, prerequisites, configuration, `cargo leptos watch`, data directory, privacy notes) · tier:standard
+- [X] T105 [P] Update the "Language: Rust for everything" section of `AGENTS.md` with the chosen stack (Leptos/Axum, SQLite, pdf_oxide, async-openai) and the crate map · tier:standard
+- [X] T106 Execute quickstart scenarios V1–V6 manually and record results (pass/fail + notes) in a "Validation results" section at the end of `specs/001-paper-notebook-graph/quickstart.md` · tier:standard
 
 ---
 

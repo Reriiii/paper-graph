@@ -49,9 +49,9 @@ impl ValidatedAnswer {
 
 impl AnswerSources<'_> {
     /// Validate the complete answer after joining the streamed deltas.
-    pub fn validate(&self, output: &str) -> ValidatedAnswer {
+    pub fn validate(&self, output: &str) -> Result<ValidatedAnswer, domain::error::AppError> {
         if output.trim() == "NOT_FOUND" {
-            return ValidatedAnswer::not_found();
+            return Ok(ValidatedAnswer::not_found());
         }
 
         let mut answer = ValidatedAnswer {
@@ -70,7 +70,7 @@ impl AnswerSources<'_> {
                 continue;
             }
             paragraph_start.get_or_insert(answer.citations.len());
-            removed |= self.validate_line(line, &mut answer);
+            removed |= self.validate_line(line, &mut answer)?;
         }
         uncited |= paragraph_start == Some(answer.citations.len());
         if removed {
@@ -79,11 +79,15 @@ impl AnswerSources<'_> {
         if uncited {
             answer.flags.push(AnswerFlag::HasUncitedParagraphs);
         }
-        answer
+        Ok(answer)
     }
 
     // Splitting at every opening bracket keeps the scan linear even for unmatched brackets.
-    fn validate_line(&self, line: &str, answer: &mut ValidatedAnswer) -> bool {
+    fn validate_line(
+        &self,
+        line: &str,
+        answer: &mut ValidatedAnswer,
+    ) -> Result<bool, domain::error::AppError> {
         let mut parts = line.split('[');
         answer.text.push_str(parts.next().unwrap_or_default());
         let mut removed = false;
@@ -108,6 +112,13 @@ impl AnswerSources<'_> {
                 answer.text.push_str(if first { "[" } else { ", " });
                 first = false;
                 answer.text.push_str(id);
+                // Every occurrence makes a durable copy of the title, page and quote.
+                if answer.citations.len() >= 512 {
+                    return Err(domain::error::AppError::ModelUnavailable {
+                        reason: "Too many citations in the response. Try a narrower question."
+                            .into(),
+                    });
+                }
                 let source = preview(passage, id.to_owned());
                 answer.citations.push(CitationView {
                     marker: source.marker,
@@ -123,7 +134,7 @@ impl AnswerSources<'_> {
             }
             answer.text.push_str(rest);
         }
-        removed
+        Ok(removed)
     }
 
     fn resolve(&self, id: &str) -> Option<&search::hybrid::RetrievedPassage> {

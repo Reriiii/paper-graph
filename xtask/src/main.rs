@@ -1,6 +1,7 @@
 //! Development automation for the paper-graph workspace.
 
 mod fixtures;
+mod perf;
 
 use std::env;
 use std::ffi::OsString;
@@ -11,12 +12,14 @@ use std::process::{self, ExitCode};
 enum Command {
     Check,
     Fixtures { encrypted_sample: bool },
+    Perf,
     Usage,
 }
 
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Command {
     match args.next() {
         Some(subcommand) if subcommand == "check" && args.next().is_none() => Command::Check,
+        Some(subcommand) if subcommand == "perf" && args.next().is_none() => Command::Perf,
         Some(subcommand) if subcommand == "fixtures" => match args.next() {
             None => Command::Fixtures {
                 encrypted_sample: false,
@@ -36,6 +39,7 @@ fn main() -> ExitCode {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     match parse_args(env::args_os().skip(1)) {
         Command::Check => check(&workspace_root),
+        Command::Perf => perf::run(&workspace_root),
         Command::Fixtures { encrypted_sample } => {
             match fixtures::generate(&workspace_root, encrypted_sample) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -46,7 +50,9 @@ fn main() -> ExitCode {
             }
         }
         Command::Usage => {
-            eprintln!("Usage: cargo xtask check\n       cargo xtask fixtures [--encrypted-sample]");
+            eprintln!(
+                "Usage: cargo xtask check\n       cargo xtask fixtures [--encrypted-sample]\n       cargo xtask perf"
+            );
             ExitCode::from(2)
         }
     }
@@ -59,10 +65,6 @@ fn check(workspace_root: &Path) -> ExitCode {
         eprintln!("check could not generate PDF fixtures ({error})");
         return ExitCode::FAILURE;
     }
-    let cargo = match env::var_os("CARGO") {
-        Some(cargo) => cargo,
-        None => OsString::from("cargo"),
-    };
     let steps: &[&[&str]] = &[
         &["fmt", "--all", "--", "--check"],
         &[
@@ -104,28 +106,33 @@ fn check(workspace_root: &Path) -> ExitCode {
         ],
     ];
 
-    for &args in steps {
-        let step = args.join(" ");
-        println!("==> cargo {step}");
-        match process::Command::new(&cargo)
-            .current_dir(workspace_root)
-            .args(args)
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                eprintln!("check failed at cargo {step} ({status})");
-                return ExitCode::FAILURE;
-            }
-            Err(error) => {
-                eprintln!("check could not run cargo {step} ({error})");
-                return ExitCode::FAILURE;
-            }
-        }
+    if !steps.iter().all(|args| run_cargo(workspace_root, args)) {
+        return ExitCode::FAILURE;
     }
 
     println!("All workspace checks passed.");
     ExitCode::SUCCESS
+}
+
+fn run_cargo(workspace_root: &Path, args: &[&str]) -> bool {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+    let step = args.join(" ");
+    println!("==> cargo {step}");
+    match process::Command::new(cargo)
+        .current_dir(workspace_root)
+        .args(args)
+        .status()
+    {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!("cargo {step} failed ({status})");
+            false
+        }
+        Err(error) => {
+            eprintln!("could not run cargo {step} ({error})");
+            false
+        }
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +142,11 @@ mod tests {
     #[test]
     fn parses_check_subcommand() {
         assert_eq!(parse_args(std::iter::once("check".into())), Command::Check);
+    }
+
+    #[test]
+    fn parses_perf_subcommand() {
+        assert_eq!(parse_args(std::iter::once("perf".into())), Command::Perf);
     }
 
     #[test]
@@ -157,6 +169,7 @@ mod tests {
             &["--help"],
             &["unknown"],
             &["check", "--extra"],
+            &["perf", "--extra"],
             &["fixtures", "--extra"],
             &["fixtures", "--encrypted-sample", "--extra"],
         ];

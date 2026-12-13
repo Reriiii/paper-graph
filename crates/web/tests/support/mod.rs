@@ -255,12 +255,13 @@ impl TestAppBuilder {
 
         let db = Db::open(&data_dir.path().join("paper-graph.db"))?;
         let stub_model = Arc::new(self.stub_model);
+        let pricing = Pricing::from(&self.settings);
         let model: Arc<dyn LanguageModel> = if self.metered {
             let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
             Arc::new(Metered::new(
                 SharedStub(Arc::clone(&stub_model)),
                 Arc::new(sink),
-                Pricing::from(&self.settings),
+                pricing.clone(),
             ))
         } else {
             stub_model.clone()
@@ -285,6 +286,9 @@ impl TestAppBuilder {
             data_dir.path().join("tmp"),
         );
         let state = AppState {
+            pricing,
+            description_lock: Arc::default(),
+            runtime_settings: Arc::default(),
             importer: Arc::new(importer),
             events: broadcast::channel(256).0,
             jobs_wake: Arc::default(),

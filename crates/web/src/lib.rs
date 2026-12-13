@@ -1,4 +1,6 @@
 //! The paper-graph web application.
+// Leptos generates deeply nested types when resolving server-rendered views.
+#![recursion_limit = "256"]
 
 pub mod api;
 pub mod app;

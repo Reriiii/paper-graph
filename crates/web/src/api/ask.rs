@@ -1,0 +1,135 @@
+//! One JSON object per line, independent of HTTP or UTF-8 chunk boundaries.
+use super::library::{WireError, json_server};
+use domain::{
+    chat::{ConversationSummary, ConversationView},
+    dto::AnswerEvent,
+    error::AppError,
+    ids::{ConversationId, MessageId, PaperId, TopicId},
+};
+use futures::StreamExt;
+use leptos::{
+    prelude::{ServerFnError, server},
+    server_fn::codec::{ByteStream, Json, Streaming},
+};
+#[cfg(feature = "ssr")]
+use {
+    super::library::state,
+    domain::{chat::MessageView, dto::CitationView},
+    store::{conversations::ConversationRepo, passages::PassageRepo},
+    tokio::sync::mpsc,
+};
+
+json_server! {
+fn list_conversations(topic_id:TopicId)->Vec<ConversationSummary>;
+"list_conversations" {
+Ok(ConversationRepo::new(state()?.db).list(topic_id).await?.into_iter().map(|c| ConversationSummary{id:c.id,topic_id:c.topic_id,title:c.title}).collect())
+}}
+json_server! {
+fn get_conversation(conversation_id:ConversationId)->ConversationView;
+"get_conversation" {
+let db=state()?.db;
+let c=ConversationRepo::new(db.clone()).get(conversation_id).await?;
+let passages=PassageRepo::new(db);
+let mut messages=vec![];
+for m in c.messages{
+let mut citations=Vec::new();
+for citation in m.citations{
+let s=citation.source;
+let paper_id=match s.passage_id {Some(id)=>Some(passages.get(id).await?.paper_id),None=>None};
+citations.push(CitationView{marker:s.marker,paper_id,passage_id:s.passage_id,paper_title:s.snapshot_paper_title,page:s.snapshot_page,quote:s.snapshot_quote});
+}
+messages.push(MessageView{id:m.id,role:m.role,content:m.content,outcome:m.outcome,flags:m.flags,citations});
+}
+Ok(ConversationView{summary:ConversationSummary{id:c.summary.id,topic_id:c.summary.topic_id,title:c.summary.title},scope_paper_ids:c.scope_paper_ids,messages})
+}}
+json_server! {
+fn delete_conversation(conversation_id:ConversationId)->();
+"delete_conversation" {Ok(ConversationRepo::new(state()?.db).delete(conversation_id).await?)}
+}
+
+/// Ask a scoped question and stream progress.
+#[server(input=Json,output=Streaming,endpoint="ask")]
+pub async fn ask(
+    topic_id: TopicId,
+    conversation_id: Option<ConversationId>,
+    question: String,
+    scope_paper_ids: Option<Vec<PaperId>>,
+) -> Result<ByteStream, ServerFnError> {
+    let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
+    Ok(event_stream(move |tx| async move {
+        app.ask_service()
+            .await?
+            .run(
+                topic_id,
+                conversation_id,
+                question,
+                scope_paper_ids.unwrap_or_default(),
+                None,
+                &tx,
+            )
+            .await
+    }))
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) fn event_stream<F, Fut>(run: F) -> ByteStream
+where
+    F: FnOnce(mpsc::Sender<AnswerEvent>) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<(), AppError>> + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        if let Err(error) = run(tx.clone()).await {
+            let _ = tx.send(AnswerEvent::Failed { error }).await;
+        }
+    });
+    ByteStream::new(futures::stream::unfold(rx, |mut rx| async move {
+        let event = rx.recv().await?;
+        let bytes = serde_json::to_vec(&event)
+            .map(|mut v| {
+                v.push(b'\n');
+                v
+            })
+            .map_err(|_| ServerFnError::new("Could not encode this answer."));
+        Some((bytes, rx))
+    }))
+}
+
+/// Return the saved message only on a complete, validated stream.
+pub async fn read_stream(
+    stream: ByteStream,
+    mut on_event: impl FnMut(AnswerEvent),
+) -> Result<(ConversationId, MessageId), String> {
+    let stream = stream.into_inner();
+    futures::pin_mut!(stream);
+    let mut line = Vec::new();
+    let mut ids = None;
+    while let Some(chunk) = stream.next().await {
+        for byte in chunk.map_err(|_| "Connection interrupted. Try again.")? {
+            if byte != b'\n' {
+                if line.len() >= 8_000_000 {
+                    return Err("Answer event too large.".into());
+                }
+                line.push(byte);
+                continue;
+            }
+            let event: AnswerEvent =
+                serde_json::from_slice(&line).map_err(|_| "Invalid answer stream.")?;
+            line.clear();
+            match &event {
+                AnswerEvent::Started {
+                    conversation_id,
+                    message_id,
+                } => ids = Some((*conversation_id, *message_id)),
+                AnswerEvent::Failed { error } => return Err(error.to_string()),
+                AnswerEvent::Completed { .. } => {
+                    on_event(event);
+                    return ids.ok_or_else(|| "Missing answer identifier.".into());
+                }
+                _ => {}
+            }
+            on_event(event);
+        }
+    }
+    Err("The answer was interrupted. Try again.".into())
+}

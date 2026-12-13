@@ -36,7 +36,7 @@ pub enum ImportOutcome {
     },
     /// An identifier or the downloaded bytes matched a library paper.
     Duplicate {
-        /// Paper reused for the requested topic.
+        /// Existing paper the caller may offer to reuse.
         existing: PaperId,
     },
 }
@@ -95,9 +95,9 @@ impl Importer {
         }
     }
 
-    /// Resolve a DOI or arXiv ID and add the resulting paper to the requested topic.
+    /// Resolve a DOI or arXiv ID and add a new paper to the requested topic.
     /// FR-006 treats identical PDFs as duplicates even across distinct identifiers.
-    /// Stage the download before insertion so a hash match leaves no extra row.
+    /// Return duplicates without adding them to a topic.
     ///
     /// # Errors
     /// Returns [`ImportError::InvalidIdentifier`] for bad input, [`ImportError::NotFound`]
@@ -115,7 +115,7 @@ impl Importer {
             Identifier::Arxiv(arxiv) => (None, Some(arxiv)),
         };
         if let Some(existing) = self.papers.find_duplicate(doi, arxiv, None, None).await? {
-            return self.reuse(existing, topic).await;
+            return Ok(ImportOutcome::Duplicate { existing });
         }
 
         let mut work = self.lookup(&id).await?;
@@ -124,7 +124,7 @@ impl Importer {
             Identifier::Arxiv(arxiv) => work.arxiv_id = Some(arxiv),
         }
         if let Some(existing) = self.find_work(&work).await? {
-            return self.reuse(existing, topic).await;
+            return Ok(ImportOutcome::Duplicate { existing });
         }
 
         let (pdf, reason) = match &work.oa_pdf_url {
@@ -140,7 +140,7 @@ impl Importer {
                 .find_duplicate(None, None, None, Some(&pdf.sha256_hex))
                 .await?
         {
-            return self.reuse(existing, topic).await;
+            return Ok(ImportOutcome::Duplicate { existing });
         }
 
         let mut new = NewPaper::new(
@@ -160,25 +160,27 @@ impl Importer {
             Err(error @ StoreError::Conflict { .. }) => {
                 // Another import may have completed during the download.
                 let existing = self.find_work(&work).await?.ok_or(error)?;
-                return self.reuse(existing, topic).await;
+                return Ok(ImportOutcome::Duplicate { existing });
             }
             Err(error) => return Err(error.into()),
         };
-        if let Err(error) = self.add_details(paper, &work.authors, topic).await {
+        if let Err(error) = self
+            .add_details(paper, &work.authors, work.referenced_works, topic)
+            .await
+        {
             self.papers.delete(paper).await?;
             return Err(error.into());
         }
         let Some(pdf) = pdf else {
             return Ok(ImportOutcome::MetadataOnly { paper, reason });
         };
-        self.attach(paper, pdf, topic).await
+        self.attach(paper, pdf).await
     }
 
     async fn attach(
         &self,
         paper: PaperId,
         pdf: scholar::download::DownloadedPdf,
-        topic: Option<TopicId>,
     ) -> Result<ImportOutcome, ImportError> {
         if self
             .files
@@ -217,7 +219,7 @@ impl Importer {
                     .await?
             {
                 self.papers.delete(paper).await?;
-                return self.reuse(existing, topic).await;
+                return Ok(ImportOutcome::Duplicate { existing });
             }
             return Err(error.into());
         }
@@ -268,24 +270,15 @@ impl Importer {
         &self,
         paper: PaperId,
         authors: &[String],
+        works: Vec<scholar::ReferencedWork>,
         topic: Option<TopicId>,
     ) -> Result<(), StoreError> {
         self.authors.set_paper_authors(paper, authors).await?;
+        crate::connect::save_works(self.papers.db(), paper, works).await?;
         if let Some(topic) = topic {
             self.topics.add_paper(topic, paper).await?;
         }
         Ok(())
-    }
-
-    async fn reuse(
-        &self,
-        existing: PaperId,
-        topic: Option<TopicId>,
-    ) -> Result<ImportOutcome, ImportError> {
-        if let Some(topic) = topic {
-            self.topics.add_paper(topic, existing).await?;
-        }
-        Ok(ImportOutcome::Duplicate { existing })
     }
 }
 
@@ -433,7 +426,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doi_without_pdf_is_metadata_only_and_reuse_skips_network() -> TestResult {
+    async fn doi_without_pdf_is_metadata_only_and_duplicate_check_skips_network() -> TestResult {
         let lib = library(vec![])?;
         let i = &lib.importer;
         let ImportOutcome::MetadataOnly {
@@ -456,7 +449,7 @@ mod tests {
                 ImportOutcome::Duplicate { existing: paper }
             );
         }
-        assert_eq!(i.topics.papers_in(topic).await?, [paper]);
+        assert!(i.topics.papers_in(topic).await?.is_empty());
         assert_eq!(lib.source.calls.load(Ordering::Relaxed), 1);
         assert_eq!(lib.downloads.load(Ordering::Relaxed), 0);
         Ok(())
@@ -502,7 +495,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn doi_revealed_by_arxiv_reuses_paper_before_download() -> TestResult {
+    async fn doi_revealed_by_arxiv_reports_duplicate_before_download() -> TestResult {
         let mut lib = library(vec![])?;
         let i = &mut lib.importer;
         let ImportOutcome::MetadataOnly { paper, .. } = i.import(DOI, None).await? else {
@@ -552,7 +545,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn identical_bytes_reuse_original_without_an_extra_row_or_job() -> TestResult {
+    async fn identical_bytes_report_original_without_an_extra_row_or_job() -> TestResult {
         let lib = library(pdf()?)?;
         let i = &lib.importer;
         let ImportOutcome::Queued { paper } = i.import(ARXIV, None).await? else {
@@ -563,7 +556,7 @@ mod tests {
             i.import("1810.04805", Some(topic)).await?,
             ImportOutcome::Duplicate { existing: paper }
         );
-        assert_eq!(i.topics.papers_in(topic).await?, [paper]);
+        assert!(i.topics.papers_in(topic).await?.is_empty());
         assert_eq!(i.jobs.active_count().await?, 1);
         let other = domain::values::ArxivId::parse("1810.04805")?;
         assert!(

@@ -4,7 +4,7 @@
 |---|---|---|
 | `/` | Topic list: create, rename, delete topics. Link to Settings & Usage | US1 |
 | `/topics/{id}` | Topic home: tabs below; defaults to Library | US1 |
-| `/topics/{id}/library` | Paper list with live status, filters, upload (drag-and-drop, multi-file), "Import DOI / arXiv ID", metadata edit, retry, remove | US1 |
+| `/topics/{id}/library` | Paper list with live status, filters, upload (drag-and-drop, multi-file), "Import DOI / arXiv ID", explicit reuse of duplicate papers, metadata edit, retry, reprocess, remove | US1 |
 | `/topics/{id}/ask` | Conversations sidebar + chat. Scope selector (whole topic / chosen papers). Streamed answers with citation chips | US2 |
 | `/topics/{id}/graph` | SVG graph: zoom/pan, select node/edge, details panel, filters (kind, year, author), add/hide/remove links, pin nodes, similarity threshold slider | US3 |
 | `/topics/{id}/search` | Search box, hybrid/keyword toggle, filters, result list with snippets | US4 |

@@ -41,6 +41,12 @@ self-written force layout rendered as SVG. Decisions and alternatives: [research
 | Tests | `tokio` test, `tower::ServiceExt`, `insta` (snapshots, *verify*), `proptest` (parsers, *verify*) | yes | R12 |
 | Dev automation | `xtask` crate (workspace member) | yes | Principle I: dev scripts in Rust |
 
+US2–US5 reuse the vetted workspace dependencies from [research.md](research.md).
+The web server calls graph, search and notebook directly. Serde JSON carries newline-delimited
+answer events across the streaming response and stores graph evidence and comparison tables.
+Notebook uses Tokio channels, futures, time and Serde for generation and budget checks.
+Graph fixtures use Tokio, Serde and TOML for offline repository and matching tests.
+
 **Storage**: SQLite file `<data_dir>/paper-graph.db` (entities, FTS5, embedding BLOBs), PDFs in `<data_dir>/files/` named by content hash. See [data-model.md](./data-model.md).
 
 **Testing**: `cargo test --workspace`, offline by default: stub LLM and embedder, recorded scholarly fixtures, grounding/graph/PDF fixture sets, in-process HTTP integration tests. Live-model evals are behind `--features live-eval` (R12).

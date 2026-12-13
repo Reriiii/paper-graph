@@ -143,7 +143,7 @@ impl Runner {
             && self.papers.get(paper_id).await?.status == PaperStatus::Ready
         {
             // Backfill runs only the embed stage and keeps the paper searchable even on failure.
-            // The references and connect hooks are still no-ops. Revisit them with US3.
+            // The pipeline refreshes similarities in this stage for ready papers.
             return match outcome {
                 Ok(_) => self.jobs.finish(job.id).await,
                 Err(error) => self.jobs.fail(job.id, &error.user_message()).await,
@@ -536,6 +536,12 @@ mod tests {
             .replace_for_paper(processing, vec![passage(0, false)])
             .await?;
         let before = papers.get(missing).await?;
+        let topics = store::topics::TopicRepo::new(lib.db.clone());
+        let topic = topics
+            .create(domain::values::TopicName::new("Backfill")?, None)
+            .await?;
+        topics.add_paper(topic, missing).await?;
+        topics.add_paper(topic, complete).await?;
 
         assert_eq!(runner.backfill_embeddings().await?, 1);
         assert_eq!(runner.backfill_embeddings().await?, 0);
@@ -575,6 +581,12 @@ mod tests {
             Some(EMBEDDING_DIMS)
         );
         assert!(reference.is_reference && reference.embedding.is_none());
+        let graph = store::connections::ConnectionRepo::new(lib.db.clone())
+            .view(topic)
+            .await?;
+        assert!(
+            matches!(graph.edges.as_slice(),[link] if link.kind==domain::enums::ConnectionKind::Similar)
+        );
         assert_eq!(jobs.enqueue_embedding_backfill().await?, 0);
         assert!(matches!(
             lib.events.try_recv(),

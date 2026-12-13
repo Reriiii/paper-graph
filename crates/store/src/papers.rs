@@ -133,6 +133,11 @@ pub struct PaperRepo {
 }
 
 impl PaperRepo {
+    /// The database shared with the pipeline's reference and graph repositories.
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
     /// Creates a paper repository with the default ingestion page limit.
     #[must_use]
     pub fn new(db: Db) -> Self {
@@ -495,11 +500,11 @@ impl PaperRepo {
                 }
                 transaction.execute(
                     "UPDATE conversation
-                     SET scope_paper_ids = NULLIF((
+                     SET scope_paper_ids = (
                          SELECT json_group_array(scope_paper_ids -> scoped.key ORDER BY scoped.key)
                          FROM json_each(scope_paper_ids) AS scoped
                          WHERE scoped.type <> 'integer' OR scoped.value <> ?1
-                     ), '[]')
+                     )
                      WHERE EXISTS (
                          SELECT 1 FROM json_each(scope_paper_ids) AS scoped
                          WHERE scoped.type = 'integer' AND scoped.value = ?1

@@ -160,6 +160,7 @@ pub struct Pipeline {
     chunk_config: ChunkConfig,
     embedder: Arc<dyn Embedder>,
     embed_config: EmbedConfig,
+    graph_limit: usize,
 }
 
 impl Pipeline {
@@ -192,7 +193,15 @@ impl Pipeline {
             chunk_config,
             embedder,
             embed_config,
+            graph_limit: 5,
         }
+    }
+
+    /// Configure the maximum similarity degree per paper.
+    #[must_use]
+    pub fn with_graph_limit(mut self, top_k: usize) -> Self {
+        self.graph_limit = top_k;
+        self
     }
 
     /// Substitute an extractor, for example to process offline fixtures in tests.
@@ -223,10 +232,12 @@ impl Pipeline {
                 let Some(doc) = self.load(paper).await? else {
                     return Ok(Some(Extract));
                 };
-                let resolved = self.resolver.resolve(&doc).await;
+                let mut resolved = self.resolver.resolve(&doc).await;
+                let works = std::mem::take(&mut resolved.referenced_works);
                 self.resolver
                     .apply(&self.papers, &self.authors, paper, resolved)
                     .await?;
+                crate::connect::save_works(self.papers.db(), paper, works).await?;
                 Chunk
             }
             Chunk => {
@@ -246,11 +257,24 @@ impl Pipeline {
                     &self.embed_config,
                 )
                 .await?;
+                // A backfill job finishes after Embed, unlike first-time ingestion.
+                if self.papers.get(paper).await?.status == domain::enums::PaperStatus::Ready {
+                    crate::connect::refresh_paper(self.papers.db(), paper, self.graph_limit)
+                        .await?;
+                }
                 References
             }
-            // Further stages will be populated by later tasks.
-            References => Connect,
-            Connect => return Ok(None),
+            References => {
+                let Some(doc) = self.load(paper).await? else {
+                    return Ok(Some(Extract));
+                };
+                crate::connect::references(self.papers.db(), paper, doc).await?;
+                Connect
+            }
+            Connect => {
+                crate::connect::refresh_paper(self.papers.db(), paper, self.graph_limit).await?;
+                return Ok(None);
+            }
         };
         Ok(Some(next))
     }

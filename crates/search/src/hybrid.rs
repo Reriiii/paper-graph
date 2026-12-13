@@ -9,11 +9,13 @@ use std::{
 use domain::{
     enums::UsageOperation,
     ids::{PaperId, PassageId, TopicId},
+    search::SearchFilter,
     settings::Settings,
 };
 use llm::traits::{CallContext, Embedder, EmbeddingRequest, check_embeddings};
 use rusqlite::{Connection, Row, params, types::ValueRef};
 use store::{
+    authors::normalize_name,
     db::{Db, StoreError},
     embedding,
 };
@@ -148,67 +150,135 @@ impl Retriever {
         scope: &[PaperId],
         query: &str,
     ) -> Result<Retrieval, SearchError> {
-        let config = self.config.clone();
-        let request = EmbeddingRequest {
-            context: CallContext {
-                topic_id: Some(topic),
-                operation: UsageOperation::Embed,
-                model: config.embedding_model.clone(),
-            },
-            dimensions: embedding::EMBEDDING_DIMS,
-            inputs: vec![query.to_owned()],
-        };
-        let vector = self
-            .embedder
-            .embed(&request)
-            .await
-            .ok()
-            .and_then(|mut response| {
-                check_embeddings(&request, &response).ok()?;
-                response
-                    .embeddings
-                    .pop()
-                    .filter(|v| v.iter().all(|x| x.is_finite()))
-            });
+        let vector = embed_query(
+            self.embedder.as_ref(),
+            topic,
+            &self.config.embedding_model,
+            query,
+        )
+        .await;
         let degraded = vector.is_none();
-        let scope = scope.to_vec();
-        // Db::call runs both scans and cosine computation on spawn_blocking.
-        let result = self
-            .db
-            .call(move |conn| {
-                let tx = conn.transaction()?;
-                // A single bound JSON array of integer IDs avoids SQLite's variable limit.
-                let ids = scope
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let ids = format!("[{ids}]");
-                let expression =
-                    match_expression(request.inputs.first().map_or("", String::as_str));
-                let keywords = keyword_hits(&tx, topic, &ids, &expression, config.fts_k)?;
-                let vectors = match vector {
-                    Some(v) => vector_hits(&tx, topic, &ids, &v, config.vector_k)?,
-                    None => Vec::new(),
-                };
-                tx.commit()?;
-                let best_cosine = vectors.first().map(|v| v.cosine);
-                if keywords.is_empty()
-                    && best_cosine.is_none_or(|c| f64::from(c) < config.refusal_threshold)
-                {
-                    return Ok(Retrieval::NotRelevant { best_cosine });
+        let config = self.config.clone();
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let expression = match_expression(query);
+        self.db
+            .call(move |conn| rank_passages(conn, &filter, &expression, vector.as_deref(), &config))
+            .await
+            .map_err(SearchError::from)
+            .and_then(|ranked| {
+                if ranked.relevant(self.config.refusal_threshold) {
+                    Ok(Retrieval::Hits {
+                        passages: ranked.passages,
+                        degraded,
+                    })
+                } else if degraded {
+                    Err(SearchError::EmbeddingUnavailable)
+                } else {
+                    Ok(Retrieval::NotRelevant {
+                        best_cosine: ranked.best_cosine,
+                    })
                 }
-                Ok(Retrieval::Hits {
-                    passages: fuse(keywords, vectors, &config),
-                    degraded,
-                })
             })
-            .await?;
-        if degraded && matches!(result, Retrieval::NotRelevant { .. }) {
-            return Err(SearchError::EmbeddingUnavailable);
-        }
-        Ok(result)
     }
+}
+
+pub(crate) async fn embed_query(
+    embedder: &dyn Embedder,
+    topic: TopicId,
+    model: &str,
+    query: &str,
+) -> Option<Vec<f32>> {
+    let request = EmbeddingRequest {
+        context: CallContext {
+            topic_id: Some(topic),
+            operation: UsageOperation::Embed,
+            model: model.to_owned(),
+        },
+        dimensions: embedding::EMBEDDING_DIMS,
+        inputs: vec![query.to_owned()],
+    };
+    let mut response = embedder.embed(&request).await.ok()?;
+    check_embeddings(&request, &response).ok()?;
+    response
+        .embeddings
+        .pop()
+        .filter(|v| v.iter().all(|x| x.is_finite()))
+}
+
+pub(crate) struct CandidateFilter {
+    topic: i64,
+    paper_ids: String,
+    author: Option<String>,
+    min_year: Option<i32>,
+    max_year: Option<i32>,
+}
+
+impl CandidateFilter {
+    pub(crate) fn search(topic: TopicId, filter: &SearchFilter) -> Self {
+        Self::new(
+            topic,
+            filter.paper_ids.as_deref().unwrap_or_default(),
+            filter.author.as_deref(),
+            filter.year_range,
+        )
+    }
+
+    fn new(
+        topic: TopicId,
+        scope: &[PaperId],
+        author: Option<&str>,
+        years: Option<(i32, i32)>,
+    ) -> Self {
+        // Binding one array of integer IDs avoids SQLite's parameter count limit.
+        let ids = scope
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        Self {
+            topic: topic.get(),
+            paper_ids: format!("[{ids}]"),
+            author: author.map(normalize_name).filter(|name| !name.is_empty()),
+            min_year: years.map(|(min, _)| min),
+            max_year: years.map(|(_, max)| max),
+        }
+    }
+}
+
+pub(crate) struct RankedPassages {
+    pub(crate) passages: Vec<RetrievedPassage>,
+    pub(crate) best_cosine: Option<f32>,
+    has_keywords: bool,
+}
+
+impl RankedPassages {
+    pub(crate) fn relevant(&self, threshold: f64) -> bool {
+        self.has_keywords
+            || self
+                .best_cosine
+                .is_some_and(|score| f64::from(score) >= threshold)
+    }
+}
+
+pub(crate) fn rank_passages(
+    conn: &mut Connection,
+    filter: &CandidateFilter,
+    expression: &str,
+    vector: Option<&[f32]>,
+    config: &RetrievalConfig,
+) -> Result<RankedPassages, StoreError> {
+    let tx = conn.transaction()?;
+    let keywords = keyword_hits(&tx, filter, expression, config.fts_k)?;
+    let vectors = vector
+        .map(|vector| vector_hits(&tx, filter, vector, config.vector_k))
+        .transpose()?
+        .unwrap_or_default();
+    tx.commit()?;
+    Ok(RankedPassages {
+        best_cosine: vectors.first().map(|hit| hit.cosine),
+        has_keywords: !keywords.is_empty(),
+        passages: fuse(keywords, vectors, config),
+    })
 }
 
 fn match_expression(query: &str) -> String {
@@ -232,7 +302,13 @@ const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, b.year, p.page_start
     FROM passage p JOIN paper b ON b.id=p.paper_id
     JOIN topic_paper t ON t.paper_id=b.id
     WHERE t.topic_id=?1 AND b.status='ready' AND p.in_references=0
-    AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2)))";
+    AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2)))
+    AND (?3 IS NULL OR EXISTS (
+        SELECT 1 FROM paper_author pa JOIN author a ON a.id=pa.author_id
+        WHERE pa.paper_id=b.id AND instr(a.normalized_name, ?3)=1
+    ))
+    AND (?4 IS NULL OR b.year >= ?4)
+    AND (?5 IS NULL OR b.year <= ?5)";
 
 fn read_passage(row: &Row<'_>) -> rusqlite::Result<RetrievedPassage> {
     Ok(RetrievedPassage {
@@ -255,8 +331,7 @@ fn read_passage(row: &Row<'_>) -> rusqlite::Result<RetrievedPassage> {
 
 fn keyword_hits(
     conn: &Connection,
-    topic: TopicId,
-    scope: &str,
+    filter: &CandidateFilter,
     expression: &str,
     limit: usize,
 ) -> rusqlite::Result<Vec<RetrievedPassage>> {
@@ -265,13 +340,16 @@ fn keyword_hits(
     }
     let sql = format!(
         "SELECT c.* FROM ({CANDIDATES}) c JOIN passage_fts ON passage_fts.rowid=c.id
-        WHERE passage_fts MATCH ?3 ORDER BY bm25(passage_fts), c.id LIMIT ?4"
+        WHERE passage_fts MATCH ?6 ORDER BY bm25(passage_fts), c.id LIMIT ?7"
     );
     conn.prepare(&sql)?
         .query_map(
             params![
-                topic.get(),
-                scope,
+                filter.topic,
+                filter.paper_ids,
+                filter.author,
+                filter.min_year,
+                filter.max_year,
                 expression,
                 i64::try_from(limit).unwrap_or(i64::MAX)
             ],
@@ -315,8 +393,7 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
 
 fn vector_hits(
     conn: &Connection,
-    topic: TopicId,
-    scope: &str,
+    filter: &CandidateFilter,
     query: &[f32],
     limit: usize,
 ) -> Result<Vec<VectorHit>, StoreError> {
@@ -325,7 +402,13 @@ fn vector_hits(
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(&format!("{CANDIDATES} AND p.embedding IS NOT NULL"))?;
-    let mut rows = stmt.query(params![topic.get(), scope])?;
+    let mut rows = stmt.query(params![
+        filter.topic,
+        filter.paper_ids,
+        filter.author,
+        filter.min_year,
+        filter.max_year
+    ])?;
     let mut heap = BinaryHeap::<VectorHit>::new();
     while let Some(row) = rows.next()? {
         let id = PassageId::new(row.get("id")?);

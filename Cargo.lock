@@ -1325,7 +1325,10 @@ name = "graph"
 version = "0.1.0"
 dependencies = [
  "domain",
+ "serde",
  "store",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -2315,11 +2318,14 @@ version = "0.1.0"
 dependencies = [
  "domain",
  "extract",
+ "futures",
  "ingest",
  "llm",
  "search",
  "serde",
+ "serde_json",
  "store",
+ "time",
  "tokio",
  "toml",
 ]
@@ -2417,6 +2423,7 @@ dependencies = [
  "domain",
  "extract",
  "futures",
+ "graph",
  "http-body-util",
  "ingest",
  "leptos",
@@ -2424,8 +2431,10 @@ dependencies = [
  "leptos_meta",
  "leptos_router",
  "llm",
+ "notebook",
  "pulldown-cmark",
  "scholar",
+ "search",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -3586,6 +3595,8 @@ version = "0.1.0"
 dependencies = [
  "domain",
  "rusqlite",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "time",

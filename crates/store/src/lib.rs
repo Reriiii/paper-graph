@@ -6,11 +6,13 @@
 #![forbid(unsafe_code)]
 
 pub mod authors;
+pub mod connections;
 pub mod conversations;
 pub mod db;
 pub mod embedding;
 pub mod files;
 pub mod jobs;
+pub mod notes;
 pub mod papers;
 pub mod passages;
 pub mod references;

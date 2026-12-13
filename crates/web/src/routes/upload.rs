@@ -245,10 +245,6 @@ async fn save(
         .find_duplicate(None, None, None, Some(&file.hash))
         .await?
     {
-        // Attaching another paper's PDF never merges or modifies either paper.
-        if let Target::Topic(topic) = target {
-            topics.add_paper(topic, existing).await?;
-        }
         return Ok(UploadResult::Duplicate { existing });
     }
     let id = match target {
@@ -260,7 +256,18 @@ async fn save(
                 .map_or(file.name.as_str(), |(stem, _)| stem);
             let mut paper = NewPaper::new(title, PaperStatus::Processing, MetadataSource::Pdf);
             paper.content_hash = Some(file.hash.clone());
-            papers.insert(paper).await?
+            match papers.insert(paper).await {
+                Ok(id) => id,
+                Err(error @ StoreError::Conflict { .. }) => {
+                    // Another upload or import can save the same hash after our lookup.
+                    let existing = papers
+                        .find_duplicate(None, None, None, Some(&file.hash))
+                        .await?
+                        .ok_or(error)?;
+                    return Ok(UploadResult::Duplicate { existing });
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
         Target::Paper(id) => id,
     };
@@ -306,5 +313,7 @@ async fn save(
             .await?;
         return Err(error.into());
     }
+    state.jobs_wake.notify_one();
+    ingest::connect::refresh_paper(&state.db, id, state.graph_limit().await.unwrap_or(5)).await?;
     Ok(UploadResult::Accepted { paper_id: id })
 }

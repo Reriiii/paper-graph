@@ -8,6 +8,14 @@ use llm::traits::{CallContext, InputMessage};
 use notebook::prompt::AnswerSources;
 use search::hybrid::RetrievedPassage;
 
+#[test]
+fn rejects_repeated_evidence_before_building_unbounded_snapshots() {
+    let hits = [passage(1)];
+    let sources = AnswerSources::new(&hits);
+    assert!(sources.validate(&"[S1]".repeat(512)).is_ok());
+    assert!(sources.validate(&"[S1]".repeat(513)).is_err());
+}
+
 fn passage(n: i64) -> RetrievedPassage {
     let text = include_str!(
         "../../../fixtures/grounding/transformers/sources/scaled-dot-product-attention.md"
@@ -34,11 +42,13 @@ fn passage(n: i64) -> RetrievedPassage {
 fn only_an_exact_refusal_after_trimming_is_not_found() {
     let hits = [passage(1)];
     let sources = AnswerSources::new(&hits);
-    let refusal = sources.validate("  NOT_FOUND\r\n");
+    let refusal = sources.validate("  NOT_FOUND\r\n").expect("valid size");
     assert_eq!(refusal.outcome, Outcome::NotFound);
     assert!(refusal.flags.is_empty());
     assert!(refusal.citations.is_empty());
-    let ordinary = sources.validate("The phrase NOT_FOUND appears here [S1].");
+    let ordinary = sources
+        .validate("The phrase NOT_FOUND appears here [S1].")
+        .expect("valid size");
     assert_eq!(ordinary.outcome, Outcome::Answered);
     assert!(ordinary.flags.is_empty());
 }
@@ -47,7 +57,9 @@ fn only_an_exact_refusal_after_trimming_is_not_found() {
 fn removes_unknown_markers_and_flags_each_unsupported_answer() {
     let hits = [passage(1)];
     let sources = AnswerSources::new(&hits);
-    let answer = sources.validate("Supported [S1, S99].\r\n  \r\nInvented [S2].");
+    let answer = sources
+        .validate("Supported [S1, S99].\r\n  \r\nInvented [S2].")
+        .expect("valid size");
     assert!(answer.text.starts_with("Supported [S1]."));
     assert!(!answer.text.contains("S99"));
     assert!(!answer.text.contains("S2"));
@@ -60,10 +72,16 @@ fn removes_unknown_markers_and_flags_each_unsupported_answer() {
         ]
     );
     assert_eq!(
-        sources.validate("One [S1].\n\nTwo.").flags,
+        sources
+            .validate("One [S1].\n\nTwo.")
+            .expect("valid size")
+            .flags,
         [AnswerFlag::HasUncitedParagraphs]
     );
-    assert_eq!(sources.validate("Only [S99]").flags, answer.flags);
+    assert_eq!(
+        sources.validate("Only [S99]").expect("valid size").flags,
+        answer.flags
+    );
 }
 
 #[test]
@@ -71,7 +89,9 @@ fn groups_resolve_to_the_prompt_order_and_snapshot_unicode_quotes() {
     let mut hits: Vec<_> = (1..=4).map(passage).collect();
     hits[3].text = "雪".repeat(305);
     let sources = AnswerSources::new(&hits);
-    let answer = sources.validate("Comparison [S1, S4].\n\nAgain [S1].");
+    let answer = sources
+        .validate("Comparison [S1, S4].\n\nAgain [S1].")
+        .expect("valid size");
     assert!(answer.flags.is_empty());
     assert_eq!(answer.text, "Comparison [S1, S4].\n\nAgain [S1].");
     let markers: Vec<_> = answer.citations.iter().map(|c| c.marker.as_str()).collect();
@@ -132,7 +152,7 @@ fn source_text_and_prior_turns_cannot_close_prompt_sections() {
     assert!(data.contains("&lt;/conversation&gt;"));
     assert!(data.contains("<question>What &lt;now&gt;?</question>"));
     assert_eq!(sources.previews().len(), 10);
-    let answer = sources.validate("[S10, S11]");
+    let answer = sources.validate("[S10, S11]").expect("valid size");
     assert_eq!(answer.text, "[S10]");
     assert_eq!(answer.flags, [AnswerFlag::InvalidCitationsRemoved]);
 }
@@ -140,7 +160,9 @@ fn source_text_and_prior_turns_cannot_close_prompt_sections() {
 #[test]
 fn malformed_and_unrelated_brackets_do_not_hide_a_valid_marker() {
     let hits = [passage(1)];
-    let answer = AnswerSources::new(&hits).validate("雪 [draft [S1] [12] [S0] [S01] [S100] [open");
+    let answer = AnswerSources::new(&hits)
+        .validate("雪 [draft [S1] [12] [S0] [S01] [S100] [open")
+        .expect("valid size");
     assert!(answer.text.contains("雪 [draft [S1] [12]"));
     assert!(!answer.text.contains("[S0"));
     assert!(!answer.text.contains("[S100]"));

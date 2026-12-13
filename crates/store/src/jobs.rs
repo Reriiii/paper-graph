@@ -92,6 +92,48 @@ impl JobRepo {
             .await
     }
 
+    /// Moves an idle ready paper back to processing and queues extraction atomically.
+    /// Returns `false` when the paper is missing, is not ready, or already has active work.
+    ///
+    /// # Errors
+    /// Returns an error if the status change or queue insertion fails.
+    pub async fn reprocess_ready(&self, paper: PaperId) -> Result<bool, StoreError> {
+        self.db
+            .call(move |db| {
+                let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let now = timestamp::encode(OffsetDateTime::now_utc())?;
+                let changed = transaction.execute(
+                    "UPDATE paper SET status = ?1, failure_reason = NULL, updated_at = ?2
+                     WHERE id = ?3 AND status = ?4 AND NOT EXISTS (
+                         SELECT 1 FROM job WHERE paper_id = ?3 AND status IN (?5, ?6)
+                     )",
+                    params![
+                        PaperStatus::Processing.as_str(),
+                        now,
+                        paper.get(),
+                        PaperStatus::Ready.as_str(),
+                        JobStatus::Queued.as_str(),
+                        JobStatus::Running.as_str(),
+                    ],
+                )?;
+                if changed == 0 {
+                    return Ok(false);
+                }
+                transaction.execute(
+                    "INSERT INTO job (paper_id, stage, status, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        paper.get(),
+                        JobStage::Extract.as_str(),
+                        JobStatus::Queued.as_str(),
+                        now
+                    ],
+                )?;
+                transaction.commit()?;
+                Ok(true)
+            })
+            .await
+    }
+
     /// Queues embedding jobs for ready papers with missing body embeddings.
     /// Returns the number of new jobs, excluding papers with a queued or running embed job.
     ///
@@ -386,6 +428,31 @@ mod tests {
         let fresh = repo.enqueue(PAPER, JobStage::Extract).await?;
         assert_ne!(fresh, extract);
         assert_eq!(repo.active_count().await?, 3);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reprocess_queues_extraction_only_after_embedding_finishes() -> Result<(), StoreError> {
+        let (db, repo) = setup().await?;
+        let papers = crate::papers::PaperRepo::new(db);
+        papers.set_status(PAPER, PaperStatus::Ready, None).await?;
+        let embed = repo.enqueue(PAPER, JobStage::Embed).await?;
+
+        assert!(!repo.reprocess_ready(PAPER).await?);
+        assert_eq!(papers.get(PAPER).await?.status, PaperStatus::Ready);
+        assert_eq!(repo.claim_next().await?.map(|job| job.id), Some(embed));
+        assert!(!repo.reprocess_ready(PAPER).await?);
+        repo.finish(embed).await?;
+
+        let (first, second) =
+            tokio::join!(repo.reprocess_ready(PAPER), repo.reprocess_ready(PAPER));
+        assert_ne!(first?, second?);
+        assert_eq!(papers.get(PAPER).await?.status, PaperStatus::Processing);
+        assert_eq!(repo.active_count().await?, 1);
+        assert_eq!(
+            repo.claim_next().await?.map(|job| job.stage),
+            Some(JobStage::Extract)
+        );
         Ok(())
     }
 

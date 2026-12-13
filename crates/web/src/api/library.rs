@@ -69,7 +69,7 @@ pub struct PaperFilter {
 // encoding also lets HTTP callers deserialize the error body as AppError directly.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(transparent)]
-struct WireError(AppError);
+pub(crate) struct WireError(pub(crate) AppError);
 
 impl FromServerFnError for WireError {
     type Encoder = JsonEncoding;
@@ -118,6 +118,7 @@ macro_rules! json_server {
     };
 }
 
+pub(crate) use json_server;
 json_server! {
     /// Returns the topics in the workspace.
     fn list_topics() -> Vec<TopicSummary>;
@@ -132,7 +133,12 @@ json_server! {
     "create_topic" {
         let name = topic_name(&name)?;
         let description = description.as_deref().map(TopicDescription::new).transpose()?;
-        TopicRepo::new(state()?.db).create(name, description).await.map_err(topic_error)
+        let app=state()?;
+        let threshold=app.current_settings().await?.graph.default_similarity_threshold;
+        let topics=TopicRepo::new(app.db);
+        let id=topics.create(name, description).await.map_err(topic_error)?;
+        topics.set_similarity_threshold(id,threshold).await?;
+        Ok(id)
     }
 }
 
@@ -182,7 +188,11 @@ json_server! {
                 return Err(StoreError::NotFound { entity: "topic" });
             }
             Ok(())
-        }).await.map_err(topic_error)
+        }).await.map_err(topic_error)?;
+        if similarity_threshold.is_some(){
+            graph::connections::rebuild(&state.db,id,state.graph_limit().await?).await?;
+        }
+        Ok(())
     }
 }
 
@@ -200,7 +210,7 @@ json_server! {
     "import_identifier" {
         let state = state()?;
         TopicRepo::new(state.db.clone()).get(topic_id).await?;
-        Ok(match state.importer.import(&identifier, Some(topic_id)).await.map_err(import_error)? {
+        let result=match state.importer.import(&identifier, Some(topic_id)).await.map_err(import_error)? {
             ImportOutcome::Queued { paper } => {
                 state.jobs_wake.notify_one();
                 ImportResult::Accepted { paper_id: paper, status: PaperStatus::Processing }
@@ -209,8 +219,10 @@ json_server! {
                 paper_id: paper,
                 status: PaperStatus::MetadataOnly,
             },
-            ImportOutcome::Duplicate { existing } => ImportResult::Duplicate { existing },
-        })
+            ImportOutcome::Duplicate { existing } => return Ok(ImportResult::Duplicate { existing }),
+        };
+        graph::connections::rebuild(&state.db,topic_id,state.graph_limit().await?).await?;
+        Ok(result)
     }
 }
 
@@ -298,8 +310,8 @@ json_server! {
         r#abstract: Option<String>,
     ) -> ();
     "update_paper_metadata" {
-        if title.as_ref().is_some_and(|title| title.trim().is_empty() || title.contains('\0')) {
-            return Err(AppError::validation("title", "Enter a valid paper title."));
+        if title.as_ref().is_some_and(|title| title.trim().is_empty() || title.contains('\0') || title.chars().count()>1024) {
+            return Err(AppError::validation("title", "Enter a title of up to 1,024 characters."));
         }
         if let Some(names) = &authors {
             if names.len() > 500 {
@@ -328,8 +340,9 @@ json_server! {
                 )?;
                 Ok(())
             }).await?;
-            AuthorRepo::new(state.db).set_paper_authors(paper_id, &names).await?;
+            AuthorRepo::new(state.db.clone()).set_paper_authors(paper_id, &names).await?;
         }
+        ingest::connect::refresh_paper(&state.db,paper_id,state.graph_limit().await?).await?;
         Ok(())
     }
 }
@@ -338,7 +351,9 @@ json_server! {
     /// Adds the existing paper to a topic.
     fn add_paper_to_topic(paper_id: PaperId, topic_id: TopicId) -> ();
     "add_paper_to_topic" {
-        Ok(TopicRepo::new(state()?.db).add_paper(topic_id, paper_id).await?)
+        let app=state()?;
+        TopicRepo::new(app.db.clone()).add_paper(topic_id, paper_id).await?;
+        Ok(graph::connections::rebuild(&app.db,topic_id,app.graph_limit().await?).await?)
     }
 }
 
@@ -346,7 +361,9 @@ json_server! {
     /// Removes the paper from one topic, keeping it in the workspace.
     fn remove_paper_from_topic(paper_id: PaperId, topic_id: TopicId) -> ();
     "remove_paper_from_topic" {
-        Ok(TopicRepo::new(state()?.db).remove_paper(topic_id, paper_id).await?)
+        let app=state()?;
+        TopicRepo::new(app.db.clone()).remove_paper(topic_id, paper_id).await?;
+        Ok(graph::connections::rebuild(&app.db,topic_id,app.graph_limit().await?).await?)
     }
 }
 
@@ -357,7 +374,8 @@ json_server! {
         let state = state()?;
         let papers = PaperRepo::new(state.db.clone());
         papers.get(paper_id).await?;
-        FileStore::new(state.db, state.data_dir.join("files"))
+        let topics=TopicRepo::new(state.db.clone()).topics_of(paper_id).await?;
+        FileStore::new(state.db.clone(), state.data_dir.join("files"))
             .delete_for_paper(paper_id)
             .await
             .map_err(|error| internal("Delete stored PDF", error))?;
@@ -367,6 +385,10 @@ json_server! {
             .map_err(|error| internal("Join extraction deletion", error))?
             .map_err(|error| internal("Delete extracted text", error))?;
         papers.delete(paper_id).await?;
+        let limit=state.graph_limit().await?;
+        for topic in topics{
+            graph::connections::rebuild(&state.db,topic.id,limit).await?;
+        }
         Ok(())
     }
 }
@@ -380,6 +402,23 @@ json_server! {
         tokio::spawn(requeue_failed_paper(state, paper_id))
             .await
             .map_err(|error| internal("Join paper retry", error))?
+    }
+}
+
+json_server! {
+    /// Queues full ingestion again for a ready paper.
+    fn reprocess_paper(paper_id: PaperId) -> ();
+    "reprocess_paper" {
+        let state = state()?;
+        if !JobRepo::new(state.db.clone()).reprocess_ready(paper_id).await? {
+            PaperRepo::new(state.db).get(paper_id).await?;
+            return Err(AppError::validation(
+                "status",
+                "A paper must be ready and have no active jobs before reprocessing.",
+            ));
+        }
+        state.jobs_wake.notify_one();
+        Ok(())
     }
 }
 
@@ -463,7 +502,7 @@ async fn status_socket(
 }
 
 #[cfg(feature = "ssr")]
-fn state() -> Result<AppState, AppError> {
+pub(crate) fn state() -> Result<AppState, AppError> {
     use_context().ok_or_else(|| internal("Get library state", "AppState context is missing"))
 }
 
