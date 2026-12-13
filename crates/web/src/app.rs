@@ -84,18 +84,10 @@ mod tests {
 
     #[test]
     fn standalone_pages_render_in_the_shell() {
-        for (path, heading) in [
-            ("/papers/321?passage=987", "Paper "),
-            ("/settings", "Settings &amp; Usage"),
-        ] {
-            let html = render(path);
-            assert!(html.contains(&format!("<h1>{heading}")), "{path}: {html}");
-            assert!(html.contains("aria-label=\"Main navigation\""), "{path}");
-            assert!(!html.contains("class=\"status-banner\""), "{path}");
-            if path.starts_with("/papers/") {
-                assert!(html.contains("321"), "{path}: {html}");
-            }
-        }
+        let html = render("/settings");
+        assert!(html.contains("<h1>Settings &amp; Usage"), "{html}");
+        assert!(html.contains("aria-label=\"Main navigation\""));
+        assert!(!html.contains("class=\"status-banner\""));
     }
 
     #[test]

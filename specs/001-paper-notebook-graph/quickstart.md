@@ -91,3 +91,20 @@ Use 5–10 open-access papers on one subject (e.g. arXiv papers that cite each o
    doesn't connect.
 2. Set `monthly_limit_usd` just below the current month's spend. Expected: Ask and analysis
    refuse with a budget message. Search and graph keep working.
+
+## Validation results
+
+### V1 on Windows, 2026-12-13 — partial
+
+- In Chrome with an isolated workspace and no model key, created Transformers, imported
+  `1706.03762` to Ready, filtered by author, and imported `10.18653/v1/N19-1423` to
+  Metadata only with an Upload PDF control.
+- Submitted two valid fixtures, an encrypted PDF and renamed text in one multipart request.
+  The library updated live. Both valid files reached Ready, the encrypted file failed with
+  an explanation, and the text file was rejected. Editing the failed title and retrying
+  preserved the edit. The browser driver blocked local file selection, so drag-and-drop
+  and the file picker still need a manual check.
+- Repeating the upload returned the original paper ID. The current API automatically
+  reuses the existing copy. V1 step 4 calls for an explicit choice.
+- Opened the extracted text, checked the highlight and PDF page link for a matching
+  passage, and confirmed a passage belonging to a different paper showed an error.

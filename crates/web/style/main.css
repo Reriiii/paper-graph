@@ -282,15 +282,239 @@ p {
 /* ===== end of topics page styles ===== */
 
 
-/* ===== Library page (T059): add library-page styles below this line. ===== */
+/* Library */
 
+.library-add,
+.library-filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 1rem;
+    margin-block: 1rem;
+}
 
+.library-import,
+.library-drop,
+.library-paper {
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: #fff;
+    overflow-wrap: anywhere;
+}
 
-/* ===== end of library page styles ===== */
+.library-drop {
+    border-style: dashed;
+    border-color: var(--link);
+    background: #eaf1f9;
+}
 
+.library-page label {
+    display: block;
+    font-weight: 600;
+}
 
-/* ===== Paper page (T060): add paper-page styles below this line. ===== */
+.library-page input,
+.library-page select,
+.library-page textarea,
+.library-page button {
+    font: inherit;
+}
 
+.library-page input,
+.library-page textarea,
+.library-page select {
+    box-sizing: border-box;
+    max-width: 100%;
+    padding: 0.25rem 0.5rem;
+}
 
+.library-editor input,
+.library-editor textarea,
+.library-filters input,
+.library-filters select {
+    display: block;
+    width: 100%;
+}
 
-/* ===== end of paper page styles ===== */
+.library-page button {
+    padding: 0.25rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 0.35rem;
+    color: var(--link);
+    background: #fff;
+}
+
+.library-page button:hover:not(:disabled) {
+    background: #eaf1f9;
+}
+
+.library-page button:disabled {
+    opacity: 0.65;
+}
+
+.library-actions,
+.library-status,
+.library-byline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.35rem 0.65rem;
+}
+
+.library-papers {
+    display: grid;
+    gap: 0.75rem;
+    padding: 0;
+    list-style: none;
+}
+
+.library-paper h3 {
+    margin-block: 0 0.25rem;
+}
+
+.library-byline,
+.library-status {
+    margin-block: 0 0.65rem;
+}
+
+.library-byline,
+.library-empty {
+    color: var(--muted);
+}
+
+.library-empty:empty,
+.library-byline:empty {
+    display: none;
+}
+
+.library-badge {
+    padding: 0.05rem 0.5rem;
+    border-radius: 0.35rem;
+    background: #eaf1f9;
+    color: var(--link);
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.library-badge[data-status="ready"] {
+    background: #e2f4e7;
+    color: #215b3b;
+}
+
+.library-badge[data-status="metadata_only"] {
+    background: #eef0f4;
+    color: var(--muted);
+}
+
+.library-badge[data-status="failed"],
+.library-confirm {
+    background: #fff4d8;
+    color: #513109;
+}
+
+.library-confirm,
+.library-editor,
+.library-paper .library-upload:not(:empty),
+.library-notice:not(:empty) {
+    margin-block-start: 0.65rem;
+}
+
+.library-confirm {
+    padding: 0.65rem;
+    border-radius: 0.35rem;
+}
+
+.library-editor fieldset {
+    display: grid;
+    gap: 0.5rem;
+    min-width: 0;
+    margin: 0;
+    border: 1px solid var(--border);
+}
+
+.library-confirm p,
+.library-notice p,
+.library-upload-results {
+    margin-block: 0 0.35rem;
+}
+
+.library-upload-results {
+    padding-inline-start: 1.25rem;
+}
+
+/* Paper details */
+
+.paper-detail {
+    display: grid;
+    gap: 1.75rem;
+    overflow-wrap: anywhere;
+}
+
+.paper-detail > section {
+    border-block-start: 1px solid var(--border);
+    padding-block-start: 1.25rem;
+}
+
+.paper-authors {
+    margin-block-end: 0.5rem;
+}
+
+.paper-links,
+.paper-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4rem 1rem;
+}
+
+.paper-status {
+    margin-block: 0.75rem;
+}
+
+.paper-status-label {
+    padding: 0.1rem 0.55rem;
+    border: 1px solid var(--border);
+    border-radius: 0.4rem;
+    background: #fff;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.paper-topics,
+.paper-references {
+    padding-inline-start: 1.5rem;
+}
+
+.paper-references li + li {
+    margin-block-start: 0.5rem;
+}
+
+.paper-prose {
+    white-space: pre-wrap;
+}
+
+.paper-text-page {
+    margin-block: 1rem;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: #fff;
+}
+
+.paper-text-page h3 {
+    margin-block: 0 0.5rem;
+    color: var(--muted);
+    font-size: 1rem;
+}
+
+.paper-text-page p {
+    margin-block-end: 0;
+    max-width: 75ch;
+}
+
+.paper-text-page mark {
+    background: #ffeb9c;
+    color: inherit;
+    scroll-margin-block-start: var(--gutter);
+}

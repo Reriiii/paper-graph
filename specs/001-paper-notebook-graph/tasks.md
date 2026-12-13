@@ -122,8 +122,8 @@ reason without affecting the others (quickstart V1).
 - [X] T056 [P] [US1] Implement `GET /files/{paper_id}.pdf` (inline PDF, 404 for unknown or metadata-only papers) in `crates/web/src/routes/files.rs` · tier:standard
 - [X] T057 [US1] Implement the library server functions (`list_topics`, `create_topic`, `update_topic`, `delete_topic`, `import_identifier`, `list_papers`, `get_paper`, `update_paper_metadata`, `add_paper_to_topic`, `remove_paper_from_topic`, `delete_paper`, `retry_paper`, `get_paper_text`, `paper_status_stream`) in `crates/web/src/api/library.rs` per `contracts/http-api.md` · tier:standard
 - [X] T058 [P] [US1] Implement the topic list page (create, rename, delete with confirmation) in `crates/web/src/pages/topics.rs` · tier:standard
-- [ ] T059 [US1] Implement the library page (drag-and-drop multi-file upload, DOI/arXiv import box, live status badges via `paper_status_stream`, filters, metadata edit form, Retry/Remove/Upload PDF actions) in `crates/web/src/pages/library.rs` · tier:standard
-- [ ] T060 [US1] Implement the paper detail page (metadata, topics, references list, extracted text with `?passage=` highlight, "Open PDF at page" link using `#page=N`) in `crates/web/src/pages/paper.rs` (FR-010) · tier:standard
+- [X] T059 [US1] Implement the library page (drag-and-drop multi-file upload, DOI/arXiv import box, live status badges via `paper_status_stream`, filters, metadata edit form, Retry/Remove/Upload PDF actions) in `crates/web/src/pages/library.rs` · tier:standard
+- [X] T060 [US1] Implement the paper detail page (metadata, topics, references list, extracted text with `?passage=` highlight, "Open PDF at page" link using `#page=N`) in `crates/web/src/pages/paper.rs` (FR-010) · tier:standard
 - [X] T061 [US1] Run the `ingestion-safety-review` skill over `crates/extract`, `crates/scholar/src/download.rs`, `crates/web/src/routes/upload.rs`, and fix every critical/high finding · tier:complex
 
 **Checkpoint**: US1 is fully functional and testable on its own (quickstart V1). This is the MVP.

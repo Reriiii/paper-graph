@@ -27,6 +27,7 @@ self-written force layout rendered as SVG. Decisions and alternatives: [research
 | Capability | Crate | Pure Rust | Why chosen / alternatives rejected |
 |---|---|---|---|
 | Full-stack UI + server functions | `leptos` 0.8.x, `leptos_axum` 0.8.x, `leptos_router` | yes | Most mature Rust full-stack + streaming SSR (R1). Dioxus, Yew, Tauri rejected |
+| Browser file uploads | [`web-sys` 0.3.107](https://docs.rs/crate/web-sys/0.3.107) | yes | Hydration only. Leptos already uses these wasm-bindgen bindings (MIT OR Apache-2.0, released 2026-10-30). Enable drag-and-drop and multipart form APIs directly to send browser files without copying PDF bytes into WASM. No additional crates or native libraries. |
 | HTTP server | `axum` 0.8, `tokio`, `tower`/`tower-http` | yes | Native Leptos integration. Localhost guard middleware (R2) |
 | Storage + keyword search | `rusqlite` 0.40 (`bundled`) | **no (C SQLite)** | One embedded file, FTS5, transactions (R3). See Complexity Tracking |
 | PDF text extraction | `pdf_oxide` 0.3.x (*verify*) | yes | Multi-column reading order (R4). Fallback `pdf-extract` |
