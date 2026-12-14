@@ -2,6 +2,8 @@
 
 Paper Graph is a local research notebook for papers. Organize PDFs into topics, search their text, ask follow-up questions grounded in your sources, and open citations in a highlighted PDF preview.
 
+![Paper Graph workspace with Sources on the left, Chat in the center, and Tools on the right](docs/workspace-overview.png)
+
 ## Run locally
 
 Install Rust with [rustup](https://rustup.rs/). The repository pins the toolchain and WebAssembly target in [rust-toolchain.toml](rust-toolchain.toml). Windows builds require Visual Studio Build Tools with the **Desktop development with C++** workload.
