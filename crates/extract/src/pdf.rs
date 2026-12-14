@@ -5,6 +5,7 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
+use domain::error::ENCRYPTED_PDF_MESSAGE;
 use pdf_oxide::PdfDocument;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -52,7 +53,7 @@ impl Default for Limits {
     }
 }
 
-/// Untrusted title/author/year from the PDF information dictionary (all optional).
+/// Untrusted PDF metadata, including a title inferred from the first page when possible.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PdfInfo {
     pub title: Option<String>,
@@ -136,10 +137,65 @@ fn pdf_info(pdf: &PdfDocument) -> Option<PdfInfo> {
     })
 }
 
+fn prominent_title(pdf: &PdfDocument) -> Option<String> {
+    let spans = pdf.extract_spans(0).ok()?;
+    let text = spans.iter().filter(|span| {
+        span.font_size.is_finite()
+            && span.font_size > 0.0
+            && span.bbox.y.is_finite()
+            && span.text.chars().any(char::is_alphabetic)
+    });
+    let mut sizes: Vec<_> = text.clone().take(256).map(|span| span.font_size).collect();
+    sizes.sort_unstable_by(f32::total_cmp);
+    let body_size = *sizes.get(sizes.len() / 2)?;
+    let header: Vec<_> = text
+        .take(12)
+        .take_while(|span| !known_title(span.text.trim()))
+        .collect();
+    let largest = header
+        .iter()
+        .map(|span| span.font_size)
+        .max_by(f32::total_cmp)?;
+    if largest < body_size * 1.2 {
+        return None;
+    }
+
+    // Include adjacent runs of the title font so wrapped titles keep every line.
+    let mut title = String::new();
+    let mut previous_y: Option<f32> = None;
+    for span in header
+        .into_iter()
+        .skip_while(|span| span.font_size < largest * 0.95)
+    {
+        if span.font_size < largest * 0.95
+            || previous_y.is_some_and(|y| (y - span.bbox.y).abs() > largest * 2.0)
+        {
+            break;
+        }
+        if span.text.chars().nth(500).is_some() {
+            return None;
+        }
+        for word in span.text.split_whitespace() {
+            if !title.is_empty() {
+                title.push(' ');
+            }
+            title.push_str(word);
+        }
+        if title.chars().nth(500).is_some() {
+            return None;
+        }
+        previous_y = Some(span.bbox.y);
+    }
+    (title.chars().filter(|c| c.is_alphabetic()).take(4).count() == 4
+        && !title.contains(char::is_control)
+        && usable_pdf_title(&title))
+    .then_some(title)
+}
+
 /// A paper in reading order, retaining page boundaries for citations.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedDocument {
-    /// Document information dictionary fields, used as the last metadata fallback.
+    /// PDF metadata used when scholarly lookup and model extraction are unavailable.
     #[serde(default)]
     pub info: PdfInfo,
     /// Number of pages in the original PDF.
@@ -218,7 +274,7 @@ pub enum ExtractError {
         limit: usize,
     },
     /// The PDF requires decryption.
-    #[error("The PDF is encrypted. Please upload an unlocked copy.")]
+    #[error("{ENCRYPTED_PDF_MESSAGE}")]
     Encrypted,
     /// Too little readable text to index.
     #[error("No extractable text: the PDF may be a scan.")]
@@ -318,10 +374,16 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
     let reference_start = last_reference_heading(&pages);
     Ok(ExtractedDocument {
         // A failure parsing optional metadata must not discard extracted pages.
-        info: catch_unwind(AssertUnwindSafe(|| pdf_info(&pdf)))
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
+        info: {
+            let mut info = catch_unwind(AssertUnwindSafe(|| pdf_info(&pdf)))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if let Ok(Some(title)) = catch_unwind(AssertUnwindSafe(|| prominent_title(&pdf))) {
+                info.title = Some(title);
+            }
+            info
+        },
         page_count,
         pages,
         reference_start,

@@ -19,7 +19,7 @@ use scholar::download::{PDF_HEADER_BYTES, has_pdf_magic};
 use sha2::{Digest, Sha256};
 use store::{
     db::StoreError,
-    files::{FileStore, FileStoreError, sanitize_display_name},
+    files::{FileStore, FileStoreError, provisional_title, sanitize_display_name},
     jobs::JobRepo,
     papers::{MetadataUpdate, NewPaper, PaperRepo},
     topics::TopicRepo,
@@ -249,12 +249,11 @@ async fn save(
     }
     let id = match target {
         Target::Topic(_) => {
-            let title = file
-                .name
-                .rsplit_once('.')
-                .filter(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
-                .map_or(file.name.as_str(), |(stem, _)| stem);
-            let mut paper = NewPaper::new(title, PaperStatus::Processing, MetadataSource::Pdf);
+            let mut paper = NewPaper::new(
+                provisional_title(&file.name),
+                PaperStatus::Processing,
+                MetadataSource::Llm,
+            );
             paper.content_hash = Some(file.hash.clone());
             match papers.insert(paper).await {
                 Ok(id) => id,

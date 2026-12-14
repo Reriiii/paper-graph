@@ -62,17 +62,53 @@ async fn creates_renames_and_deletes_a_topic_with_a_unique_name() -> TestResult 
 }
 
 #[tokio::test]
-async fn accepts_a_pdf_upload_and_processes_it_to_ready() -> TestResult {
-    let app = TestApp::builder().build()?;
-    let topic_id = create_topic(&app, "Uploads").await?;
-    let paper_id = upload_pdf(&app, topic_id).await?;
-    let queued = get_paper(&app, paper_id).await?;
-    assert_eq!(queued.summary.status, PaperStatus::Processing);
-    assert_eq!(queued.summary.stage, Some(JobStage::Extract));
+async fn replaces_the_provisional_upload_title_when_the_paper_is_ready() -> TestResult {
+    let title = "PAGE ONE ALPHA introduces the synthetic study.";
+    for legacy in [false, true] {
+        let app = TestApp::builder()
+            .stub_model(StubLanguageModel::new().with_json(json!({
+                "title": title, "authors": [], "year": null, "abstract": null,
+            })))
+            .build()?;
+        let topic_id = create_topic(&app, "Uploads").await?;
+        let paper_id = upload_pdf(&app, topic_id).await?;
+        if legacy {
+            app.state
+                .db
+                .call(move |db| {
+                    db.execute(
+                        "UPDATE paper SET metadata_source = 'pdf' WHERE id = ?1",
+                        [paper_id.get()],
+                    )?;
+                    Ok(())
+                })
+                .await?;
+        }
+        let queued = get_paper(&app, paper_id).await?;
+        assert_eq!(queued.summary.status, PaperStatus::Processing);
+        assert_eq!(queued.summary.stage, Some(JobStage::Extract));
+        assert_eq!(queued.summary.title, "fixture");
 
+        let ready = run_to_ready(app, paper_id).await?;
+        assert!(ready.has_pdf);
+        assert_eq!(ready.page_count, Some(3));
+        assert_eq!(ready.summary.title, title);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn upload_uses_the_printed_title_without_a_model_key() -> TestResult {
+    let app = TestApp::builder().openai_key_configured(false).build()?;
+    let topic_id = create_topic(&app, "Local uploads").await?;
+    let pdf = fs::read(fixtures_dir().join("pdf/generated/paper-title.pdf")).await?;
+    let UploadResult::Accepted { paper_id } =
+        upload(&app, topic_id, "archived-copy.pdf", &pdf).await?
+    else {
+        return Err("expected an accepted upload".into());
+    };
     let ready = run_to_ready(app, paper_id).await?;
-    assert!(ready.has_pdf);
-    assert_eq!(ready.page_count, Some(3));
+    assert_eq!(ready.summary.title, "Learning from Small Data");
     Ok(())
 }
 

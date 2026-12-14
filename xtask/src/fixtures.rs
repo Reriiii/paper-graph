@@ -78,6 +78,27 @@ pub(super) fn generate(workspace_root: &Path, encrypted_sample: bool) -> io::Res
     let (truncated, _) = valid.split_at(valid.len() / 2);
     fs::write(generated.join("truncated.pdf"), truncated)?;
 
+    // A two-line printed title with an unrelated running header and no PDF metadata.
+    let mut titled_page = b"BT /F1 12 Tf 72 752 Td (Research notes) Tj ET\n\
+        BT /F1 24 Tf 72 710 Td (Learning from) Tj ET\n\
+        BT /F1 24 Tf 72 682 Td (Small Data) Tj ET\n"
+        .to_vec();
+    titled_page.extend(text_column(
+        72,
+        640,
+        &[
+            "Avery Example and Sam Example",
+            "Abstract",
+            "This synthetic study compares approaches to learning from limited observations.",
+            "We describe the method and discuss the results in this fixture.",
+        ],
+    )?);
+    write_file(
+        &generated.join("paper-title.pdf"),
+        &[PageContent::new(&titled_page)],
+        false,
+    )?;
+
     let mut columns = text_column(
         72,
         720,

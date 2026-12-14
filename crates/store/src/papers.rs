@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 
 use crate::{
     db::{Db, StoreError},
+    files::provisional_title,
     timestamp,
 };
 
@@ -333,6 +334,18 @@ impl PaperRepo {
                 let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let now = OffsetDateTime::now_utc();
                 let mut paper = read_paper(&transaction, id, now.year())?;
+                // Older uploads recorded the filename as PDF-sourced metadata.
+                let provisional = source == MetadataSource::Llm
+                    && paper.metadata_source == MetadataSource::Pdf
+                    && update.title.is_some()
+                    && transaction
+                        .query_row(
+                            "SELECT original_name FROM paper_file WHERE paper_id = ?1",
+                            [id.get()],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?
+                        .is_some_and(|filename| provisional_title(&filename) == paper.title);
                 let mut merge = MetadataMerge {
                     source,
                     can_replace: precedence(source) >= precedence(paper.metadata_source),
@@ -341,7 +354,7 @@ impl PaperRepo {
                     accepted: false,
                 };
 
-                if let Some(title) = merge.take("title", update.title, true) {
+                if let Some(title) = merge.take("title", update.title, !provisional) {
                     nonblank(&title, "paper title")?;
                     paper.title = title;
                 }

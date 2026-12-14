@@ -43,6 +43,13 @@ pub enum FileStoreError {
     Store(#[from] StoreError),
 }
 
+/// Initial display title derived from the sanitized upload filename.
+pub fn provisional_title(name: &str) -> &str {
+    name.rsplit_once('.')
+        .filter(|(stem, ext)| !stem.trim().is_empty() && ext.eq_ignore_ascii_case("pdf"))
+        .map_or(name, |(stem, _)| stem)
+}
+
 /// The stored original PDF for one paper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaperFile {
