@@ -144,6 +144,8 @@ text_enum! {
     pub enum ConnectionKind {
         /// One paper cites the other.
         Cites => "cites",
+        /// Both papers cite one or more works identified in their bibliographies.
+        SharedReferences => "shared_references",
         /// The papers have similar content.
         Similar => "similar",
         /// The user defined the relationship.

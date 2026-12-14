@@ -93,7 +93,10 @@ json_server! {
         if let Some(model)=answer_model{s.models.answer_model=model.trim().to_owned();}
         if let Some(model)=utility_model{s.models.utility_model=model.trim().to_owned();}
         if let Some(limit)=monthly_limit_usd{s.budget.monthly_limit_usd=limit;}
-        if let Some(graph)=similarity_defaults{s.graph=graph;}
+        if let Some(graph)=similarity_defaults{
+            s.graph.similar_top_k=graph.similar_top_k;
+            s.graph.default_similarity_threshold=graph.default_similarity_threshold;
+        }
         s.validate().map_err(|errors|AppError::validation("settings",errors.iter().map(ToString::to_string).collect::<Vec<_>>().join(". ")))?;
         let dir=app.data_dir;
         let updated=tokio::task::spawn_blocking(move ||{

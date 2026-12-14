@@ -12,6 +12,7 @@ use crate::{
             ask, delete_conversation, get_conversation, list_conversations, read_stream,
             set_conversation_scope,
         },
+        graph::graph_comparison_candidates,
         notes::save_note,
     },
     components::{
@@ -93,8 +94,15 @@ struct Drafts {
     new_scope: Vec<PaperId>,
     new_scope_mode: Option<ConversationScope>,
     paper_bookmark: Option<String>,
+    graph_pair: Option<GraphLaunch>,
     questions: BTreeMap<ConversationId, String>,
     receipt: Option<Receipt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum GraphLaunch {
+    Pair([PaperId; 2]),
+    Invalid,
 }
 
 impl Drafts {
@@ -156,6 +164,7 @@ impl Drafts {
             return false;
         };
         self.selected = None;
+        self.graph_pair = None;
         self.new_scope_mode = Some(ConversationScope::Fixed);
         self.new_scope = paper
             .parse::<i64>()
@@ -164,6 +173,27 @@ impl Drafts {
             .into_iter()
             .collect();
         true
+    }
+
+    fn apply_graph_pair(&mut self, papers: &[String]) {
+        let pair = match papers {
+            [first, second] => first
+                .parse::<PaperId>()
+                .ok()
+                .zip(second.parse::<PaperId>().ok()),
+            _ => None,
+        };
+        self.selected = None;
+        self.paper_bookmark = None;
+        self.new_scope_mode = Some(ConversationScope::Fixed);
+        self.new_scope.clear();
+        self.graph_pair = Some(match pair {
+            Some((first, second)) if first != second && first.get() > 0 && second.get() > 0 => {
+                self.new_scope.extend([first, second]);
+                GraphLaunch::Pair([first, second])
+            }
+            _ => GraphLaunch::Invalid,
+        });
     }
 }
 
@@ -200,9 +230,14 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         sources,
     };
     let query = use_query_map();
-    let paper_query = move || query.with(|p| p.get_str("paper").map(str::to_owned));
+    let paper_query = move || query.with(|p| p.get_all("paper").unwrap_or_default());
     let mut initial = Drafts::default();
-    initial.apply_paper_bookmark(untrack(paper_query));
+    let requested = untrack(paper_query);
+    if requested.len() > 1 {
+        initial.apply_graph_pair(&requested);
+    } else {
+        initial.apply_paper_bookmark(requested.into_iter().next());
+    }
 
     let ready = sources.ready();
     let history = Resource::new_blocking(|| (), move |()| list_conversations(topic));
@@ -265,6 +300,55 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         })
     });
     let question = Memo::new(move |_| drafts.with(|state| state.question().to_owned()));
+    let graph_pair = Memo::new(move |_| {
+        drafts.with(|state| {
+            state
+                .selected
+                .is_none()
+                .then_some(state.graph_pair)
+                .flatten()
+        })
+    });
+    let pair_eligibility = Resource::new(
+        move || match graph_pair.get() {
+            Some(GraphLaunch::Pair(pair))
+                if ready.with(|ids| pair.iter().all(|id| ids.contains(id))) =>
+            {
+                Some(pair)
+            }
+            _ => None,
+        },
+        move |pair| async move {
+            let pair = pair?;
+            let available = graph_comparison_candidates(topic).await;
+            Some((pair, available))
+        },
+    );
+    let pair_unavailable = Memo::new(move |_| match graph_pair.get() {
+        Some(GraphLaunch::Pair(pair)) => {
+            let missing = ready.with(|ready| pair.into_iter().find(|id| !ready.contains(id)));
+            let missing = if let Some(id) = missing {
+                Some(id)
+            } else {
+                match pair_eligibility.get().flatten() {
+                    Some((checked, Ok(available))) if checked == pair => pair
+                        .into_iter()
+                        .find(|id| !available.iter().any(|paper| paper.paper_id == *id)),
+                    Some((checked, Err(_))) if checked == pair => return Some(
+                        "Couldn’t check the selected papers. Reopen the pair from Graph to retry."
+                            .into(),
+                    ),
+                    _ => return Some("Checking the selected papers…".into()),
+                }
+            };
+            missing.map(|id| {
+                let paper = sources.title(id).unwrap_or_else(|| format!("Paper {id}"));
+                format!("{paper} is unavailable. Choose ready papers in Sources.")
+            })
+        }
+        Some(GraphLaunch::Invalid) => Some("Choose two distinct topic papers in Sources.".into()),
+        None => None,
+    });
     let edit = Callback::new(move |text: String| {
         drafts.update(|state| state.set_question(text));
         persist();
@@ -307,6 +391,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                     if clear_new_scope {
                         state.new_scope.clear();
                         state.new_scope_mode = None;
+                        state.graph_pair = None;
                     }
                     if state.selected == receipt.origin {
                         state.selected = Some(receipt.conversation);
@@ -400,15 +485,19 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         let origin = active.get_untracked();
                         let text = question.get_untracked();
                         let ids = scope.get_untracked();
-                        if origin != selected.get_untracked() || text.trim().is_empty() || ids.is_empty() || awaiting_read.get_untracked() {
+                        if origin != selected.get_untracked() || text.trim().is_empty() || ids.is_empty() || awaiting_read.get_untracked() || pair_unavailable.with_untracked(Option::is_some) {
                             return Ok(());
                         }
                         let selection = (origin.is_none() && scope_mode.get_untracked() == Some(ConversationScope::Fixed)).then_some(ids);
+                        let pair = match graph_pair.get_untracked() {
+                            Some(GraphLaunch::Pair(pair)) => Some(pair),
+                            _ => None,
+                        };
                         let model = model.get_untracked();
                         pending_turn.set(Some(text.clone()));
                         progress.set("Finding passages…".into());
                         scroll_to_latest(conversation);
-                        let streamed = match ask(topic, origin, text.clone(), selection, (!model.is_empty()).then(|| model.to_owned())).await {
+                        let streamed = match ask(topic, origin, text.clone(), selection, (!model.is_empty()).then(|| model.to_owned()), pair).await {
                             Ok(stream) => read_stream(stream, move |event| match event {
                                 AnswerEvent::Started { conversation_id, message_id } => {
                                     drafts.try_update(|state| state.receipt = Some(Receipt {
@@ -452,27 +541,50 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     });
 
     #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
-    Effect::new(move |previous: Option<()>| {
-        let paper = paper_query();
-        if previous.is_none()
-            && let Some(saved) = browser::load(topic)
-        {
-            drafts.set(saved);
-        }
-        if drafts.try_update(|state| state.apply_paper_bookmark(paper)) == Some(true) {
-            thread.set(None);
-        }
-        persist();
-        if previous.is_none() {
-            let (recover, selected) =
-                drafts.with_untracked(|state| (state.receipt.is_some(), state.selected));
-            if recover {
-                action.dispatch(Command::Recover);
-            } else if let Some(id) = selected {
-                action.dispatch(Command::Restore(id));
+    {
+        let navigate = leptos_router::hooks::use_navigate();
+        Effect::new(move |previous: Option<bool>| {
+            let paper = paper_query();
+            if previous.is_none()
+                && let Some(saved) = browser::load(topic)
+            {
+                drafts.set(saved);
             }
-        }
-    });
+            let mut consumed = previous.unwrap_or_default() && paper.len() > 1;
+            if paper.len() > 1 && !consumed && !awaiting_read.get() {
+                consumed = true;
+                drafts.update(|state| state.apply_graph_pair(&paper));
+                thread.set(None);
+                persist();
+                if !storage_unavailable.get_untracked() {
+                    navigate(
+                        &format!("/topics/{topic}/ask"),
+                        leptos_router::NavigateOptions {
+                            replace: true,
+                            scroll: false,
+                            ..Default::default()
+                        },
+                    );
+                }
+            } else if paper.len() <= 1
+                && drafts.try_update(|state| state.apply_paper_bookmark(paper.into_iter().next()))
+                    == Some(true)
+            {
+                thread.set(None);
+            }
+            persist();
+            if previous.is_none() {
+                let (recover, selected) =
+                    drafts.with_untracked(|state| (state.receipt.is_some(), state.selected));
+                if recover {
+                    action.dispatch(Command::Recover);
+                } else if let Some(id) = selected {
+                    action.dispatch(Command::Restore(id));
+                }
+            }
+            consumed
+        });
+    }
     #[cfg(not(all(feature = "hydrate", target_arch = "wasm32")))]
     let _ = Command::Restore;
 
@@ -498,6 +610,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             && active.get() == selected.get()
             && !awaiting_read.get()
             && !scope.with(Vec::is_empty)
+            && pair_unavailable.with(Option::is_none)
             && blocked().is_none()
             && question.with(|text| !text.trim().is_empty())
     };
@@ -535,6 +648,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                     ConversationScope::AllReady
                 });
                 state.new_scope = scope.unwrap_or_default();
+                state.graph_pair = None;
             });
             persist();
         }
@@ -656,7 +770,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                 </label>
                 <Transition>
                     <button type="submit" class="ask-send" disabled=move || !can_send()
-                        aria-describedby=move || blocked().map(|_| "chat-send-reason") title="Send message">
+                        aria-describedby=move || if pair_unavailable.with(Option::is_some) { Some("graph-pair-error") } else { blocked().map(|_| "chat-send-reason") } title="Send message">
                         <span class="sr-only">"Send message"</span>
                         <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
                     </button>
@@ -710,6 +824,13 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         </select>
                     </label>
                 </div>
+                {move || match graph_pair.get() {
+                    Some(GraphLaunch::Pair(pair)) => Some(view! {
+                        <p class="graph-chat-sources">{pair.map(|id| sources.title(id).unwrap_or_else(|| format!("Paper {id}"))).join(" · ")}</p>
+                    }),
+                    _ => None,
+                }}
+                {move || pair_unavailable.get().map(|message| view! { <p id="graph-pair-error" role="status">{message}</p> })}
                 <Show when=move || storage_unavailable.get()>
                     <p role="status">"This browser couldn’t save your draft. Copy it before leaving or refreshing."</p>
                 </Show>
@@ -838,6 +959,27 @@ mod tests {
         assert_eq!(drafts.selected, None);
         assert!(drafts.new_scope.is_empty());
         assert_eq!(drafts.scope_mode(), ConversationScope::Fixed);
+    }
+
+    #[test]
+    fn graph_launch_reopens_the_same_pair_as_a_new_fixed_draft() -> serde_json::Result<()> {
+        let mut drafts = Drafts::default();
+        let requested = ["3".into(), "7".into()];
+        drafts.apply_graph_pair(&requested);
+        assert_eq!(drafts.new_scope, [PaperId::new(3), PaperId::new(7)]);
+        let saved = ConversationId::new(11);
+        drafts.selected = Some(saved);
+        drafts.set_question("Keep this work".into());
+        drafts.apply_graph_pair(&requested);
+        assert_eq!(drafts.selected, None);
+        assert_eq!(drafts.question_for(Some(saved)), "Keep this work");
+        let mut restored: Drafts = serde_json::from_str(&serde_json::to_string(&drafts)?)?;
+        assert_eq!(restored.graph_pair, drafts.graph_pair);
+        restored.apply_graph_pair(&["3".into(), "3".into()]);
+        assert_eq!(restored.graph_pair, Some(GraphLaunch::Invalid));
+        assert_eq!(restored.scope_mode(), ConversationScope::Fixed);
+        assert!(restored.new_scope.is_empty());
+        Ok(())
     }
 
     #[test]

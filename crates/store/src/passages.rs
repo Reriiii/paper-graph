@@ -1,8 +1,11 @@
 //! Stores passages and embeddings. SQLite triggers keep the FTS index in sync.
 
-use domain::ids::{PaperId, PassageId, TopicId};
+use domain::{
+    dto::CitationView,
+    ids::{PaperId, PassageId, TopicId},
+};
 use rusqlite::{
-    OptionalExtension, Row, Statement, TransactionBehavior, params,
+    Connection, OptionalExtension, Row, Statement, TransactionBehavior, params,
     types::{FromSql, ValueRef},
 };
 
@@ -140,6 +143,8 @@ impl PassageRepo {
                         ids.push(PassageId::new(last_id));
                     }
                 }
+                crate::connections::invalidate_passage_evidence(&transaction, paper)?;
+                crate::connections::mark_paper_graph_dirty(&transaction, paper)?;
                 transaction.commit()?;
                 Ok(ids)
             })
@@ -155,6 +160,21 @@ impl PassageRepo {
     pub async fn get(&self, id: PassageId) -> Result<Passage, StoreError> {
         self.db
             .call(move |db| fetch_passage(&mut db.prepare(BY_ID)?, id))
+            .await
+    }
+
+    /// Tests a citation against the live body text and location in this topic.
+    ///
+    /// # Errors
+    /// Returns a storage error if the query fails.
+    pub async fn current_citation(
+        &self,
+        topic: TopicId,
+        citation: &CitationView,
+    ) -> Result<bool, StoreError> {
+        let citation = citation.clone();
+        self.db
+            .call(move |db| current_citation(db, topic, &citation))
             .await
     }
 
@@ -312,6 +332,52 @@ impl PassageRepo {
             })
             .await
     }
+}
+
+/// Tests a citation's source, location and excerpt in the caller's database snapshot.
+///
+/// # Errors
+/// Returns a storage error if the query fails.
+pub fn current_citation(
+    db: &Connection,
+    topic: TopicId,
+    citation: &CitationView,
+) -> Result<bool, StoreError> {
+    let (Some(paper), Some(passage)) = (citation.paper_id, citation.passage_id) else {
+        return Ok(false);
+    };
+    if citation.quote.trim().is_empty() {
+        return Ok(false);
+    }
+    Ok(
+        live_body_source(db, topic, paper, passage)?.is_some_and(|(first, last, text)| {
+            let page = if first == last {
+                first.to_string()
+            } else {
+                format!("{first}–{last}")
+            };
+            citation.page == page && text.contains(&citation.quote)
+        }),
+    )
+}
+
+pub(crate) fn live_body_source(
+    db: &Connection,
+    topic: TopicId,
+    paper: PaperId,
+    passage: PassageId,
+) -> Result<Option<(i64, i64, String)>, StoreError> {
+    Ok(db
+        .query_row(
+            "SELECT ps.page_start,ps.page_end,ps.text
+         FROM passage AS ps JOIN paper AS p ON p.id=ps.paper_id
+         JOIN topic_paper AS tp ON tp.paper_id=p.id
+         WHERE tp.topic_id=?1 AND p.id=?2 AND ps.id=?3 AND p.status='ready'
+             AND ps.in_references=0 AND length(ps.text)>0",
+            params![topic.get(), paper.get(), passage.get()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
 }
 
 fn validate_batch(passages: &mut [NewPassage]) -> Result<(), StoreError> {

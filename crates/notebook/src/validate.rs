@@ -48,6 +48,20 @@ impl ValidatedAnswer {
 }
 
 impl AnswerSources<'_> {
+    /// Withhold a buffered draft if its citation markers or paragraph coverage are invalid.
+    pub(crate) fn validate_buffered(
+        &self,
+        output: &str,
+    ) -> Result<ValidatedAnswer, domain::error::AppError> {
+        let answer = self.validate(output)?;
+        if answer.outcome == Outcome::Answered
+            && (answer.citations.is_empty() || !answer.flags.is_empty())
+        {
+            return Ok(ValidatedAnswer::not_found());
+        }
+        Ok(answer)
+    }
+
     /// Validate the complete answer after joining the streamed deltas.
     pub fn validate(&self, output: &str) -> Result<ValidatedAnswer, domain::error::AppError> {
         if output.trim() == "NOT_FOUND" {

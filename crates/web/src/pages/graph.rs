@@ -4,14 +4,19 @@ use crate::{
     api::{
         graph::*,
         library::{get_paper, update_topic},
+        notes::compare_papers,
     },
     components::{
+        comparison_table::GraphComparisonView,
         graph_svg::{GraphSvg, Selection},
         icon::{Glyph, Icon},
     },
 };
 use domain::{
-    dto::{ConnectionDetail, ConnectionEvidence, GraphEdge, GraphNode, GraphView},
+    dto::{
+        ConnectionDetail, ConnectionEvidence, GraphEdge, GraphEdgeIdentity, GraphNode, GraphView,
+        PaperRef,
+    },
     enums::{ConnectionKind, PaperStatus},
     error::AppError,
     ids::{ConnectionId, PaperId, TopicId},
@@ -86,6 +91,8 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
     let filter = RwSignal::new(GraphFilter::default());
     let selected = RwSignal::new(None::<Selection>);
     let focus = RwSignal::new(None::<PaperId>);
+    let pair = RwSignal::new([None::<PaperId>; 2]);
+    let candidates = Resource::new_blocking(|| (), move |()| graph_comparison_candidates(topic));
     let change = Action::new(move |edit: &Edit| edit.clone().apply(topic));
     let edit = Callback::new(move |op| {
         change.dispatch(op);
@@ -103,7 +110,8 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
         if let Ok(timer) = set_interval_with_handle(
             move || {
                 if data.with_untracked(|r|matches!(r,Some(Ok((g,_))) if g.nodes.iter().any(|n|n.status==PaperStatus::Processing))){
-                data.refetch()
+                    data.refetch();
+                    candidates.refetch();
             }
             },
             std::time::Duration::from_secs(4),
@@ -133,6 +141,7 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
         } on:reset=move|_|{filter.set(GraphFilter::default());selected.set(None);focus.set(None);}>
             <label>"Connection"<select node_ref=kind>
                 <option value="">"All types"</option><option value="cites">"Cites"</option>
+                <option value="shared_references">"Shared references"</option>
                 <option value="similar">"Similar"</option><option value="manual">"Manual"</option>
             </select></label>
             <label>"From year"<input type="number" min="1000" max="9999" node_ref=start/></label>
@@ -147,7 +156,15 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
             {move||Suspend::new(async move{
                 match data.await {
                     Err(e)=>view!{<p role="alert">{e.to_string()}</p>}.into_any(),
-                    Ok((graph,hidden))=>view!{<Explorer topic graph hidden selected focus edit/>}.into_any()
+                    Ok((graph,hidden))=>view!{<Explorer topic graph hidden selected focus pair edit/>}.into_any()
+                }
+            })}
+        </Suspense>
+        <Suspense fallback=||view!{<p>"Loading papers for comparison…"</p>}>
+            {move||Suspend::new(async move{
+                match candidates.await{
+                    Ok(candidates)=>view!{<ComparePanel topic pair candidates/>}.into_any(),
+                    Err(error)=>view!{<p role="alert">{error.to_string()}</p>}.into_any(),
                 }
             })}
         </Suspense>
@@ -161,6 +178,7 @@ fn Explorer(
     hidden: Vec<GraphEdge>,
     selected: RwSignal<Option<Selection>>,
     focus: RwSignal<Option<PaperId>>,
+    pair: RwSignal<[Option<PaperId>; 2]>,
     edit: Callback<Edit>,
 ) -> impl IntoView {
     let threshold = RwSignal::new(graph.similarity_threshold);
@@ -192,12 +210,14 @@ fn Explorer(
             </label>
             <span class="graph-key"><svg aria-hidden="true" viewBox="0 0 24 12"><path d="M1 6h21m-5-5 5 5-5 5"/></svg>"Cites"</span>
             <span class="graph-key similar"><svg aria-hidden="true" viewBox="0 0 24 12"><path stroke-dasharray="6 4" d="M0 6h24"/></svg>"Similar"</span>
+            <span class="graph-key shared"><svg aria-hidden="true" viewBox="0 0 24 12"><path stroke-dasharray="2 4" d="M0 6h24"/></svg>"Shared references"</span>
             <span class="graph-key manual"><svg aria-hidden="true" viewBox="0 0 24 12"><path d="M0 6h24"/></svg>"Manual"</span>
             <span class="graph-key cited-by" title="Circle size and number show how many papers in this view cite each paper">
                 <svg aria-hidden="true" viewBox="0 0 24 12"><circle cx="5" cy="6" r="3"/><circle cx="17" cy="6" r="5.5"/></svg>
                 "Cited by"
             </span>
-            {move||focus.get().map(|_|view!{<button on:click=move|_|focus.set(None)>"Show all papers"</button>})}
+            <button type="button" hidden=move||selected.get().is_none()&&focus.get().is_none()
+                on:click=move|_|{selected.set(None);focus.set(None)}>"Clear selection"</button>
         </div>
         <div class="graph-layout">
             <div>
@@ -209,7 +229,7 @@ fn Explorer(
                             if graph.nodes.len()==1 {"paper"} else {"papers"}, graph.edges.len(),
                             if graph.edges.len()==1 {"connection"} else {"connections"})}</p>
                         {graph.edges.is_empty().then(||view!{<p>"No connections found. Select a paper to add a link."</p>})}
-                        <GraphSvg graph selected pin/>
+                        <GraphSvg topic graph selected pin/>
                     }.into_any()
                 }}
                 <details><summary>"Hidden and removed links"</summary>{hidden}</details>
@@ -221,8 +241,8 @@ fn Explorer(
                         Some(Selection::Paper(id)) if graph.nodes.iter().any(|n|n.paper_id==id)=>view!{
                             <PaperPanel topic id graph selected focus edit/>
                         }.into_any(),
-                        Some(Selection::Edge(id)) if let Some(edge)=graph.edges.into_iter().find(|e|e.id==id)=>view!{
-                            <EdgePanel edge selected edit/>
+                        Some(Selection::Edge(expected)) if let Some(edge)=graph.edges.into_iter().find(|e|e.identity(topic)==expected)=>view!{
+                            <EdgePanel expected edge selected pair edit/>
                         }.into_any(),
                         _=>view!{<p>"Select a paper or a connection to see details."</p>}.into_any(),
                     }
@@ -256,13 +276,34 @@ fn PaperPanel(
     let pinned = node.is_some_and(|n| n.pinned);
     let title = node.map(|n| n.title.clone());
     let ready = node.is_some_and(|n| n.status == PaperStatus::Ready);
-    let links=graph.edges.iter().filter(|e|e.from==id||e.to==id).filter_map(|e|{
-        let other=graph.nodes.iter().find(|n|n.paper_id==if e.from==id{e.to}else{e.from})?;
-        let arrow=if !e.directed{"↔"}else if e.from==id{"→"}else{"←"};
-        let label=format!("{} {arrow} {}",e.label.as_str(),other.title);
-        let link=e.id;
-        Some(view!{<li><button on:click=move|_|selected.set(Some(Selection::Edge(link)))>{label}</button></li>})
-    }).collect_view();
+    let groups = [
+        ("Cites", ConnectionKind::Cites, Some(true)),
+        ("Cited by", ConnectionKind::Cites, Some(false)),
+        ("Shared references", ConnectionKind::SharedReferences, None),
+        ("Text similarity", ConnectionKind::Similar, None),
+        ("Researcher annotations", ConnectionKind::Manual, None),
+    ];
+    let relationships = groups.into_iter().filter_map(|(name, kind, outgoing)| {
+        let links: Vec<_> = graph.edges.iter().filter_map(|edge| {
+            if edge.kind != kind || (edge.from != id && edge.to != id)
+                || outgoing.is_some_and(|out| out != (edge.from == id)) {
+                return None;
+            }
+            let other_id = if edge.from == id { edge.to } else { edge.from };
+            let other = graph.nodes.iter().find(|node| node.paper_id == other_id)?;
+            let label = if let Some(count) = edge.shared_work_count {
+                format!("{} ({count})", other.title)
+            } else if kind == ConnectionKind::Manual {
+                format!("{} · {}", other.title, edge.label.as_str())
+            } else {
+                other.title.clone()
+            };
+            let expected = edge.identity(topic);
+            Some(view!{<li><button type="button" on:click=move|_|selected.set(Some(Selection::Edge(expected)))>{label}</button></li>})
+        }).collect();
+        (!links.is_empty()).then(||view!{<div><h4>{name}</h4><ul>{links}</ul></div>})
+    }).collect::<Vec<_>>();
+    let isolated = relationships.is_empty();
     view! {
         <h3>{title}</h3>
         <Suspense fallback=||view!{<p>"Loading metadata…"</p>}>
@@ -282,7 +323,8 @@ fn PaperPanel(
             <button on:click=move|_|focus.set(Some(id))>"Focus on neighbors"</button>
             {pinned.then(||view!{<button on:click=move|_|edit.run(Edit::Unpin(id))>"Unpin"</button>})}
         </div>
-        <h4>"Connections"</h4><ul>{links}</ul>
+        {relationships}
+        {isolated.then(||view!{<p>"No visible connections for this paper."</p>})}
         <ManualForm from=id targets=graph.nodes edit/>
     }
 }
@@ -324,21 +366,27 @@ fn ManualForm(
 
 #[component]
 fn EdgePanel(
+    expected: GraphEdgeIdentity,
     edge: GraphEdge,
     selected: RwSignal<Option<Selection>>,
+    pair: RwSignal<[Option<PaperId>; 2]>,
     edit: Callback<Edit>,
 ) -> impl IntoView {
     let id = edge.id;
-    let detail = Resource::new(move || id, get_connection);
+    let detail = Resource::new(
+        move || expected,
+        |expected| get_connection(expected.connection_id, Some(expected)),
+    );
     let manual = edge.kind == ConnectionKind::Manual;
     let heading = format!("{} · {}", edge.label.as_str(), edge.origin.as_str());
     let edge = StoredValue::new(edge);
     view! {
         <h3>{heading}</h3>
+        <button type="button" on:click=move|_|pair.set([Some(expected.from),Some(expected.to)])>"Select both papers"</button>
         <Suspense fallback=||view!{<p>"Loading evidence…"</p>}>
             {move||Suspend::new(async move{
                 match detail.await{
-                    Ok(data)=>view!{<Evidence data edge=edge.get_value() selected edit/>}.into_any(),
+                    Ok(data)=>view!{<Evidence data expected edge=edge.get_value() selected edit/>}.into_any(),
                     Err(e)=>view!{<p role="alert">{e.to_string()}</p>}.into_any(),
                 }
             })}
@@ -354,21 +402,112 @@ fn EdgePanel(
 }
 
 #[component]
+fn ComparePanel(
+    topic: TopicId,
+    pair: RwSignal<[Option<PaperId>; 2]>,
+    candidates: Vec<PaperRef>,
+) -> impl IntoView {
+    let candidates = StoredValue::new(candidates);
+    let choice = Memo::new(move |_| {
+        let [Some(first), Some(second)] = pair.get() else {
+            return None;
+        };
+        (first != second
+            && candidates.with_value(|papers| {
+                [first, second]
+                    .into_iter()
+                    .all(|id| papers.iter().any(|paper| paper.paper_id == id))
+            }))
+        .then_some([first, second])
+    });
+    let revision = RwSignal::new(0_u32);
+    Effect::new(move |_| {
+        pair.track();
+        revision.update(|revision| *revision = revision.wrapping_add(1));
+    });
+    let compare = Action::new(move |request: &(u32, [PaperId; 2])| {
+        let (revision, ids) = *request;
+        async move {
+            let aspects = [
+                "Method",
+                "Dataset or study population",
+                "Evaluation measure",
+                "Findings",
+                "Evaluation conditions",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            (
+                revision,
+                ids,
+                compare_papers(topic, ids.to_vec(), aspects).await,
+            )
+        }
+    });
+    let picker = |slot: usize, label| {
+        let options = candidates.get_value().into_iter().map(|paper| {
+            let id = paper.paper_id;
+            view! { <option value=id.to_string() prop:selected=move||pair.get().get(slot)==Some(&Some(id))>{paper.title}</option> }
+        }).collect_view();
+        view! {
+            <label>{label}<select on:change=move|event|{
+                let id=event_target_value(&event).parse().ok();
+                pair.update(|pair|if let Some(item)=pair.get_mut(slot){*item=id});
+            }>
+                <option value="" prop:selected=move||pair.get().get(slot)==Some(&None)>"Choose a ready paper"</option>
+                {move||pair.get().get(slot).copied().flatten().filter(|id|!candidates.with_value(|papers|papers.iter().any(|p|p.paper_id==*id))).map(|id|view!{
+                    <option value=id.to_string() prop:selected=true disabled>{format!("Paper {id} · unavailable")}</option>
+                })}
+                {options}
+            </select></label>
+        }
+    };
+    view! {
+        <section class="graph-compare" aria-label="Compare topic papers">
+            <h3>"Compare papers"</h3>
+            <div class="graph-tools">
+                {picker(0,"First paper")}{picker(1,"Second paper")}
+                <button type="button" disabled=move||choice.get().is_none()||compare.pending().get()
+                    on:click=move|_|if let Some(ids)=choice.get_untracked(){compare.dispatch((revision.get_untracked(),ids));}>
+                    "Compare evidence"
+                </button>
+                {move||choice.get().map(|[first,second]|view!{
+                    <a href=format!("/topics/{topic}/ask?paper={first}&paper={second}")>"Ask Chat about these papers"</a>
+                })}
+            </div>
+            {move||match pair.get(){
+                [Some(first),Some(second)] if first==second => Some(view!{<p role="status">"Choose two different papers."</p>}),
+                [Some(_),Some(_)] if choice.get().is_none() => Some(view!{<p role="status">"Choose a paper with ready text to replace the unavailable source."</p>}),
+                _ => None,
+            }}
+            {move||compare.pending().get().then(||view!{<p role="status">"Comparing papers…"</p>})}
+            {move||compare.value().get().filter(|(version,ids,_)|*version==revision.get()&&choice.get()==Some(*ids)).map(|(_,_,result)|match result {
+                Ok(table)=>view!{<GraphComparisonView table/>}.into_any(),
+                Err(error)=>view!{<p role="alert">{error.to_string()}</p>}.into_any(),
+            })}
+        </section>
+    }
+}
+
+#[component]
 fn Evidence(
     data: ConnectionDetail,
+    expected: GraphEdgeIdentity,
     edge: GraphEdge,
     selected: RwSignal<Option<Selection>>,
     edit: Callback<Edit>,
 ) -> impl IntoView {
     let from = edge.from;
     let ids = data.papers.each_ref().map(|p| p.paper_id);
+    let titles = data.papers.each_ref().map(|p| p.title.clone());
     let links=data.papers.into_iter().map(|p|view!{
         <li><button on:click=move|_|selected.set(Some(Selection::Paper(p.paper_id)))>{p.title}</button></li>
     }).collect_view();
     view! {
         <ol>{links}</ol>
         {match data.evidence{
-            ConnectionEvidence::Manual{note}=>view!{<ManualForm from targets=vec![] edit existing=edge note=note.unwrap_or_default()/>}.into_any(),
+            ConnectionEvidence::Manual{note}=>view!{<p>"Researcher annotation"</p><ManualForm from targets=vec![] edit existing=edge note=note.unwrap_or_default()/>}.into_any(),
+            ConnectionEvidence::SharedReferences{work_count}=>view!{<SharedReferences expected titles work_count/>}.into_any(),
             ConnectionEvidence::Similar{description,cited_passage_ids,score}=>view!{
                 <p>{format!("{:.1}% similarity",score*100.)}</p>
                 <p>{description.unwrap_or_else(||"A cited description is unavailable. Reopen the link to retry.".to_owned())}</p>
@@ -376,20 +515,59 @@ fn Evidence(
                     <a href=format!("/papers/{paper}?passage={passage}")>{format!("Open S{} ",i+1)}</a>
                 }).collect_view()}
             }.into_any(),
-            ConnectionEvidence::Cites{reference_id,citing_sentence,citing_passage_id}=>{
-                let paper=Resource::new(move||from,get_paper);
+            ConnectionEvidence::Cites{citing_sentence,citing_passage_id,..}=>{
                 view!{
-                    <Suspense fallback=||view!{<p>"Loading reference…"</p>}>
-                        {move||Suspend::new(async move{
-                            let entry=paper.await.ok().and_then(|p|p.references.into_iter().find(|r|r.id==reference_id));
-                            view!{<p>{entry.map(|r|r.raw_text).unwrap_or_else(||"Reference unavailable.".into())}</p>}
-                        })}
-                    </Suspense>
-                    {citing_sentence.zip(citing_passage_id).map(|(text,id)|view!{
-                        <blockquote>{text}</blockquote><a href=format!("/papers/{from}?passage={id}")>"Open citing passage"</a>
-                    })}
+                    <p>{format!("{} cites {}",titles[0],titles[1])}</p>
+                    {data.reference.map(|entry|view!{<p>{entry.raw_text}" · "{reference_origin(entry.source)}</p>})}
+                    {citing_sentence.zip(citing_passage_id).map_or_else(
+                        ||view!{<p>"Citing passage unavailable."</p>}.into_any(),
+                        |(text,id)|view!{<blockquote>{text}</blockquote><a href=format!("/papers/{from}?passage={id}")>"Open citing passage"</a>}.into_any(),
+                    )}
                 }.into_any()
             }
         }}
+    }
+}
+
+fn reference_origin(source: domain::enums::ReferenceSource) -> &'static str {
+    match source {
+        domain::enums::ReferenceSource::Parsed => "Parsed bibliography",
+        domain::enums::ReferenceSource::Openalex => "OpenAlex metadata",
+    }
+}
+
+#[component]
+fn SharedReferences(
+    expected: GraphEdgeIdentity,
+    titles: [String; 2],
+    work_count: u32,
+) -> impl IntoView {
+    let offset = RwSignal::new(0_u32);
+    let titles = StoredValue::new(titles);
+    let page = Resource::new(
+        move || offset.get(),
+        move |offset| get_shared_references(expected, offset, None),
+    );
+    view! {
+        <p>{format!("{work_count} shared {}",if work_count==1{"work"}else{"works"})}</p>
+        <Suspense fallback=||view!{<p>"Loading bibliography…"</p>}>
+            {move||Suspend::new(async move{
+                match page.await{
+                    Ok(data)=>view!{
+                        {data.matches.into_iter().map(|record|{
+                            let rows=titles.get_value().into_iter().zip(record.entries).map(|(title,entry)|view!{
+                                <dt>{title}</dt><dd>{entry.raw_text}" · "{reference_origin(entry.source)}</dd>
+                            }).collect_view();
+                            view!{<h4>{record.work_key}</h4><dl class="graph-evidence-list">{rows}</dl>}
+                        }).collect_view()}
+                        <div class="graph-tools">
+                            <button type="button" disabled=move||offset.get()==0 on:click=move|_|offset.update(|offset|*offset=offset.saturating_sub(20))>"Previous references"</button>
+                            {data.next_offset.map(|next|view!{<button type="button" on:click=move|_|offset.set(next)>"Next references"</button>})}
+                        </div>
+                    }.into_any(),
+                    Err(e)=>view!{<p role="alert">{e.to_string()}</p>}.into_any(),
+                }
+            })}
+        </Suspense>
     }
 }

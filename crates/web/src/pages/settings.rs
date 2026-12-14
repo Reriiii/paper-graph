@@ -50,6 +50,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
     let limit = RwSignal::new(initial.budget.monthly_limit_usd.to_string());
     let neighbors = RwSignal::new(initial.graph.similar_top_k.to_string());
     let threshold = RwSignal::new(initial.graph.default_similarity_threshold.to_string());
+    let assisted_chat = initial.graph.assisted_chat;
     let check = Action::new(|_: &()| async { check_models().await });
     let save = Action::new(move |_: &()| async move {
         let graph = GraphSettings {
@@ -61,6 +62,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                 .get_untracked()
                 .parse()
                 .map_err(|_| "Enter a threshold from 0 to 1.")?,
+            assisted_chat,
         };
         let budget = limit
             .get_untracked()

@@ -149,6 +149,7 @@ impl ReferenceRepo {
                         ])?;
                     }
                 }
+                crate::connections::mark_paper_graph_dirty(&transaction, citing)?;
                 transaction.commit()?;
                 Ok(())
             })

@@ -3,8 +3,15 @@
 
 mod support;
 
-use domain::values::TopicName;
-use store::topics::TopicRepo;
+use domain::{
+    enums::{MetadataSource, PaperStatus},
+    values::TopicName,
+};
+use store::{
+    papers::{NewPaper, PaperRepo},
+    passages::{NewPassage, PassageRepo},
+    topics::TopicRepo,
+};
 use support::{TestApp, TestResult};
 
 #[tokio::test]
@@ -63,5 +70,77 @@ async fn topic_entries_publish_named_tools_and_each_tool_links_back_to_chat() ->
         assert_eq!(nav.matches("aria-current=\"page\"").count(), 1);
     }
     assert!(app.stub_model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_pair_bookmarks_show_the_requested_papers_without_creating_a_thread() -> TestResult {
+    let app = TestApp::builder().build()?;
+    let db = &app.state.db;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics.create(TopicName::new("Bookmarks")?, None).await?;
+    let repo = PaperRepo::new(db.clone());
+    let mut ids = Vec::new();
+    for (title, status) in [
+        ("Forest trial", PaperStatus::Ready),
+        ("Field trial", PaperStatus::Ready),
+        ("Archived trial", PaperStatus::Failed),
+    ] {
+        let id = repo
+            .insert(NewPaper::new(
+                title,
+                PaperStatus::Processing,
+                MetadataSource::Pdf,
+            ))
+            .await?;
+        topics.add_paper(topic, id).await?;
+        if status == PaperStatus::Ready {
+            PassageRepo::new(db.clone())
+                .replace_for_paper(
+                    id,
+                    vec![NewPassage {
+                        ordinal: 0,
+                        page_start: 1,
+                        page_end: 1,
+                        char_start: 0,
+                        char_end: 11,
+                        section: None,
+                        text: "Trial notes".into(),
+                        is_reference: false,
+                    }],
+                )
+                .await?;
+        }
+        let failure = (status == PaperStatus::Failed).then(|| "Archived fixture".to_owned());
+        repo.set_status(id, status, failure).await?;
+        ids.push(id);
+    }
+    let [first, second, unavailable]: [_; 3] =
+        ids.try_into().map_err(|_| "expected three papers")?;
+    let valid = format!("/topics/{topic}/ask?paper={first}&paper={second}");
+    for _ in 0..2 {
+        let page = app.get(&valid).await?;
+        assert!(page.text()?.contains("Forest trial · Field trial"));
+    }
+    let unavailable = app
+        .get(&format!(
+            "/topics/{topic}/ask?paper={first}&paper={unavailable}"
+        ))
+        .await?;
+    assert!(
+        unavailable
+            .text()?
+            .contains("Archived trial is unavailable")
+    );
+    let single = app
+        .get(&format!("/topics/{topic}/ask?paper={first}"))
+        .await?;
+    assert!(!single.text()?.contains("graph-chat-sources"));
+    assert!(
+        store::conversations::ConversationRepo::new(db.clone())
+            .list(topic)
+            .await?
+            .is_empty()
+    );
     Ok(())
 }

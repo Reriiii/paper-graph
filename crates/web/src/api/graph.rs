@@ -1,7 +1,9 @@
 //! Topic graphs and per-edge operations.
 use super::library::{WireError, json_server};
 use domain::{
-    dto::{ConnectionDetail, GraphEdge, GraphView},
+    dto::{
+        ConnectionDetail, GraphEdge, GraphEdgeIdentity, GraphView, PaperRef, SharedReferencePage,
+    },
     enums::ConnectionKind,
     error::AppError,
     ids::{ConnectionId, PaperId, TopicId},
@@ -26,6 +28,15 @@ pub struct GraphFilter {
     pub author: Option<String>,
 }
 
+json_server! {
+    /// Returns topic papers with ready body text independently of graph filters.
+    fn graph_comparison_candidates(topic_id:TopicId)->Vec<PaperRef>;
+    "graph_comparison_candidates" {
+        let candidates=state()?.db.call(move |db|store::papers::ready_body_papers(db,topic_id,None)).await?;
+        Ok(candidates.into_iter().map(|paper|PaperRef{paper_id:paper.id,title:paper.title}).collect())
+    }
+}
+
 /// Changes to visibility survive automatic recomputation.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -46,7 +57,7 @@ json_server! {
         if filter.year_range.is_some_and(|(a,b)|a>b){return Err(AppError::validation("year_range","Enter the earlier year first."))}
         let app=state()?;
         let repo=ConnectionRepo::new(app.db.clone());
-        if repo.needs_layout(topic_id).await? {
+        if repo.needs_refresh(topic_id).await? || repo.needs_layout(topic_id).await? {
             graph::connections::rebuild(&app.db,topic_id,app.graph_limit().await?).await?;
         }
         let mut view=repo.view(topic_id).await?;
@@ -81,15 +92,32 @@ json_server! {
 
 json_server! {
     /// Generate missing explanations under a lock, checking the cache again inside.
-    fn get_connection(connection_id:ConnectionId)->ConnectionDetail;
+    fn get_connection(connection_id:ConnectionId,expected:Option<GraphEdgeIdentity>)->ConnectionDetail;
     "get_connection" {
         let state=state()?;
-        let (_,detail)=ConnectionRepo::new(state.db.clone()).detail(connection_id).await?;
+        let repo=ConnectionRepo::new(state.db.clone());
+        let detail=if let Some(expected)=expected {
+            if expected.connection_id!=connection_id {return Err(AppError::not_found("connection"))}
+            repo.detail_scoped(expected).await?
+        } else {
+            repo.detail(connection_id).await?.1
+        };
         if !matches!(detail.evidence,domain::dto::ConnectionEvidence::Similar{description:None,..}){
             return Ok(detail)
         }
         let _guard=state.description_lock.lock().await;
-        state.ask_service().await?.describe_connection(connection_id).await
+        state.ask_service().await?.describe_connection(connection_id,expected).await
+    }
+}
+
+json_server! {
+    /// Page the current bibliography records backing a visible shared-reference edge.
+    fn get_shared_references(expected:GraphEdgeIdentity,offset:u32,limit:Option<u32>)->SharedReferencePage;
+    "get_shared_references" {
+        if limit.is_some_and(|limit|!(1..=50).contains(&limit)) {
+            return Err(AppError::validation("limit","Choose a page size from 1 to 50."))
+        }
+        Ok(ConnectionRepo::new(state()?.db).shared_references(expected,offset,limit).await?)
     }
 }
 

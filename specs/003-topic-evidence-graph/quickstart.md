@@ -11,7 +11,7 @@ cargo test -p paper-graph --features ssr --test graph
 cargo test -p notebook --test grounding
 ```
 
-The workspace quality gate covers formatting, warning-free Clippy, tests, and WebAssembly. Extend the existing suites with coverage for:
+The workspace quality gate covers formatting, warning-free Clippy, tests, and WebAssembly. The suites cover the following cases.
 
 - Fresh databases and upgrades from a v1 file. Compare existing edge IDs, manual edges, overrides, pins, and connection evidence before and after upgrade. Verify the new kind and foreign-key integrity.
 - Distinct shared-work counts, cross-namespace aliases with stored witnesses, ambiguous aliases, duplicate citations with and without a located passage, and stable evidence pages. A withdrawn, replaced, or reused source ID cannot resolve evidence from a different source.
@@ -19,14 +19,30 @@ The workspace quality gate covers formatting, warning-free Clippy, tests, and We
 - Compare and Ask requests for valid pairs, invalid IDs, cross-topic IDs, and readiness changes. Each comparison cell links to its own paper. A graph-launched draft cannot collapse into one paper or all ready papers during an invalid handoff.
 - Pilot scope and readiness, suppressed links, irrelevant high-similarity neighbors, missing graph fallback, one-sided and no-evidence outcomes, and citation validity. Use a synthetic instruction-like passage to check that source text stays in the delimited data block. Complete the project's [grounding-eval](../../.agents/skills/grounding-eval/SKILL.md) and [ingestion-safety review](../../.agents/skills/ingestion-safety-review/SKILL.md) at implementation verification.
 
+The pinned Rust 1.100.1 run passed `cargo xtask check`. Formatting and workspace, server, and WebAssembly Clippy checks passed with warnings denied. The workspace suite passed 415 tests and the server-feature suite passed 139 tests. The pre-change baseline passed seven Ask, two graph, and two grounding tests. Validation used offline fixtures and scripted model responses.
+
+## Dense graph timing
+
+Both fixtures have 100 papers with 4,950 shared-reference edges and 99 direct citations. The graph test measures the cold rebuild and first evidence page. The HTTP test measures server-side rendering after a cold rebuild, a warm graph response, and a later evidence page.
+
+```powershell
+cargo test -p graph --test perf times_dense_topic_rebuild_and_shared_reference_page -- --ignored --nocapture
+cargo test -p paper-graph --features ssr --test graph times_dense_topic_http_render_and_reference_paging -- --ignored --nocapture
+```
+
+With the browser build and environment from the next section, run `cargo test -p paper-graph --features ssr --test graph serve_dense_graph_fixture -- --ignored --nocapture`. On the printed loopback URL, measure the first navigation through successful paper selection. Open a shared-reference relationship from the neighbor list and load its next evidence page. Record the browser, time to the first successful interaction, and response times for subsequent interactions. Restart the fixture to measure a cold rebuild again.
+
+The local Windows debug run rebuilt the dense graph in 320 ms and read the first 20 of 32 shared references in 0.48 ms. The HTTP fixture returned the cold graph page in 545 ms, the warm graph API in 105 ms, and the last witness page in 2.2 ms. In headless Microsoft Edge, the cold graph navigation painted in 0.78 s and accepted a paper selection in 1.51 s, within the 3 s target. The first shared evidence page loaded in 0.34 s and the second in 0.31 s. Dense overviews draw undirected connections in grouped paths and activate the relevant links when a paper is selected. The relationship list retains access to each link.
+
 ## Browser walkthrough
 
-Extend the [existing isolated browser fixture](../002-chat-workspace/quickstart.md#browser-fixture) with a topic containing a direct citation and a shared work, a manual annotation, a similar paper, an unlinked ready paper, and a paper with unavailable text. Include an existing conversation with a different scope.
+The [isolated browser fixture](../002-chat-workspace/quickstart.md#browser-fixture) includes a direct citation, a shared work, a manual annotation, a similar paper, an unlinked ready paper, and a paper with unavailable text. It also includes an existing conversation with a different scope.
 
 ```powershell
 cargo leptos build --frontend-only
 $env:LEPTOS_OUTPUT_NAME = 'paper-graph'
 $env:RUSTFLAGS = '--cfg erase_components'
+$env:PAPER_GRAPH_BROWSER_GRAPH = '1'
 $env:PAPER_GRAPH_BROWSER_CHAT = '0'
 cargo test -p paper-graph --features ssr --test browser_workflows serve_browser_fixture -- --ignored --nocapture
 ```
@@ -38,6 +54,8 @@ Open the graph from the printed loopback topic URL. Stop the fixture with Ctrl+C
 3. Select two eligible papers from a connection or the topic picker, including a pair without a link. Compare them and open the citations from both paper columns. Confirm missing cells show an evidence gap and different evaluation conditions are visible.
 4. Open the graph pair in Chat after using the existing thread. Check that a new draft lists both papers before sending. Send once, reload, open the pair from Graph again, and verify a fresh draft while the previous conversation remains in history. Try a pair after a selected source is removed or becomes unready and check the disabled action.
 5. In the no-key run, verify connection evidence and bibliography records remain readable and model actions report provider availability. Repeat selection and citation navigation at a narrow viewport.
+
+The local Edge walkthrough opened direct evidence in three keyboard activations, displayed both bibliography witnesses, and hid and restored the shared relationship. It verified both comparison citations and the missing-evidence state, selected an unlinked pair, sent a fixed-scope Chat turn, and launched a fresh draft for the same pair after reload. The narrow viewport checks covered an unavailable paper and a missing provider key.
 
 ## Retrieval release decision
 
