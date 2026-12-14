@@ -388,13 +388,14 @@ impl AskService {
         purpose: Option<&'static str>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(ValidatedAnswer, bool), AppError> {
-        let (hits, buffered, compared) = if purpose.is_some() {
+        let (hits, buffered, compared, numeric_evidence) = if purpose.is_some() {
             (
                 self.analysis_passages(topic, scope, question).await?,
                 false,
                 None,
+                false,
             )
-        } else if self.settings.graph.assisted_chat {
+        } else {
             let retriever = Retriever::new(
                 self.db.clone(),
                 self.embedder.clone(),
@@ -402,7 +403,7 @@ impl AskService {
             );
             let query = retrieval_query(question, &history);
             let result = retriever
-                .retrieve_with_graph(topic, scope, &query)
+                .retrieve_mode(topic, scope, &query, self.settings.graph.assisted_chat)
                 .await
                 .map_err(|error| match error {
                     SearchError::Store(error) => error.into(),
@@ -416,15 +417,9 @@ impl AskService {
             };
             (
                 passages,
-                result.assisted || result.comparison_papers.is_some(),
+                result.assisted || result.comparison_papers.is_some() || result.detailed_comparison,
                 result.comparison_papers,
-            )
-        } else {
-            (
-                self.retrieve(topic, scope, &retrieval_query(question, &history))
-                    .await?,
-                false,
-                None,
+                result.detailed_comparison,
             )
         };
         let sources = AnswerSources::new(&hits);
@@ -468,6 +463,9 @@ impl AskService {
         if compared.is_some() {
             request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
         }
+        if numeric_evidence {
+            request.instructions.push_str(" For numerical findings, quote one complete sentence or a complete labeled table excerpt verbatim, including model, variant, dataset, metric, and condition wherever the source states them. Put each quantitative quotation in its own paragraph, on a single line prefixed with > and followed by exactly one current source marker. Do not paraphrase numerical results or include figures in commentary. Use qualitative prose for synthesis and describe gaps when table labels cannot be associated with values.");
+        }
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         while let Some(event) = stream.next().await {
@@ -484,7 +482,9 @@ impl AskService {
                     }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let mut answer = if buffered {
+                    let mut answer = if numeric_evidence {
+                        sources.validate_numeric_evidence(&text)?
+                    } else if buffered {
                         sources.validate_buffered(&text)?
                     } else {
                         sources.validate(&text)?

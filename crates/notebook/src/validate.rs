@@ -48,6 +48,87 @@ impl ValidatedAnswer {
 }
 
 impl AnswerSources<'_> {
+    /// Publish numeric findings as complete quotations from the cited passage.
+    pub(crate) fn validate_numeric_evidence(
+        &self,
+        output: &str,
+    ) -> Result<ValidatedAnswer, domain::error::AppError> {
+        let mut published = ValidatedAnswer::not_found();
+        let mut quotes = 0;
+        let mut withheld = false;
+        for paragraph in output
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && *p != "NOT_FOUND")
+        {
+            let numeric = paragraph.split('[').enumerate().any(|(i, part)| {
+                let prose = if i > 0 {
+                    if let Some((group, remaining)) = part.split_once(']')
+                        && group.split(',').map(str::trim).all(is_numeric_marker)
+                    {
+                        remaining
+                    } else {
+                        part
+                    }
+                } else {
+                    part
+                };
+                prose.chars().any(|ch| ch.is_numeric())
+                    || prose.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+                        word.eq_ignore_ascii_case("percent")
+                            || word.eq_ignore_ascii_case("percentage")
+                    })
+            });
+            let mut answer = self.validate_buffered(paragraph)?;
+            if answer.outcome != Outcome::Answered {
+                withheld = true;
+                continue;
+            }
+            if numeric {
+                let quotation = paragraph
+                    .strip_prefix("> ")
+                    .and_then(|text| text.rsplit_once(" ["));
+                let Some((quote, marker)) = quotation else {
+                    withheld = true;
+                    continue;
+                };
+                let Some(passage) = marker
+                    .strip_suffix(']')
+                    .and_then(|marker| self.resolve(marker))
+                else {
+                    withheld = true;
+                    continue;
+                };
+                let Some(source) = complete_quotation(&passage.text, quote) else {
+                    withheld = true;
+                    continue;
+                };
+                let [citation] = answer.citations.as_mut_slice() else {
+                    withheld = true;
+                    continue;
+                };
+                citation.quote = source.chars().take(300).collect();
+                quotes += 1;
+            }
+            if published.outcome == Outcome::NotFound {
+                published = answer;
+            } else {
+                published.text.push_str("\n\n");
+                published.text.push_str(&answer.text);
+                published.citations.extend(answer.citations);
+            }
+            if published.citations.len() > 512 {
+                return Err(domain::error::AppError::ModelUnavailable {
+                    reason: "Too many citations in the response. Try a narrower question.".into(),
+                });
+            }
+        }
+        if withheld || (published.outcome == Outcome::Answered && quotes == 0) {
+            published.text.push_str("\n\nSome numerical findings could not be verified as complete quotations in the available passages.");
+        }
+        Ok(published)
+    }
+
     /// Withhold a buffered draft if its citation markers or paragraph coverage are invalid.
     pub(crate) fn validate_buffered(
         &self,
@@ -159,6 +240,46 @@ impl AnswerSources<'_> {
         self.passages
             .get(digits.parse::<usize>().ok()?.checked_sub(1)?)
     }
+}
+
+fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
+    if quote.len() > 2500 || quote.contains('\n') {
+        return None;
+    }
+    let first = quote.split_whitespace().next()?;
+    for (start, _) in source.match_indices(first).take(128) {
+        let before = &source[..start];
+        if !before.trim_end_matches([' ', '\t', '\r']).ends_with('\n')
+            && !before.trim_end().ends_with(['.', '?', '!', ':'])
+            && !before.trim().is_empty()
+        {
+            continue;
+        }
+        let remainder = &source[start..];
+        let mut end = 0;
+        let matches = quote.split_whitespace().all(|expected| {
+            let rest = remainder[end..].trim_start();
+            let Some(word) = rest.split_whitespace().next() else {
+                return false;
+            };
+            end = remainder.len() - rest.len() + word.len();
+            expected == word
+        });
+        if !matches {
+            continue;
+        }
+        let actual = &remainder[..end];
+        let after = &remainder[end..];
+        if after.trim().is_empty()
+            || after
+                .trim_start_matches([' ', '\t', '\r'])
+                .starts_with('\n')
+            || (actual.ends_with(['.', '?', '!']) && after.starts_with(char::is_whitespace))
+        {
+            return Some(actual);
+        }
+    }
+    None
 }
 
 fn is_numeric_marker(id: &str) -> bool {

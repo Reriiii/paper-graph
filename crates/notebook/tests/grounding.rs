@@ -42,6 +42,86 @@ use store::{
 use tokio::sync::mpsc;
 
 #[tokio::test]
+async fn detailed_comparison_withholds_swapped_numerical_claim_before_streaming()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let pair = [
+        corpus.paper_ids["origin.md"],
+        corpus.paper_ids["follow-up.md"],
+    ];
+    let passage = "On the nested sensor test, Cedar and Juniper recorded 85.10% and 88.43% accuracy, respectively.";
+    for (paper, text) in [
+        (pair[0], passage),
+        (pair[1], "The nested sensor test uses held-out readings."),
+    ] {
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(
+                paper,
+                vec![NewPassage {
+                    ordinal: 0,
+                    page_start: 1,
+                    page_end: 1,
+                    char_start: 0,
+                    char_end: i64::try_from(text.len())?,
+                    section: Some("Results".into()),
+                    text: text.into(),
+                    is_reference: false,
+                }],
+            )
+            .await?;
+    }
+    let model = Arc::new(StubLanguageModel::new().with_stream([format!(
+        "Cedar recorded 88.43% accuracy [S1].\n\n> On the nested sensor test, Cedar and Juniper recorded 88.43% and 85.10% accuracy, respectively. [S1]\n\n> {passage} [S1]"
+    )]));
+    let service = AskService {
+        db: corpus.db,
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .run_graph_pair(
+            corpus.topic,
+            pair,
+            "Compare the accuracy results for the nested sensor test.".into(),
+            &tx,
+        )
+        .await?;
+    let mut deltas = Vec::new();
+    let mut citations = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Delta { text } => deltas.push(text),
+            AnswerEvent::Completed {
+                citations: current, ..
+            } => citations = current,
+            _ => {}
+        }
+    }
+    let [answer] = deltas.as_slice() else {
+        return Err("expected one validated delta".into());
+    };
+    assert!(answer.contains(passage));
+    assert!(!answer.contains("88.43% and 85.10%"));
+    assert!(!answer.contains("Cedar recorded 88.43%"));
+    assert!(answer.contains("could not be verified"));
+    assert_eq!(citations.len(), 1);
+    assert_eq!(
+        citations.first().map(|citation| citation.quote.as_str()),
+        Some(passage)
+    );
+    assert!(
+        model
+            .requests()
+            .first()
+            .is_some_and(|request| request.request.instructions.contains("verbatim"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Result<(), Box<dyn Error>>
 {
     let db = Db::open_in_memory()?;
@@ -67,10 +147,11 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
             .await?;
         topics.add_paper(topic, paper).await?;
         let doc = ExtractedDocument {
-            page_count: 2,
+            page_count: 3,
             pages: vec![
                 ExtractedPage { number: 1, blocks: vec![TextBlock { text: "Introduction".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: "Nested fractions depend on structural relations between recognized symbols.".repeat(30), kind: BlockKind::Body }] },
-                ExtractedPage { number: 2, blocks: vec![TextBlock { text: "Results".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: format!("Table 2. Nested fractions on the synthetic benchmark. Exact match {value}; shallow 95.10; deep 40.23."), kind: BlockKind::Body }] },
+                ExtractedPage { number: 2, blocks: vec![TextBlock { text: "Results".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: format!("Table 2. Nested fractions by nesting depth on the synthetic benchmark. Exact match {value}."), kind: BlockKind::Body }] },
+                ExtractedPage { number: 3, blocks: vec![TextBlock { text: "Supplement".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: "Table 2 continued. Shallow 95.10, medium 72.30, deep 40.23.".into(), kind: BlockKind::Body }] },
             ],
             ..Default::default()
         };
@@ -81,7 +162,7 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
         ids.push(paper);
     }
     let retriever = Retriever::new(
-        db,
+        db.clone(),
         Arc::new(HashEmbedder),
         RetrievalConfig {
             top_n: 4,
@@ -108,6 +189,22 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
             .collect::<HashSet<_>>(),
         ids[..2].iter().copied().collect()
     );
+    let retriever = Retriever::new(db, Arc::new(HashEmbedder), RetrievalConfig::default());
+    let with_rows = retriever.retrieve(topic, &[], query).await?;
+    for paper in ids {
+        let rows: Vec<_> = hits(&with_rows)
+            .iter()
+            .filter(|hit| hit.paper_id == paper)
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|hit| hit.page_start == 2 && hit.text.contains("nesting depth"))
+        );
+        assert!(
+            rows.iter()
+                .any(|hit| hit.page_start == 3 && hit.text.contains("40.23"))
+        );
+    }
     Ok(())
 }
 

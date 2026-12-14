@@ -118,6 +118,8 @@ pub struct GraphRetrieval {
     pub assisted: bool,
     /// Identified papers in a two-paper comparison.
     pub comparison_papers: Option<[PaperId; 2]>,
+    /// Whether the question asks for a detailed research comparison.
+    pub detailed_comparison: bool,
 }
 
 /// Failures that prevent retrieval.
@@ -183,7 +185,11 @@ impl Retriever {
         self.retrieve_mode(topic, scope, query, true).await
     }
 
-    async fn retrieve_mode(
+    /// Retrieve evidence and report whether Chat needs to verify numerical comparisons.
+    ///
+    /// # Errors
+    /// Returns an error if the passage search is unavailable.
+    pub async fn retrieve_mode(
         &self,
         topic: TopicId,
         scope: &[PaperId],
@@ -202,12 +208,17 @@ impl Retriever {
         let filter = CandidateFilter::new(topic, scope, None, None);
         let expression = match_expression(query);
         let query = query.to_owned();
+        let words: Vec<_> = terms(&query).take(256).map(str::to_lowercase).collect();
+        let detailed_comparison = words.iter().any(|word| COMPARISON.contains(&word.as_str()))
+            && words
+                .iter()
+                .any(|word| COMPARISON_DETAIL.contains(&word.as_str()));
         let scope = scope.to_vec();
         let (ranked, assisted, comparison_papers) = self.db.call(move |conn| {
             let tx = conn.transaction()?;
             let vector = vector.as_deref();
             let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
-            let focused = focus_comparison(&tx, topic, &scope, &query, vector, &config, &mut ranked)?;
+            let focused = detailed_comparison && focus_comparison(&tx, topic, &scope, (&query, &words), vector, &config, &mut ranked)?;
             let mut assisted = false;
             let mut comparison_papers = if use_graph && focused {
                 <[PaperId; 2]>::try_from(scope.as_slice()).ok()
@@ -245,6 +256,7 @@ impl Retriever {
             retrieval,
             assisted,
             comparison_papers,
+            detailed_comparison,
         })
     }
 }
@@ -369,6 +381,19 @@ const COMPARISON: &[&str] = &[
     "versus",
     "vs",
 ];
+const COMPARISON_DETAIL: &[&str] = &[
+    "benchmark",
+    "dataset",
+    "datasets",
+    "errors",
+    "evidence",
+    "findings",
+    "metric",
+    "metrics",
+    "results",
+    "table",
+    "tables",
+];
 const RELATIONSHIP: &[&str] = &[
     "cite",
     "cites",
@@ -465,33 +490,14 @@ fn focus_comparison(
     db: &Connection,
     topic: TopicId,
     scope: &[PaperId],
-    query: &str,
+    (query, words): (&str, &[String]),
     vector: Option<&[f32]>,
     config: &RetrievalConfig,
     ranked: &mut RankedPassages,
 ) -> Result<bool, StoreError> {
-    const DETAIL: &[&str] = &[
-        "benchmark",
-        "dataset",
-        "datasets",
-        "errors",
-        "evidence",
-        "findings",
-        "metric",
-        "metrics",
-        "results",
-        "table",
-        "tables",
-    ];
-    let words: Vec<_> = terms(query).take(256).map(str::to_lowercase).collect();
-    if !words.iter().any(|word| COMPARISON.contains(&word.as_str()))
-        || !words.iter().any(|word| DETAIL.contains(&word.as_str()))
-    {
-        return Ok(false);
-    }
     let papers = ready_body_papers(db, topic, (!scope.is_empty()).then_some(scope))?;
     let query = query.to_lowercase();
-    let named = comparison_targets(&query, &words, &papers);
+    let named = comparison_targets(&query, words, &papers);
     let targets: Vec<_> = if (2..=4).contains(&scope.len()) && papers.len() == scope.len() {
         papers.iter().collect()
     } else {
@@ -512,7 +518,7 @@ fn focus_comparison(
             term.len() > 2
                 && !STOP.contains(term)
                 && !COMPARISON.contains(term)
-                && !DETAIL.contains(term)
+                && !COMPARISON_DETAIL.contains(term)
                 && !title_terms.contains(*term)
                 && ![
                     "across",
@@ -540,10 +546,10 @@ fn focus_comparison(
     if content.is_empty() {
         return Ok(false);
     }
-    if content
+    let nesting = words
         .iter()
-        .any(|term| matches!(*term, "nested" | "nesting" | "structure" | "structural"))
-    {
+        .any(|word| matches!(word.as_str(), "nested" | "nesting"));
+    if nesting {
         content.extend([
             "nesting",
             "nested",
@@ -582,6 +588,11 @@ fn focus_comparison(
         evidence.sort_by_cached_key(|hit| {
             std::cmp::Reverse((result_signals(hit), question_overlap(hit, &content)))
         });
+        if nesting {
+            let depth = nesting_evidence(db, &filter, &search)?;
+            evidence.retain(|hit| !depth.iter().any(|item| item.passage_id == hit.passage_id));
+            evidence.splice(..0, depth);
+        }
         per_paper.push(evidence.into_iter());
     }
     if per_paper
@@ -613,6 +624,71 @@ fn focus_comparison(
         .max_by(f32::total_cmp);
     ranked.passages = passages;
     Ok(true)
+}
+
+// Search the requested failure slice separately. The nearby result passage can contain
+// a caption and values without repeating the prose term used to define the test slice.
+fn nesting_evidence(
+    db: &Connection,
+    filter: &CandidateFilter,
+    config: &RetrievalConfig,
+) -> Result<Vec<RetrievedPassage>, StoreError> {
+    const EXPRESSION: &str = "\"nesting depth\" OR \"nested level\" OR \"nested levels\" OR \"nesting level\" OR \"nesting levels\" OR \"nested expression\" OR \"nested expressions\"";
+    let ranked = rank_in_snapshot(db, filter, EXPRESSION, None, config)?;
+    let anchor = ranked.passages.into_iter().max_by_key(|hit| {
+        let text = hit.text.to_ascii_lowercase();
+        (
+            u8::from(text.contains("subsets") && text.contains("level")),
+            u8::from(text.contains("complexity") && text.contains("dataset")),
+            u8::from(text.contains("depth") || text.contains("levels")),
+            u8::from(
+                text.contains("test") || text.contains("dataset") || text.contains("benchmark"),
+            ),
+            u8::from(text.contains("table")),
+            std::cmp::Reverse(hit.fts_rank.unwrap_or(usize::MAX)),
+        )
+    });
+    let Some(anchor) = anchor else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT c.* FROM ({CANDIDATES}) c WHERE c.page_start BETWEEN ?6 AND ?7 ORDER BY c.char_start LIMIT 20"
+    );
+    let mut statement = db.prepare(&sql)?;
+    let same_or_next_page = statement.query_map(
+        params![
+            filter.topic,
+            filter.paper_ids,
+            filter.author,
+            filter.min_year,
+            filter.max_year,
+            anchor.page_start,
+            anchor.page_end.saturating_add(1)
+        ],
+        read_passage,
+    )?;
+    let mut nearby: Vec<_> = same_or_next_page
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|hit| hit.passage_id != anchor.passage_id && result_signals(hit) >= 2)
+        .collect();
+    nearby.sort_by_cached_key(|hit| {
+        std::cmp::Reverse((
+            result_signals(hit),
+            std::cmp::Reverse(hit.char_start.abs_diff(anchor.char_end)),
+        ))
+    });
+    if let [first, second, ..] = nearby.as_slice()
+        && first.page_start <= second.page_end
+        && second.page_start <= first.page_end
+        && first.char_start.abs_diff(second.char_start) <= 1600
+    {
+        nearby.truncate(2);
+        nearby.sort_by_key(|hit| hit.char_start);
+        return Ok(nearby);
+    }
+    nearby.truncate(1);
+    Ok(std::iter::once(anchor).chain(nearby).collect())
 }
 
 fn overlaps_question(hit: &RetrievedPassage, query_terms: &[&str]) -> bool {
@@ -683,7 +759,9 @@ fn result_signals(hit: &RetrievedPassage) -> u8 {
     let measurements = text
         .split_whitespace()
         .filter(|word| {
-            let word = word.trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
+            let word = word
+                .trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.')
+                .trim_end_matches('.');
             word.split_once('.').is_some_and(|(a, b)| {
                 !a.is_empty()
                     && a.bytes().all(|byte| byte.is_ascii_digit())
