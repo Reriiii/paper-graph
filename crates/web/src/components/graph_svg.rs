@@ -112,6 +112,7 @@ pub(crate) fn GraphSvg(
     topic: TopicId,
     graph: GraphView,
     selected: RwSignal<Option<Selection>>,
+    activate_paper: Callback<PaperId>,
     pin: Callback<(PaperId, f64, f64)>,
 ) -> impl IntoView {
     let fit = Camera::fit(&graph.nodes);
@@ -149,6 +150,9 @@ pub(crate) fn GraphSvg(
     });
     let start = move |event: &ev::PointerEvent, paper, origin| {
         event.stop_propagation();
+        if !event.is_primary() || event.button() != 0 {
+            return;
+        }
         let Some(el) = frame.get() else { return };
         let cam = camera.get_untracked();
         let scale = (cam.width / f64::from(el.client_width().max(1)))
@@ -295,10 +299,11 @@ pub(crate) fn GraphSvg(
                     let (_,x,y)=preview.get().filter(|p|p.0==id).unwrap_or((id,x,y));
                     format!("translate({x} {y})")
                 }
-                on:pointerdown=move|event|{start(&event,Some(id),(x,y));selected.set(selection)}
-                on:click=move|_|selected.set(selection)
+                on:pointerdown=move|event|start(&event,Some(id),(x,y))
+                on:click=move|e|if e.detail()==0 {activate_paper.run(id)}
                 on:keydown=move|e|if matches!(e.key().as_str(),"Enter"|" "){
-                    e.prevent_default();selected.set(selection)
+                    e.prevent_default();
+                    if !e.repeat(){activate_paper.run(id)}
                 }>
                 <title>{title.clone()}</title>
                 <circle r=r/>
@@ -338,9 +343,15 @@ pub(crate) fn GraphSvg(
             }
             on:pointercancel=move|_|{drag.set(None);preview.set(None)}
             on:pointerup=move|e|{
+                if !e.is_primary() || e.button()!=0 {return}
                 if let Some(d)=drag.get_untracked() && let Some(id)=d.paper{
                     let (x,y)=d.position(&e);
-                    if (x-d.origin.0).hypot(y-d.origin.1)>3.*d.scale{pin.run((id,x,y))}
+                    if (x-d.origin.0).hypot(y-d.origin.1)>3.*d.scale{
+                        selected.set(Some(Selection::Paper(id)));
+                        pin.run((id,x,y));
+                    }else{
+                        activate_paper.run(id);
+                    }
                 }
                 preview.set(None);
                 drag.set(None);

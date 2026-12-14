@@ -205,6 +205,17 @@ fn Explorer(
 ) -> impl IntoView {
     let threshold = RwSignal::new(graph.similarity_threshold);
     let pin = Callback::new(move |(id, x, y)| edit.run(Edit::Pin(id, x, y)));
+    let activate_paper = Callback::new(move |id| {
+        let paper = Some(Selection::Paper(id));
+        if selected.get_untracked() == paper {
+            selected.set(None);
+            if focus.get_untracked().is_some() {
+                focus.set(None);
+            }
+        } else {
+            selected.set(paper);
+        }
+    });
     let hidden=hidden.into_iter().filter_map(|edge|{
         let a=graph.nodes.iter().find(|n|n.paper_id==edge.from)?;
         let b=graph.nodes.iter().find(|n|n.paper_id==edge.to)?;
@@ -253,7 +264,7 @@ fn Explorer(
                             if graph.nodes.len()==1 {"paper"} else {"papers"}, graph.edges.len(),
                             if graph.edges.len()==1 {"connection"} else {"connections"})}</p>
                         {graph.edges.is_empty().then(||view!{<p>"No connections found. Select a paper to add a link."</p>})}
-                        <GraphSvg topic graph selected pin/>
+                        <GraphSvg topic graph selected activate_paper pin/>
                     }.into_any()
                 }}
                 <details><summary>"Hidden and removed links"</summary>{hidden}</details>
@@ -276,7 +287,7 @@ fn Explorer(
                     let mut nodes=visible.get().nodes;
                     nodes.sort_by_key(|n|std::cmp::Reverse(n.degree));
                     nodes.into_iter().take(5).map(|n|view!{
-                        <li><button on:click=move|_|selected.set(Some(Selection::Paper(n.paper_id)))>
+                        <li><button on:click=move|_|activate_paper.run(n.paper_id)>
                             <span>{n.title}</span><span class="degree">{n.degree}</span>
                         </button></li>
                     }).collect_view()
