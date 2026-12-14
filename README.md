@@ -27,7 +27,9 @@ On desktop, use the panel icons to hide or show Sources and Tools. Drag either d
 
 ## Architecture
 
-The interactive Archify report explains the components, data flows, and source evidence. Download the HTML and open it in a browser to use the interactive diagram. The report records the architecture at revision `9aa7e02`. [Open the architecture report](docs/architecture.html)
+![Paper Graph architecture showing the research notebook, local web server, PDF ingestion and extraction, passage retrieval, citation graph, SQLite storage, and external services](docs/architecture-overview.png)
+
+The diagram captures revision `9aa7e02`. Download the HTML and open it in a browser to explore the data flows and source evidence. [Interactive Archify report](docs/architecture.html)
 
 | Component | Responsibility |
 | --- | --- |
