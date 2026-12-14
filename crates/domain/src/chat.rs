@@ -15,8 +15,18 @@ pub struct ConversationSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConversationView {
     pub summary: ConversationSummary,
+    #[serde(default)]
+    pub scope_mode: Option<ConversationScope>,
     pub scope_paper_ids: Vec<PaperId>,
     pub messages: Vec<MessageView>,
+}
+
+/// Whether a conversation follows topic readiness or keeps its selected papers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationScope {
+    AllReady,
+    Fixed,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MessageView {

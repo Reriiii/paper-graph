@@ -226,6 +226,8 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
         .await?
         .json::<Value>()?;
     assert_eq!(saved["messages"][1]["id"], json!(message_id));
+    assert_eq!(saved["scope_mode"], "fixed");
+    assert_eq!(saved["scope_paper_ids"], json!([paper]));
     assert_eq!(saved["messages"][1]["content"], "Result [S1]");
     let next = events(
         &app,
@@ -240,6 +242,8 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
         .await?
         .json::<Value>()?;
     let citation = &history["messages"][1]["citations"][0];
+    assert_eq!(history["scope_mode"], "fixed");
+    assert_eq!(history["scope_paper_ids"], json!([]));
     assert!(citation["passage_id"].is_null());
     assert_eq!(citation["paper_title"], "Solar flare");
     let removed = events(
@@ -335,6 +339,77 @@ async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() ->
         outcome: Outcome::NotFound, citations, ..
     }) if citations.is_empty()));
     assert_eq!(app.stub_model.requests().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn existing_chat_can_expand_its_source_selection() -> TestResult {
+    let app = TestApp::builder()
+        .stub_model(
+            StubLanguageModel::new()
+                .with_stream(["Solar activity [S1]."])
+                .with_stream(["More solar activity [S1]."]),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let first = events(
+        &app,
+        json!({"topic_id":topic, "question":"solar", "scope_paper_ids":[paper]}),
+    )
+    .await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = first.first()
+    else {
+        return Err("Missing initial turn".into());
+    };
+    let id = json!({"conversation_id":conversation_id});
+    let read = || app.post_json("/api/get_conversation", &id);
+    let original: Value = read().await?.json()?;
+    assert_eq!(original["scope_paper_ids"], json!([paper]));
+    let update = async |ids: Value| {
+        app.post_json(
+            "/api/set_conversation_scope",
+            &json!({"topic_id":topic,"conversation_id":conversation_id,"scope_paper_ids":ids}),
+        )
+        .await
+    };
+    let outsider = PaperRepo::new(app.state.db.clone())
+        .insert(NewPaper::new(
+            "Outside topic",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    let refused = update(json!([paper, outsider])).await?;
+    assert!(!refused.status.is_success());
+    assert_eq!(read().await?.json::<Value>()?, original);
+
+    assert!(update(json!([])).await?.status.is_success());
+    let empty: Value = read().await?.json()?;
+    assert_eq!(empty["scope_mode"], "fixed");
+    assert_eq!(empty["scope_paper_ids"], json!([]));
+    assert!(update(Value::Null).await?.status.is_success());
+    let next = events(&app, json!({"topic_id":topic,"conversation_id":conversation_id,"question":"What else about solar activity?"})).await?;
+    let Some(AnswerEvent::Sources { sources }) = next
+        .iter()
+        .find(|event| matches!(event, AnswerEvent::Sources { .. }))
+    else {
+        return Err("Missing expanded source results".into());
+    };
+    assert!(sources.iter().any(|source| source.paper_id == paper));
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.paper_title == "Solar wind")
+    );
+    let saved: Value = read().await?.json()?;
+    assert_eq!(saved["scope_mode"], "all_ready");
+    assert_eq!(saved["messages"][1], original["messages"][1]);
+    assert_eq!(
+        saved["messages"][2]["content"],
+        "What else about solar activity?"
+    );
     Ok(())
 }
 

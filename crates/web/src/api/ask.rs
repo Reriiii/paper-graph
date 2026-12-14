@@ -14,7 +14,11 @@ use leptos::{
 #[cfg(feature = "ssr")]
 use {
     super::library::state,
-    domain::{chat::MessageView, dto::CitationView, settings::ASK_MODELS},
+    domain::{
+        chat::{ConversationScope, MessageView},
+        dto::CitationView,
+        settings::ASK_MODELS,
+    },
     std::sync::Arc,
     store::{conversations::ConversationRepo, passages::PassageRepo},
     tokio::sync::mpsc,
@@ -41,11 +45,19 @@ citations.push(CitationView{marker:s.marker,paper_id,passage_id:s.passage_id,pap
 }
 messages.push(MessageView{id:m.id,role:m.role,content:m.content,outcome:m.outcome,flags:m.flags,citations});
 }
-Ok(ConversationView{summary:ConversationSummary{id:c.summary.id,topic_id:c.summary.topic_id,title:c.summary.title},scope_paper_ids:c.scope_paper_ids,messages})
+let scope_mode = if c.scope_is_fixed { ConversationScope::Fixed } else { ConversationScope::AllReady };
+Ok(ConversationView{summary:ConversationSummary{id:c.summary.id,topic_id:c.summary.topic_id,title:c.summary.title},scope_mode:Some(scope_mode),scope_paper_ids:c.scope_paper_ids,messages})
 }}
 json_server! {
 fn delete_conversation(conversation_id:ConversationId)->();
 "delete_conversation" {Ok(ConversationRepo::new(state()?.db).delete(conversation_id).await?)}
+}
+
+json_server! {
+    fn set_conversation_scope(topic_id: TopicId, conversation_id: ConversationId, scope_paper_ids: Option<Vec<PaperId>>) -> ();
+    "set_conversation_scope" {
+        Ok(ConversationRepo::new(state()?.db).set_scope(conversation_id, topic_id, scope_paper_ids).await?)
+    }
 }
 
 /// Ask a scoped question and stream progress.
@@ -106,7 +118,7 @@ where
     }))
 }
 
-/// Return the saved message only on a complete, validated stream.
+/// Forward progress, including the persisted `Started` IDs. Return those IDs on completion.
 pub async fn read_stream(
     stream: ByteStream,
     mut on_event: impl FnMut(AnswerEvent),
