@@ -23,20 +23,28 @@ Open [Paper Graph on localhost](http://127.0.0.1:7878), create a topic, and add 
 
 ## Work through a topic
 
-1. **Library** accepts PDF uploads and DOI or arXiv imports. A **Metadata only** entry needs a PDF
+Open a topic to see Sources, Chat, and Tools. Use the panel icons at either end of the Chat
+header to hide or show the side panels. Drag a divider or focus it and use the arrow keys
+to resize. Double-click the divider to reset its width. This browser remembers your layout.
+On a phone, use the pane buttons above Chat.
+
+1. **Sources** accepts PDF uploads and DOI or arXiv imports. A **Metadata only** entry needs a PDF
    before its passages can be searched. For an encrypted PDF, choose **Add unlocked PDF** and
    supply an unlocked copy.
 2. **Search** finds passages by keyword or by a combination of keyword and meaning. Filter by
    paper, author, or year. Open a passage and use browser Back to resume the same results.
-3. **Ask** answers from the topic or selected papers. Open a citation to see the claim and its
-   evidence together. The active conversation and unsent drafts return when you revisit Ask or
-   refresh in the same browser tab.
-4. **Graph** shows paper references and similarity links. **Notes** stores answers, summaries,
-   comparisons, and topic overviews for later review.
+3. **Chat** streams answers from the topic or selected papers and supports follow-up questions.
+   Select a citation number to read its saved passage beside the answer or below it on a phone.
+   Use the arrows to check other sources for that reply. **Open PDF** shows the highlighted page
+   with an option to switch to extracted text. The active conversation, unsent drafts, and
+   model choice for each topic return when you revisit Chat or refresh in the same browser tab.
+4. **Tools** opens Search, Graph, and Notes, with direct shortcuts to summarize a paper, compare
+   papers, and generate a topic overview. Graph shows paper references and similarity links.
+   Notes stores findings for later review.
 
 ## Configure model access
 
-The Library, PDF reader, keyword search, and existing graph work without an OpenAI key. Ask
+Sources, the PDF reader, keyword search, and the existing graph work without an OpenAI key. Chat
 keeps the question editable and offers keyword search while answer generation is unavailable.
 
 Set the keys you need in the environment or copy [`.env.example`](.env.example) to `.env`

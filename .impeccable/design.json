@@ -1,97 +1,52 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-13T21:41:27.2377920+07:00",
+  "generatedAt": "2026-12-14T09:57:26.2870769Z",
   "title": "Design System: Paper Graph",
   "extensions": {
     "colorMeta": {
-      "ink": {
-        "role": "neutral",
-        "displayName": "Ink",
-        "canonical": "#212326",
-        "tonalRamp": [
-          "oklch(15% 0.0019 258.36)",
-          "oklch(26% 0.0033 258.36)",
-          "oklch(38% 0.0048 258.36)",
-          "oklch(50% 0.0064 258.36)",
-          "oklch(62% 0.0048 258.36)",
-          "oklch(74% 0.0033 258.36)",
-          "oklch(86% 0.0018 258.36)",
-          "oklch(95% 0.0006 258.36)"
-        ]
-      },
-      "muted": {
-        "role": "neutral",
-        "displayName": "Muted",
-        "canonical": "#55595e",
-        "tonalRamp": [
-          "oklch(15% 0.0029 253.92)",
-          "oklch(26% 0.0050 253.92)",
-          "oklch(38% 0.0073 253.92)",
-          "oklch(50% 0.0096 253.92)",
-          "oklch(62% 0.0073 253.92)",
-          "oklch(74% 0.0050 253.92)",
-          "oklch(86% 0.0027 253.92)",
-          "oklch(95% 0.0010 253.92)"
-        ]
-      },
       "canvas": {
         "role": "neutral",
-        "displayName": "Paper",
-        "canonical": "#f5f5f3",
+        "displayName": "Graphite",
+        "canonical": "#121315",
         "tonalRamp": [
-          "oklch(15% 0.0008 106.45)",
-          "oklch(26% 0.0014 106.45)",
-          "oklch(38% 0.0020 106.45)",
-          "oklch(50% 0.0026 106.45)",
-          "oklch(62% 0.0020 106.45)",
-          "oklch(74% 0.0014 106.45)",
-          "oklch(86% 0.0007 106.45)",
-          "oklch(95% 0.0003 106.45)"
+          "oklch(15% 0.001 245)",
+          "oklch(26% 0.002 245)",
+          "oklch(38% 0.004 245)",
+          "oklch(50% 0.004 245)",
+          "oklch(62% 0.004 245)",
+          "oklch(74% 0.004 245)",
+          "oklch(85% 0.002 245)",
+          "oklch(95% 0.001 245)"
         ]
       },
       "surface": {
         "role": "neutral",
-        "displayName": "Surface",
-        "canonical": "#fdfdfc",
+        "displayName": "Slate",
+        "canonical": "#1c1d20",
         "tonalRamp": [
-          "oklch(15% 0.0004 106.42)",
-          "oklch(26% 0.0007 106.42)",
-          "oklch(38% 0.0010 106.42)",
-          "oklch(50% 0.0013 106.42)",
-          "oklch(62% 0.0010 106.42)",
-          "oklch(74% 0.0007 106.42)",
-          "oklch(86% 0.0004 106.42)",
-          "oklch(95% 0.0001 106.42)"
+          "oklch(15% 0.001 245)",
+          "oklch(26% 0.003 245)",
+          "oklch(38% 0.005 245)",
+          "oklch(50% 0.005 245)",
+          "oklch(62% 0.005 245)",
+          "oklch(74% 0.005 245)",
+          "oklch(85% 0.003 245)",
+          "oklch(95% 0.001 245)"
         ]
       },
       "surface-tint": {
         "role": "neutral",
         "displayName": "Surface tint",
-        "canonical": "#edeeec",
+        "canonical": "#2a2c30",
         "tonalRamp": [
-          "oklch(15% 0.0009 128.49)",
-          "oklch(26% 0.0015 128.49)",
-          "oklch(38% 0.0022 128.49)",
-          "oklch(50% 0.0029 128.49)",
-          "oklch(62% 0.0022 128.49)",
-          "oklch(74% 0.0015 128.49)",
-          "oklch(86% 0.0008 128.49)",
-          "oklch(95% 0.0003 128.49)"
-        ]
-      },
-      "rail": {
-        "role": "primary",
-        "displayName": "Graphite",
-        "canonical": "#1b1c1e",
-        "tonalRamp": [
-          "oklch(15% 0.0012 264.49)",
-          "oklch(26% 0.0022 264.49)",
-          "oklch(38% 0.0032 264.49)",
-          "oklch(50% 0.0041 264.49)",
-          "oklch(62% 0.0032 264.49)",
-          "oklch(74% 0.0022 264.49)",
-          "oklch(86% 0.0012 264.49)",
-          "oklch(95% 0.0004 264.49)"
+          "oklch(15% 0.002 245)",
+          "oklch(26% 0.005 245)",
+          "oklch(38% 0.007 245)",
+          "oklch(50% 0.007 245)",
+          "oklch(62% 0.007 245)",
+          "oklch(74% 0.007 245)",
+          "oklch(85% 0.004 245)",
+          "oklch(95% 0.002 245)"
         ]
       },
       "rail-active": {
@@ -99,14 +54,14 @@
         "displayName": "Rail active",
         "canonical": "#34373b",
         "tonalRamp": [
-          "oklch(15% 0.0024 255.55)",
-          "oklch(26% 0.0042 255.55)",
-          "oklch(38% 0.0062 255.55)",
-          "oklch(50% 0.0081 255.55)",
-          "oklch(62% 0.0062 255.55)",
-          "oklch(74% 0.0042 255.55)",
-          "oklch(86% 0.0023 255.55)",
-          "oklch(95% 0.0008 255.55)"
+          "oklch(15% 0.002 245)",
+          "oklch(26% 0.006 245)",
+          "oklch(38% 0.009 245)",
+          "oklch(50% 0.009 245)",
+          "oklch(62% 0.009 245)",
+          "oklch(74% 0.009 245)",
+          "oklch(85% 0.005 245)",
+          "oklch(95% 0.002 245)"
         ]
       },
       "rail-quiet": {
@@ -114,418 +69,465 @@
         "displayName": "Rail quiet",
         "canonical": "#c5c8cb",
         "tonalRamp": [
-          "oklch(15% 0.0016 247.89)",
-          "oklch(26% 0.0028 247.89)",
-          "oklch(38% 0.0041 247.89)",
-          "oklch(50% 0.0053 247.89)",
-          "oklch(62% 0.0041 247.89)",
-          "oklch(74% 0.0028 247.89)",
-          "oklch(86% 0.0015 247.89)",
-          "oklch(95% 0.0005 247.89)"
+          "oklch(15% 0.002 245)",
+          "oklch(26% 0.005 245)",
+          "oklch(38% 0.007 245)",
+          "oklch(50% 0.007 245)",
+          "oklch(62% 0.007 245)",
+          "oklch(74% 0.007 245)",
+          "oklch(85% 0.004 245)",
+          "oklch(95% 0.002 245)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Paper white",
+        "canonical": "#efefed",
+        "tonalRamp": [
+          "oklch(15% 0.001 70)",
+          "oklch(26% 0.002 70)",
+          "oklch(38% 0.003 70)",
+          "oklch(50% 0.003 70)",
+          "oklch(62% 0.003 70)",
+          "oklch(74% 0.003 70)",
+          "oklch(85% 0.002 70)",
+          "oklch(95% 0.001 70)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted",
+        "canonical": "#a9adb4",
+        "tonalRamp": [
+          "oklch(15% 0.003 245)",
+          "oklch(26% 0.009 245)",
+          "oklch(38% 0.014 245)",
+          "oklch(50% 0.014 245)",
+          "oklch(62% 0.014 245)",
+          "oklch(74% 0.014 245)",
+          "oklch(85% 0.008 245)",
+          "oklch(95% 0.003 245)"
         ]
       },
       "link": {
         "role": "primary",
         "displayName": "Link",
-        "canonical": "#292e35",
+        "canonical": "#e9ebee",
         "tonalRamp": [
-          "oklch(15% 0.0044 256.79)",
-          "oklch(26% 0.0076 256.79)",
-          "oklch(38% 0.0110 256.79)",
-          "oklch(50% 0.0145 256.79)",
-          "oklch(62% 0.0110 256.79)",
-          "oklch(74% 0.0076 256.79)",
-          "oklch(86% 0.0041 256.79)",
-          "oklch(95% 0.0015 256.79)"
-        ]
-      },
-      "accent": {
-        "role": "primary",
-        "displayName": "Slate",
-        "canonical": "#464e56",
-        "tonalRamp": [
-          "oklch(15% 0.0051 248.23)",
-          "oklch(26% 0.0088 248.23)",
-          "oklch(38% 0.0128 248.23)",
-          "oklch(50% 0.0169 248.23)",
-          "oklch(62% 0.0128 248.23)",
-          "oklch(74% 0.0088 248.23)",
-          "oklch(86% 0.0047 248.23)",
-          "oklch(95% 0.0017 248.23)"
+          "oklch(15% 0.001 245)",
+          "oklch(26% 0.004 245)",
+          "oklch(38% 0.006 245)",
+          "oklch(50% 0.006 245)",
+          "oklch(62% 0.006 245)",
+          "oklch(74% 0.006 245)",
+          "oklch(85% 0.004 245)",
+          "oklch(95% 0.001 245)"
         ]
       },
       "border": {
         "role": "neutral",
         "displayName": "Border",
-        "canonical": "#d9dcd9",
+        "canonical": "#34363b",
         "tonalRamp": [
-          "oklch(15% 0.0016 145.53)",
-          "oklch(26% 0.0027 145.53)",
-          "oklch(38% 0.0039 145.53)",
-          "oklch(50% 0.0052 145.53)",
-          "oklch(62% 0.0039 145.53)",
-          "oklch(74% 0.0027 145.53)",
-          "oklch(86% 0.0014 145.53)",
-          "oklch(95% 0.0005 145.53)"
+          "oklch(15% 0.002 245)",
+          "oklch(26% 0.006 245)",
+          "oklch(38% 0.009 245)",
+          "oklch(50% 0.009 245)",
+          "oklch(62% 0.009 245)",
+          "oklch(74% 0.009 245)",
+          "oklch(85% 0.005 245)",
+          "oklch(95% 0.002 245)"
         ]
       },
       "control-border": {
         "role": "neutral",
         "displayName": "Control border",
-        "canonical": "#848a8e",
+        "canonical": "#737982",
         "tonalRamp": [
-          "oklch(15% 0.0028 236.65)",
-          "oklch(26% 0.0048 236.65)",
-          "oklch(38% 0.0071 236.65)",
-          "oklch(50% 0.0093 236.65)",
-          "oklch(62% 0.0071 236.65)",
-          "oklch(74% 0.0048 236.65)",
-          "oklch(86% 0.0026 236.65)",
-          "oklch(95% 0.0009 236.65)"
+          "oklch(15% 0.004 245)",
+          "oklch(26% 0.012 245)",
+          "oklch(38% 0.019 245)",
+          "oklch(50% 0.019 245)",
+          "oklch(62% 0.019 245)",
+          "oklch(74% 0.019 245)",
+          "oklch(85% 0.011 245)",
+          "oklch(95% 0.004 245)"
         ]
       },
-      "brand-highlight": {
-        "role": "semantic",
-        "displayName": "Brand highlight",
-        "canonical": "#e9eae7",
+      "accent": {
+        "role": "primary",
+        "displayName": "Blue gray",
+        "canonical": "#c0cedd",
         "tonalRamp": [
-          "oklch(15% 0.0012 121.56)",
-          "oklch(26% 0.0022 121.56)",
-          "oklch(38% 0.0031 121.56)",
-          "oklch(50% 0.0041 121.56)",
-          "oklch(62% 0.0031 121.56)",
-          "oklch(74% 0.0022 121.56)",
-          "oklch(86% 0.0012 121.56)",
-          "oklch(95% 0.0004 121.56)"
-        ]
-      },
-      "graph-grid": {
-        "role": "neutral",
-        "displayName": "Graph grid",
-        "canonical": "#c7ccca",
-        "tonalRamp": [
-          "oklch(15% 0.0018 170.41)",
-          "oklch(26% 0.0032 170.41)",
-          "oklch(38% 0.0047 170.41)",
-          "oklch(50% 0.0061 170.41)",
-          "oklch(62% 0.0047 170.41)",
-          "oklch(74% 0.0032 170.41)",
-          "oklch(86% 0.0017 170.41)",
-          "oklch(95% 0.0006 170.41)"
+          "oklch(15% 0.007 245)",
+          "oklch(26% 0.023 245)",
+          "oklch(38% 0.036 245)",
+          "oklch(50% 0.036 245)",
+          "oklch(62% 0.036 245)",
+          "oklch(74% 0.036 245)",
+          "oklch(85% 0.022 245)",
+          "oklch(95% 0.007 245)"
         ]
       },
       "focus": {
-        "role": "semantic",
+        "role": "primary",
         "displayName": "Focus",
-        "canonical": "#3a5b80",
+        "canonical": "#a8ceff",
         "tonalRamp": [
-          "oklch(15% 0.0216 252.20)",
-          "oklch(26% 0.0374 252.20)",
-          "oklch(38% 0.0547 252.20)",
-          "oklch(50% 0.0720 252.20)",
-          "oklch(62% 0.0547 252.20)",
-          "oklch(74% 0.0374 252.20)",
-          "oklch(86% 0.0202 252.20)",
-          "oklch(95% 0.0072 252.20)"
+          "oklch(15% 0.022 245)",
+          "oklch(26% 0.070 245)",
+          "oklch(38% 0.109 245)",
+          "oklch(50% 0.109 245)",
+          "oklch(62% 0.109 245)",
+          "oklch(74% 0.109 245)",
+          "oklch(85% 0.065 245)",
+          "oklch(95% 0.022 245)"
         ]
       },
-      "focus-on-dark": {
-        "role": "semantic",
-        "displayName": "Focus on dark",
-        "canonical": "#dce9f8",
+      "ready": {
+        "role": "secondary",
+        "displayName": "Muted green",
+        "canonical": "#9acdb4",
         "tonalRamp": [
-          "oklch(15% 0.0074 251.90)",
-          "oklch(26% 0.0128 251.90)",
-          "oklch(38% 0.0188 251.90)",
-          "oklch(50% 0.0247 251.90)",
-          "oklch(62% 0.0188 251.90)",
-          "oklch(74% 0.0128 251.90)",
-          "oklch(86% 0.0069 251.90)",
-          "oklch(95% 0.0025 251.90)"
-        ]
-      },
-      "danger": {
-        "role": "semantic",
-        "displayName": "Danger",
-        "canonical": "#932f2c",
-        "tonalRamp": [
-          "oklch(15% 0.0406 25.79)",
-          "oklch(26% 0.0703 25.79)",
-          "oklch(38% 0.1027 25.79)",
-          "oklch(50% 0.1352 25.79)",
-          "oklch(62% 0.1027 25.79)",
-          "oklch(74% 0.0703 25.79)",
-          "oklch(86% 0.0379 25.79)",
-          "oklch(95% 0.0135 25.79)"
-        ]
-      },
-      "danger-bg": {
-        "role": "semantic",
-        "displayName": "Danger bg",
-        "canonical": "#faeeea",
-        "tonalRamp": [
-          "oklch(15% 0.0042 39.42)",
-          "oklch(26% 0.0073 39.42)",
-          "oklch(38% 0.0107 39.42)",
-          "oklch(50% 0.0141 39.42)",
-          "oklch(62% 0.0107 39.42)",
-          "oklch(74% 0.0073 39.42)",
-          "oklch(86% 0.0039 39.42)",
-          "oklch(95% 0.0014 39.42)"
+          "oklch(15% 0.013 245)",
+          "oklch(26% 0.041 245)",
+          "oklch(38% 0.064 245)",
+          "oklch(50% 0.064 245)",
+          "oklch(62% 0.064 245)",
+          "oklch(74% 0.064 245)",
+          "oklch(85% 0.038 245)",
+          "oklch(95% 0.013 245)"
         ]
       },
       "warning": {
-        "role": "semantic",
-        "displayName": "Warning",
-        "canonical": "#714618",
+        "role": "secondary",
+        "displayName": "Amber",
+        "canonical": "#f2ca8f",
         "tonalRamp": [
-          "oklch(15% 0.0251 63.71)",
-          "oklch(26% 0.0436 63.71)",
-          "oklch(38% 0.0637 63.71)",
-          "oklch(50% 0.0838 63.71)",
-          "oklch(62% 0.0637 63.71)",
-          "oklch(74% 0.0436 63.71)",
-          "oklch(86% 0.0235 63.71)",
-          "oklch(95% 0.0084 63.71)"
+          "oklch(15% 0.025 45)",
+          "oklch(26% 0.079 45)",
+          "oklch(38% 0.124 45)",
+          "oklch(50% 0.124 45)",
+          "oklch(62% 0.124 45)",
+          "oklch(74% 0.124 45)",
+          "oklch(85% 0.074 45)",
+          "oklch(95% 0.025 45)"
         ]
       },
       "warning-bg": {
-        "role": "semantic",
+        "role": "secondary",
         "displayName": "Warning bg",
-        "canonical": "#fbf0db",
+        "canonical": "#392f22",
         "tonalRamp": [
-          "oklch(15% 0.0090 83.63)",
-          "oklch(26% 0.0156 83.63)",
-          "oklch(38% 0.0229 83.63)",
-          "oklch(50% 0.0301 83.63)",
-          "oklch(62% 0.0229 83.63)",
-          "oklch(74% 0.0156 83.63)",
-          "oklch(86% 0.0084 83.63)",
-          "oklch(95% 0.0030 83.63)"
+          "oklch(15% 0.006 45)",
+          "oklch(26% 0.018 45)",
+          "oklch(38% 0.029 45)",
+          "oklch(50% 0.029 45)",
+          "oklch(62% 0.029 45)",
+          "oklch(74% 0.029 45)",
+          "oklch(85% 0.017 45)",
+          "oklch(95% 0.006 45)"
         ]
       },
-      "cites": {
-        "role": "semantic",
-        "displayName": "Cites",
-        "canonical": "#285784",
+      "danger": {
+        "role": "secondary",
+        "displayName": "Coral",
+        "canonical": "#ffb4aa",
         "tonalRamp": [
-          "oklch(15% 0.0271 249.67)",
-          "oklch(26% 0.0470 249.67)",
-          "oklch(38% 0.0686 249.67)",
-          "oklch(50% 0.0903 249.67)",
-          "oklch(62% 0.0686 249.67)",
-          "oklch(74% 0.0470 249.67)",
-          "oklch(86% 0.0253 249.67)",
-          "oklch(95% 0.0090 249.67)"
+          "oklch(15% 0.021 25)",
+          "oklch(26% 0.068 25)",
+          "oklch(38% 0.106 25)",
+          "oklch(50% 0.106 25)",
+          "oklch(62% 0.106 25)",
+          "oklch(74% 0.106 25)",
+          "oklch(85% 0.064 25)",
+          "oklch(95% 0.021 25)"
         ]
       },
-      "manual": {
-        "role": "semantic",
-        "displayName": "Manual",
-        "canonical": "#964819",
+      "danger-bg": {
+        "role": "secondary",
+        "displayName": "Danger bg",
+        "canonical": "#412928",
         "tonalRamp": [
-          "oklch(15% 0.0359 47.65)",
-          "oklch(26% 0.0622 47.65)",
-          "oklch(38% 0.0909 47.65)",
-          "oklch(50% 0.1196 47.65)",
-          "oklch(62% 0.0909 47.65)",
-          "oklch(74% 0.0622 47.65)",
-          "oklch(86% 0.0335 47.65)",
-          "oklch(95% 0.0120 47.65)"
-        ]
-      },
-      "selected": {
-        "role": "semantic",
-        "displayName": "Selected",
-        "canonical": "#182737",
-        "tonalRamp": [
-          "oklch(15% 0.0109 250.85)",
-          "oklch(26% 0.0189 250.85)",
-          "oklch(38% 0.0276 250.85)",
-          "oklch(50% 0.0364 250.85)",
-          "oklch(62% 0.0276 250.85)",
-          "oklch(74% 0.0189 250.85)",
-          "oklch(86% 0.0102 250.85)",
-          "oklch(95% 0.0036 250.85)"
+          "oklch(15% 0.006 25)",
+          "oklch(26% 0.020 25)",
+          "oklch(38% 0.031 25)",
+          "oklch(50% 0.031 25)",
+          "oklch(62% 0.031 25)",
+          "oklch(74% 0.031 25)",
+          "oklch(85% 0.019 25)",
+          "oklch(95% 0.006 25)"
         ]
       },
       "highlight": {
-        "role": "semantic",
-        "displayName": "Highlight",
+        "role": "secondary",
+        "displayName": "Pale gold",
         "canonical": "#ffe6a3",
         "tonalRamp": [
-          "oklch(15% 0.0267 89.92)",
-          "oklch(26% 0.0462 89.92)",
-          "oklch(38% 0.0675 89.92)",
-          "oklch(50% 0.0889 89.92)",
-          "oklch(62% 0.0675 89.92)",
-          "oklch(74% 0.0462 89.92)",
-          "oklch(86% 0.0249 89.92)",
-          "oklch(95% 0.0089 89.92)"
+          "oklch(15% 0.023 45)",
+          "oklch(26% 0.074 45)",
+          "oklch(38% 0.115 45)",
+          "oklch(50% 0.115 45)",
+          "oklch(62% 0.115 45)",
+          "oklch(74% 0.115 45)",
+          "oklch(85% 0.069 45)",
+          "oklch(95% 0.023 45)"
+        ]
+      },
+      "highlight-ink": {
+        "role": "secondary",
+        "displayName": "Highlight ink",
+        "canonical": "#382011",
+        "tonalRamp": [
+          "oklch(15% 0.010 45)",
+          "oklch(26% 0.031 45)",
+          "oklch(38% 0.049 45)",
+          "oklch(50% 0.049 45)",
+          "oklch(62% 0.049 45)",
+          "oklch(74% 0.049 45)",
+          "oklch(85% 0.029 45)",
+          "oklch(95% 0.010 45)"
+        ]
+      },
+      "composer": {
+        "role": "neutral",
+        "displayName": "Composer",
+        "canonical": "#1c1d20",
+        "tonalRamp": [
+          "oklch(15% 0.001 245)",
+          "oklch(26% 0.003 245)",
+          "oklch(38% 0.005 245)",
+          "oklch(50% 0.005 245)",
+          "oklch(62% 0.005 245)",
+          "oklch(74% 0.005 245)",
+          "oklch(85% 0.003 245)",
+          "oklch(95% 0.001 245)"
+        ]
+      },
+      "workspace": {
+        "role": "neutral",
+        "displayName": "Workspace",
+        "canonical": "#111214",
+        "tonalRamp": [
+          "oklch(15% 0.001 245)",
+          "oklch(26% 0.002 245)",
+          "oklch(38% 0.004 245)",
+          "oklch(50% 0.004 245)",
+          "oklch(62% 0.004 245)",
+          "oklch(74% 0.004 245)",
+          "oklch(85% 0.002 245)",
+          "oklch(95% 0.001 245)"
+        ]
+      },
+      "workspace-rail": {
+        "role": "neutral",
+        "displayName": "Workspace rail",
+        "canonical": "#17181b",
+        "tonalRamp": [
+          "oklch(15% 0.001 245)",
+          "oklch(26% 0.003 245)",
+          "oklch(38% 0.005 245)",
+          "oklch(50% 0.005 245)",
+          "oklch(62% 0.005 245)",
+          "oklch(74% 0.005 245)",
+          "oklch(85% 0.003 245)",
+          "oklch(95% 0.001 245)"
+        ]
+      },
+      "selected-citation": {
+        "role": "secondary",
+        "displayName": "Active citation",
+        "canonical": "#efd491",
+        "tonalRamp": [
+          "oklch(15% 0.023 88)",
+          "oklch(26% 0.074 88)",
+          "oklch(38% 0.115 88)",
+          "oklch(50% 0.115 88)",
+          "oklch(62% 0.115 88)",
+          "oklch(74% 0.115 88)",
+          "oklch(85% 0.069 88)",
+          "oklch(95% 0.023 88)"
+        ]
+      },
+      "passage": {
+        "role": "secondary",
+        "displayName": "Passage",
+        "canonical": "#463b26",
+        "tonalRamp": [
+          "oklch(15% 0.010 82)",
+          "oklch(26% 0.031 82)",
+          "oklch(38% 0.049 82)",
+          "oklch(50% 0.049 82)",
+          "oklch(62% 0.049 82)",
+          "oklch(74% 0.049 82)",
+          "oklch(85% 0.029 82)",
+          "oklch(95% 0.010 82)"
         ]
       }
     },
     "typographyMeta": {
       "display": {
         "displayName": "Display",
-        "purpose": "Page and topic headings"
+        "purpose": "Page titles"
       },
-      "headline": {
-        "displayName": "Headline",
-        "purpose": "Section headings"
+      "introduction": {
+        "displayName": "Introduction",
+        "purpose": "Opening question prompt"
       },
-      "title": {
-        "displayName": "Title",
-        "purpose": "Paper and panel headings"
+      "topic": {
+        "displayName": "Topic",
+        "purpose": "Current topic"
       },
       "body": {
         "displayName": "Body",
-        "purpose": "Reading and interface text"
+        "purpose": "Interface and paragraphs"
       },
-      "label": {
-        "displayName": "Label",
-        "purpose": "Field labels"
-      },
-      "button": {
-        "displayName": "Button",
-        "purpose": "Action labels"
+      "source": {
+        "displayName": "Source",
+        "purpose": "Source index titles"
       },
       "metadata": {
         "displayName": "Metadata",
-        "purpose": "Authors and timestamps"
-      },
-      "status": {
-        "displayName": "Status",
-        "purpose": "Paper states"
+        "purpose": "Bylines and status"
       }
     },
     "shadows": [
       {
-        "name": "citation-reader",
-        "value": "-8px 0 30px #1b1c1e33",
-        "purpose": "Separate the reader from the answer underneath."
+        "name": "evidence",
+        "value": "0 16px 64px #0009",
+        "purpose": "Raise a citation over its originating answer."
       }
     ],
     "motion": [
       {
-        "name": "button",
+        "name": "control",
         "value": "background-color .16s, border-color .16s",
-        "purpose": "Button feedback, disabled under reduced motion."
+        "purpose": "Button feedback, disabled with reduced motion."
+      },
+      {
+        "name": "passage",
+        "value": "background-size .24s ease-out",
+        "purpose": "Reveal the saved passage unless reduced motion is requested."
       }
     ],
     "breakpoints": [
       {
-        "name": "compact-rail",
+        "name": "workspace",
+        "value": "65rem"
+      },
+      {
+        "name": "graph",
         "value": "62rem"
       },
       {
-        "name": "top-navigation",
+        "name": "columns",
         "value": "48rem"
       },
       {
-        "name": "stacked-filters",
+        "name": "compact",
         "value": "35rem"
       }
     ]
   },
   "components": [
     {
-      "name": "Primary action",
+      "name": "Primary button",
       "kind": "button",
       "refersTo": "button-primary",
       "description": "Submit a form.",
-      "html": "<button type=\"button\" class=\"ds-btn\">Create topic</button>",
-      "css": ".ds-btn{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;padding:.5rem .75rem;border:1px solid #d9dcd9;border-radius:.5rem;background:#fdfdfc;color:#292e35;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-btn:hover,.ds-btn:active{background:#edeeec}.ds-btn:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-btn:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn{transition:none}}.ds-btn{color:#fdfdfc;background:#292e35;border-color:#292e35}.ds-btn:hover,.ds-btn:active{background:#1b1c1e}"
+      "html": "<button class=\"ds-button-primary\" type=\"button\">Create topic</button>",
+      "css": ".ds-button-primary{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;border-radius:.5rem;padding:.5rem .75rem;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-button-primary:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-button-primary{transition:none}}.ds-button-primary{background:var(--link,#e9ebee);color:var(--canvas,#121315);border:1px solid var(--link,#e9ebee)}.ds-button-primary:enabled:hover,.ds-button-primary:enabled:active{background:white} .ds-button-primary:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     },
     {
-      "name": "Secondary action",
+      "name": "Secondary button",
       "kind": "button",
       "refersTo": "button-secondary",
-      "description": "Return to the previous state.",
-      "html": "<button type=\"button\" class=\"ds-btn\">Cancel</button>",
-      "css": ".ds-btn{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;padding:.5rem .75rem;border:1px solid #d9dcd9;border-radius:.5rem;background:#fdfdfc;color:#292e35;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-btn:hover,.ds-btn:active{background:#edeeec}.ds-btn:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-btn:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn{transition:none}}"
+      "description": "Offer a reversible alternative.",
+      "html": "<button class=\"ds-button-secondary\" type=\"button\">Cancel</button>",
+      "css": ".ds-button-secondary{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;border-radius:.5rem;padding:.5rem .75rem;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-button-secondary:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-button-secondary{transition:none}}.ds-button-secondary{background:var(--surface,#1c1d20);color:var(--link,#e9ebee);border:1px solid var(--border,#34363b)}.ds-button-secondary:enabled:hover,.ds-button-secondary:enabled:active{background:var(--surface-tint,#2a2c30)} .ds-button-secondary:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     },
     {
-      "name": "Delete confirmation",
+      "name": "Danger button",
       "kind": "button",
       "refersTo": "button-danger",
       "description": "Confirm topic deletion.",
-      "html": "<button type=\"button\" class=\"ds-btn\">Delete topic</button>",
-      "css": ".ds-btn{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;padding:.5rem .75rem;border:1px solid #d9dcd9;border-radius:.5rem;background:#fdfdfc;color:#292e35;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-btn:hover,.ds-btn:active{background:#edeeec}.ds-btn:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-btn:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn{transition:none}}.ds-btn,.ds-btn:hover,.ds-btn:active{background:#faeeea;color:#932f2c;border-color:#c89b93}"
+      "html": "<button class=\"ds-button-danger\" type=\"button\">Delete topic</button>",
+      "css": ".ds-button-danger{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;border-radius:.5rem;padding:.5rem .75rem;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-button-danger:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-button-danger{transition:none}}.ds-button-danger{background:var(--danger-bg,#412928);color:var(--danger,#ffb4aa);border:1px solid #c89b93}.ds-button-danger:enabled:hover,.ds-button-danger:enabled:active{background:var(--danger-bg,#412928)} .ds-button-danger:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     },
     {
-      "name": "Library filter",
+      "name": "Topic field",
       "kind": "input",
-      "refersTo": "input",
-      "description": "Narrow papers by title or author.",
-      "html": "<label class=\"ds-label\">Filter by title or author<input class=\"ds-field\" type=\"search\"></label>",
-      "css": ".ds-label{font:600 .9rem/1.55 system-ui,sans-serif;color:#212326}.ds-field{display:block;box-sizing:border-box;width:100%;min-height:2.75rem;margin-top:.25rem;font:inherit;color:inherit;padding:.5rem .75rem;border:1px solid #848a8e;border-radius:.5rem;background:#fdfdfc}.ds-field:hover,.ds-field:active{border-color:#848a8e}.ds-field:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-field[aria-invalid=true]{border-color:#932f2c}@media(max-width:48rem){.ds-field{font-size:1rem}}"
+      "refersTo": "field",
+      "description": "Name a topic.",
+      "html": "<input class=\"ds-field\" aria-label=\"Topic name\" value=\"Soil moisture study\">",
+      "css": ".ds-field{font:1rem/1.55 system-ui,sans-serif;box-sizing:border-box;max-width:100%;min-height:2.75rem;padding:.5rem .75rem;border:1px solid var(--control-border,#737982);background:var(--canvas,#121315);color:var(--ink,#efefed);border-radius:.5rem}.ds-field:hover,.ds-field:active{cursor:text}.ds-field[aria-invalid=true]{border-color:var(--danger,#ffb4aa)}.ds-field:disabled{opacity:.65} .ds-field:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     },
     {
-      "name": "Topic navigation",
+      "name": "Site navigation",
       "kind": "nav",
-      "refersTo": "topic-tabs",
-      "description": "Identify the current topic view.",
-      "html": "<nav class=\"ds-tabs\" aria-label=\"Topic navigation\"><a href=\"#library\">Library</a><a href=\"#ask\" aria-current=\"page\">Ask</a><a href=\"#graph\">Graph</a><a href=\"#search\">Search</a><a href=\"#notes\">Notes</a></nav>",
-      "css": ".ds-tabs{display:flex;flex-wrap:wrap;gap:.25rem .5rem;border-bottom:1px solid #d9dcd9}.ds-tabs a{display:flex;align-items:center;box-sizing:border-box;min-height:2.75rem;font:650 .94rem/1.55 system-ui,sans-serif;color:#55595e;text-decoration:none;padding:.5rem .9rem;border-bottom:3px solid transparent;border-radius:.45rem .45rem 0 0}.ds-tabs a:hover,.ds-tabs a:active,.ds-tabs a[aria-current]{background:#edeeec}.ds-tabs a[aria-current]{border-color:#464e56;color:#292e35}.ds-tabs a:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}"
+      "refersTo": "navigation-current",
+      "description": "Keep the current page visible.",
+      "html": "<nav class=\"ds-navigation-current\"><a href=\"#topics\" aria-current=\"page\">Topics</a><a href=\"#settings\">Settings</a></nav>",
+      "css": ".ds-navigation-current{display:flex;gap:.5rem;background:var(--canvas,#121315)}.ds-navigation-current a{font:500 .875rem/1.55 system-ui,sans-serif;text-decoration:none;display:flex;align-items:center;min-height:2.75rem;box-sizing:border-box;padding:.55rem .8rem;color:var(--rail-quiet,#c5c8cb);border-radius:.5rem}.ds-navigation-current a:is(:hover,:active,[aria-current]){background:var(--rail-active,#34373b);color:var(--ink,#efefed)}.ds-navigation-current a:focus-visible{outline:3px solid #dce9f8;outline-offset:3px} "
     },
     {
-      "name": "Paper status",
-      "kind": "chip",
-      "refersTo": "status-ready",
-      "description": "Show processing state in text.",
-      "html": "<span class=\"ds-status\">Ready</span>",
-      "css": ".ds-status{display:inline-flex;align-items:center;gap:.4rem;background:#edeeec;color:#292e35;padding:.14rem .65rem;border-radius:1rem;font:700 .84rem/1.55 system-ui,sans-serif}.ds-status:before{content:\"\";width:.4rem;height:.4rem;background:currentColor;border-radius:50%}"
-    },
-    {
-      "name": "Conversation history",
-      "kind": "card",
-      "refersTo": "panel",
-      "description": "Keep history alongside the active thread.",
-      "html": "<aside class=\"ds-panel\"><h3>Conversations</h3><button type=\"button\" class=\"ds-btn\">New conversation</button></aside>",
-      "css": ".ds-btn{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;padding:.5rem .75rem;border:1px solid #d9dcd9;border-radius:.5rem;background:#fdfdfc;color:#292e35;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-btn:hover,.ds-btn:active{background:#edeeec}.ds-btn:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-btn:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn{transition:none}}.ds-panel{padding:clamp(1rem,2vw,1.5rem);background:#fdfdfc;color:#212326;font:1rem/1.55 system-ui,sans-serif;overflow-wrap:anywhere}.ds-panel h3{font-size:1.075rem;line-height:1.2;margin:0 0 .6rem}.ds-panel{border:1px solid #d9dcd9;border-radius:.85rem}.ds-panel .ds-btn{width:100%;text-align:left}"
+      "name": "Tool link",
+      "kind": "nav",
+      "refersTo": "tool",
+      "description": "Open passage search from Tools.",
+      "html": "<a class=\"ds-tool\" aria-label=\"Search passages\" href=\"#search\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6\"/></svg>Search</a>",
+      "css": ".ds-tool{display:flex;align-items:center;gap:.45rem;font:500 .8125rem/1.55 system-ui,sans-serif;padding: .35rem .5rem;text-decoration:none;background:var(--workspace-rail,#17181b);color:var(--link,#e9ebee)}.ds-tool svg{width:.94rem;height:.94rem;fill:none;stroke:var(--accent,#c0cedd);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}.ds-tool:hover,.ds-tool:active{background:var(--surface-tint,#2a2c30)} .ds-tool:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     },
     {
       "name": "Citation marker",
       "kind": "chip",
-      "refersTo": "citation-marker",
-      "description": "Open the passage for an inline reference.",
-      "html": "<button type=\"button\" class=\"ds-btn\">S1</button>",
-      "css": ".ds-btn{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;padding:.5rem .75rem;border:1px solid #d9dcd9;border-radius:.5rem;background:#fdfdfc;color:#292e35;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-btn:hover,.ds-btn:active{background:#edeeec}.ds-btn:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-btn:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn{transition:none}}.ds-btn{background:#edeeec;padding:.08em .5em;border-radius:.35em}"
+      "refersTo": "marker",
+      "description": "Inspect a cited passage.",
+      "html": "<button class=\"ds-marker\" type=\"button\" aria-label=\"Inspect citation S1\">1</button>",
+      "css": ".ds-marker{font:550 .6875rem/1.2 system-ui,sans-serif;min-width:1.0625rem;min-height:1.0625rem;padding:.1rem .24rem;background:#2b2e33;color:#d5e6fa;border:0;border-radius:.25rem;cursor:pointer}.ds-marker:hover{background:#434953}.ds-marker:active{background:var(--selected-citation,#efd491);color:#362b19}.ds-marker:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     },
     {
-      "name": "Citation reader",
+      "name": "Question composer",
       "kind": "custom",
-      "refersTo": "citation-reader",
-      "description": "Preview the saved excerpt state inside the panel.",
-      "html": "<aside class=\"ds-panel\" aria-label=\"Cited passage\"><header class=\"ds-header\"><h3>Cited passage</h3><button type=\"button\" class=\"ds-btn\">Close reader</button></header><div class=\"ds-context\"><section class=\"ds-claim\"><h4>Cited claim · S1</h4><p>The pilot used a handheld sensor. S1</p></section><section><h4>Example paper · p. 2</h4><blockquote>The pilot survey used a handheld sensor.</blockquote><p>Source removed. This excerpt was saved with the answer.</p></section></div></aside>",
-      "css": ".ds-btn{font:650 1rem/1.3 system-ui,sans-serif;min-height:2.75rem;padding:.5rem .75rem;border:1px solid #d9dcd9;border-radius:.5rem;background:#fdfdfc;color:#292e35;cursor:pointer;transition:background-color .16s,border-color .16s}.ds-btn:hover,.ds-btn:active{background:#edeeec}.ds-btn:focus-visible{outline:3px solid #3a5b80;outline-offset:3px}.ds-btn:disabled{opacity:.65;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn{transition:none}}.ds-panel{box-sizing:border-box;padding:clamp(1rem,2vw,1.5rem);background:#fdfdfc;color:#212326;font:1rem/1.55 system-ui,sans-serif;overflow-wrap:anywhere;width:min(66rem,100%);border-radius:.85rem;box-shadow:-8px 0 30px #1b1c1e33;container-type:inline-size}.ds-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem 1rem;padding-bottom:1rem;border-bottom:1px solid #d9dcd9}.ds-panel h3,.ds-panel h4,.ds-claim p{margin:0}.ds-context{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:1rem;padding-top:1rem}.ds-claim{align-self:start;padding:1rem;background:#edeeec;border-radius:.85rem}.ds-panel blockquote{margin:.75rem 0;padding-left:.75rem;border-left:3px solid #464e56}@container(max-width:48rem){.ds-context{grid-template-columns:minmax(0,1fr)}}"
+      "refersTo": "composer",
+      "description": "Keep scope and model with the draft.",
+      "html": "<div class=\"ds-composer\"><textarea rows=\"1\" aria-label=\"Message\" placeholder=\"Ask a follow-up\u2026\"></textarea><small>All sources \u00b7 2</small><div><select aria-label=\"Model\"><option>Default model</option></select><button type=\"button\" aria-label=\"Send message\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 20V4m-7 7 7-7 7 7\"/></svg></button></div></div>",
+      "css": ".ds-composer{background:var(--composer,#1c1d20);border:1px solid #373a40;border-radius:.8rem;padding:.55rem;display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;font:1rem/1.5 system-ui,sans-serif;color:var(--ink,#efefed)}.ds-composer:focus-within{border-color:#9099a6}.ds-composer textarea{min-width:0;padding:.25rem;resize:none;flex:1;font:inherit;background:transparent;color:inherit;border:none}.ds-composer textarea::placeholder,.ds-composer small{color:var(--muted,#a9adb4)}.ds-composer div{display:flex;align-items:center;gap:.5rem}.ds-composer select{background:var(--surface,#1c1d20);color:var(--ink,#efefed);border:none;border-radius:.5rem;padding:.45rem}.ds-composer button{width:1.875rem;height:1.875rem;border-radius:50%;background:var(--link,#e9ebee);color:var(--canvas,#121315);border:none;cursor:pointer}.ds-composer button:hover,.ds-composer button:active{background:#c5d9ee}.ds-composer svg{width:.94rem;height:.94rem;stroke:currentColor;stroke-width:1.65;fill:none;stroke-linejoin:round;stroke-linecap:round} .ds-composer :is(textarea,select,button):focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
+    },
+    {
+      "name": "Evidence panel",
+      "kind": "card",
+      "refersTo": "evidence",
+      "description": "Inspect the page and follow the passage link.",
+      "html": "<section class=\"ds-evidence\"><b>1</b> <small>p. 3</small><blockquote><mark>Measurements were taken every hour</mark>.</blockquote><a href=\"#paper\">Open PDF</a></section>",
+      "css": ".ds-evidence{background:var(--workspace-rail,#17181b);color:var(--ink,#efefed);font:1rem/1.55 system-ui,sans-serif;border-top:1px solid #2b2d31;padding:var(--panel-padding,clamp(1rem,2vw,1.5rem));border-radius:0}.ds-evidence b{padding:.1rem .25rem;border-radius:.25rem;background:var(--selected-citation,#efd491);color:#362b19}.ds-evidence small{color:var(--muted,#a9adb4);font-size:.875rem}.ds-evidence blockquote{margin:.75rem 0;font:1rem/1.6 Georgia,serif}.ds-evidence mark{background:var(--passage,#463b26);color:#fff0cb}.ds-evidence a{color:var(--link,#e9ebee);text-underline-offset:.19em;display:inline-flex;align-items:center;min-height:2.75rem}.ds-evidence a:hover,.ds-evidence a:active{text-decoration-thickness:.12em} .ds-evidence a:focus-visible{outline:3px solid var(--focus,#a8ceff);outline-offset:3px}"
     }
   ],
   "narrative": {
     "northStar": "The Lab Notebook",
-    "overview": "Paper Graph feels practical, compact, and methodical. A researcher can scan a row for a paper, pause over a finding, and follow its marker to the passage that supports it.\n\nSerif headings mark changes of subject. Thin rules keep related records together, and a dark navigation rail gives the light reading area a steady edge. The citation reader brings the selected claim and the source together so the researcher can compare them in place.",
+    "overview": "The transcript sits directly on graphite. Slate margins hold the source index and tools. The source count and selection controls stay visible beside the answer on desktop.\n\nA citation is a small annotation in the line of text. Opening it brings the claim and source forward together. The warm highlight lets the reader find the relevant passage even in a long page of extracted text.",
     "keyCharacteristics": [
-      "Graphite navigation and Slate accents on a Paper canvas.",
-      "Compact rows with room for long titles and author lists.",
-      "Inline source markers paired with a reader that keeps the cited claim visible."
+      "Paper-white text on a continuous dark canvas",
+      "Compact source rows and six labeled tool links",
+      "Serif openings and a quiet sans-serif reading column",
+      "A highlighted passage in the tools rail and a raised PDF reader"
     ],
     "rules": [
       {
-        "name": "The Passage Rule",
-        "body": "Reserve the broad offset shadow for the citation reader. Keep the answer and its surrounding panels flat.",
+        "name": "The Evidence Rule",
+        "body": "Reserve the large shadow for the citation dialog. Keep the transcript flat and separate its margins by tone.",
         "section": "elevation"
       }
     ],
     "dos": [
-      "Do keep the marker beside the claim and the paper title and page in the citation list.",
-      "Do pair status color with text such as “Processing” or “Failed”.",
-      "Do preserve the 3px focus outline and its 3px offset on keyboard controls."
+      "Do keep a citation beside the claim it supports and return focus to its trigger after inspection.",
+      "Do preserve full paper titles and visible source counts in narrow windows.",
+      "Do respect reduced motion by removing control transitions."
     ],
     "donts": [
-      "Don't add ornamental treatments to the reading area.",
-      "Don't give each topic row its own elevated card.",
-      "Don't truncate the title or hide the saved excerpt when a source is removed."
+      "Don't wrap every answer or source row in a raised card.",
+      "Don't use color alone to distinguish readiness, processing and failure.",
+      "Don't hide the active source scope inside the conversation menu."
     ]
   }
 }
