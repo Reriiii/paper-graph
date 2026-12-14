@@ -12,6 +12,7 @@ async fn validates_persists_and_reports_public_settings() -> TestResult {
         .await?
         .json::<Value>()?;
     assert_eq!(before["openai_key_configured"], false);
+    assert_eq!(before["graph"]["assisted_chat"], false);
     assert_eq!(before.as_object().map(|o| o.len()), Some(6));
     let path = app.state.data_dir.join("paper-graph.toml");
     std::fs::write(&path, "[server]\nport = 8123\nunknown = 42\n")?;
@@ -52,5 +53,34 @@ async fn validates_persists_and_reports_public_settings() -> TestResult {
         .json::<Value>()?;
     assert_eq!(check["answer_model_ok"], false);
     assert!(app.stub_model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_edits_preserve_an_explicit_graph_retrieval_opt_in() -> TestResult {
+    let app = TestApp::builder()
+        .settings(|settings| settings.graph.assisted_chat = true)
+        .build()?;
+    let path = app.state.data_dir.join("paper-graph.toml");
+    std::fs::write(&path, "[graph]\nassisted_chat = true\n")?;
+    let before = app
+        .post_json("/api/get_settings", &json!({}))
+        .await?
+        .json::<Value>()?;
+    assert_eq!(before["graph"]["assisted_chat"], true);
+    let changed = app
+        .post_json(
+            "/api/update_settings",
+            &json!({"similarity_defaults":{"similar_top_k":4}}),
+        )
+        .await?;
+    assert!(changed.status.is_success());
+    let after = app
+        .post_json("/api/get_settings", &json!({}))
+        .await?
+        .json::<Value>()?;
+    assert_eq!(after["graph"]["assisted_chat"], true);
+    let config: toml::Table = std::fs::read_to_string(path)?.parse()?;
+    assert_eq!(config["graph"]["assisted_chat"].as_bool(), Some(true));
     Ok(())
 }

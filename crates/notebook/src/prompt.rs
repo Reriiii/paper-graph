@@ -9,9 +9,13 @@ const INSTRUCTIONS: &str = "Answer the question using only the supplied sources.
     Use the conversation only to understand the question. Previous source numbers are obsolete. \
     Cite each factual claim with the current source IDs, for example [S1] or [S1, S4]. \
     Separate paragraphs with a blank line and cite at least one source in every paragraph. \
+    For comparisons, give dataset, metric and result together when a cited passage supports all three. \
+    Use nearby supplied passages to interpret a table only when its headings and values can be associated reliably. \
+    State the evidence gap for an unsupported paper, metric or example. Do not infer that the full paper omits it. \
     If the sources are insufficient, return exactly NOT_FOUND and nothing else.";
 
 const MAX_SOURCES: usize = 10;
+const MAX_SOURCE_BYTES: usize = 192 * 1024;
 
 /// The same ranked, bounded set assigns IDs for the prompt, previews and validation.
 pub struct AnswerSources<'a> {
@@ -19,10 +23,24 @@ pub struct AnswerSources<'a> {
 }
 
 impl<'a> AnswerSources<'a> {
-    /// Keep the first ten hits in retrieval order, starting a fresh numbering for this question.
+    /// Bound the ordered evidence used by previews, citation validation, and generation.
     pub fn new(hits: &'a [RetrievedPassage]) -> Self {
+        let mut evidence_bytes = "<sources>\n</sources>\n".len();
+        let mut count = 0;
+        for (index, passage) in hits.iter().take(MAX_SOURCES).enumerate() {
+            // The exact same source encoding is used by both retrieval variants.
+            let bytes = source_header(index, passage)
+                .len()
+                .saturating_add(escaped_len(&passage.text))
+                .saturating_add("\n</source>\n".len());
+            evidence_bytes = evidence_bytes.saturating_add(bytes);
+            if evidence_bytes > MAX_SOURCE_BYTES {
+                break;
+            }
+            count += 1;
+        }
         Self {
-            passages: hits.get(..MAX_SOURCES).unwrap_or(hits),
+            passages: hits.get(..count).unwrap_or_default(),
         }
     }
 
@@ -35,12 +53,7 @@ impl<'a> AnswerSources<'a> {
     ) -> GenerationRequest {
         let mut data = String::from("<sources>\n");
         for (index, passage) in self.passages.iter().enumerate() {
-            data.push_str(&format!("<source id=\"S{}\" paper=\"", index + 1));
-            escape_into(&mut data, &bounded_title(passage));
-            if let Some(year) = passage.year {
-                data.push_str(&format!("\" year=\"{year}"));
-            }
-            data.push_str(&format!("\" page=\"{}\">\n", page_label(passage)));
+            data.push_str(&source_header(index, passage));
             escape_into(&mut data, &passage.text);
             data.push_str("\n</source>\n");
         }
@@ -74,6 +87,16 @@ impl<'a> AnswerSources<'a> {
     }
 }
 
+fn source_header(index: usize, passage: &RetrievedPassage) -> String {
+    let mut data = format!("<source id=\"S{}\" paper=\"", index + 1);
+    escape_into(&mut data, &bounded_title(passage));
+    if let Some(year) = passage.year {
+        data.push_str(&format!("\" year=\"{year}"));
+    }
+    data.push_str(&format!("\" page=\"{}\">\n", page_label(passage)));
+    data
+}
+
 fn page_label(passage: &RetrievedPassage) -> String {
     if passage.page_start == passage.page_end {
         passage.page_start.to_string()
@@ -98,12 +121,26 @@ pub(crate) fn preview(passage: &RetrievedPassage, marker: String) -> SourceRef {
 
 fn escape_into(output: &mut String, text: &str) {
     for ch in text.chars() {
-        match ch {
-            '&' => output.push_str("&amp;"),
-            '<' => output.push_str("&lt;"),
-            '>' => output.push_str("&gt;"),
-            '"' => output.push_str("&quot;"),
-            _ => output.push(ch),
+        if let Some(escaped) = escaped_char(ch) {
+            output.push_str(escaped);
+        } else {
+            output.push(ch);
         }
+    }
+}
+
+fn escaped_len(text: &str) -> usize {
+    text.chars().fold(0usize, |len, ch| {
+        len.saturating_add(escaped_char(ch).map_or_else(|| ch.len_utf8(), str::len))
+    })
+}
+
+fn escaped_char(ch: char) -> Option<&'static str> {
+    match ch {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' => Some("&quot;"),
+        _ => None,
     }
 }

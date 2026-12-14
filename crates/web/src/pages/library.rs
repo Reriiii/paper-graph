@@ -369,7 +369,7 @@ fn import_feedback(result: Result<ImportResult, AppError>, reuse: TopicReuse) ->
                 Ok(ImportResult::Accepted { paper_id, status: PaperStatus::MetadataOnly }) => view! {
                     "Metadata only. A PDF could not be retrieved for "
                     <a href=paper_href(paper_id)>"this paper"</a>
-                    ". Use Upload PDF to add the full text."
+                    ". Open its actions menu and choose Attach PDF to add the full text."
                 }.into_any(),
                 Ok(ImportResult::Accepted { paper_id, .. }) => view! {
                     "Queued. " <a href=paper_href(paper_id)>"Open paper"</a>
@@ -723,7 +723,7 @@ fn PaperRow(
                     }.into_any()
                 }}
             </Show>
-            <details class="paper-actions">
+            <details class="paper-actions" name="library-paper-actions">
                 <summary aria-label=move || paper.with(|paper| paper.as_ref()
                     .map(|paper| format!("Manage paper {}", paper.title)))>
                     <Icon glyph=Glyph::More/><span class="sr-only">"Manage paper"</span>
@@ -742,6 +742,8 @@ fn PaperRow(
                             on:click=move |_| confirmation.set(Some(kind))>{kind.label()}</button>
                     }).collect_view() }
                 </div>
+                <PdfUpload target=UploadTarget::Paper(id) refresh pending=uploading blocked=pending.into()
+                    enabled=Signal::derive(move || status.get() == Some(PaperStatus::MetadataOnly))/>
                 {move || confirmation.get().map(|kind| view! {
                     <div class="library-confirm">
                         <p role="alert">{kind.prompt()}</p>
@@ -762,8 +764,6 @@ fn PaperRow(
                     })}
                 </Show>
             </details>
-            <PdfUpload target=UploadTarget::Paper(id) refresh pending=uploading blocked=pending.into()
-                enabled=Signal::derive(move || status.get() == Some(PaperStatus::MetadataOnly))/>
             <div class="library-notice" aria-live="polite">
                 {move || if pending.get() {
                     Some("Saving changes…".to_owned())
@@ -924,7 +924,7 @@ fn PdfUpload(
                     }>
                     {bulk.then(|| view! { <span class="document-mark" aria-hidden="true"></span> })}
                     <label for=label_for.clone()>
-                        {if bulk { "Drop PDF files here or choose files" } else { "Upload PDF" }}
+                        {if bulk { "Drop PDF files here or choose files" } else { "Attach PDF" }}
                     </label>
                     <input id=input_id.clone() type="file" accept="application/pdf" multiple=bulk node_ref=upload_field
                         disabled=move || pending.get() || blocked.get()
@@ -1278,6 +1278,7 @@ mod tests {
             summary(2, PaperStatus::Ready),
             summary(3, PaperStatus::MetadataOnly),
             summary(4, PaperStatus::Failed),
+            summary(5, PaperStatus::MetadataOnly),
         ]);
         for text in [
             "href=\"/papers/1\"",
@@ -1299,7 +1300,15 @@ mod tests {
         }
         assert_eq!(page.matches(">Retry</button>").count(), 1);
         assert_eq!(page.matches(">Reprocess</button>").count(), 1);
-        assert_eq!(page.matches(">Upload PDF</label>").count(), 1);
+        assert_eq!(page.matches(">Attach PDF</label>").count(), 2);
+        for id in [3, 5] {
+            let input = format!("id=\"library-paper-{id}-pdf\"");
+            assert!(page.split("<details").any(|section| {
+                section.split_once("</details>").is_some_and(|(menu, _)| {
+                    menu.contains("name=\"library-paper-actions\"") && menu.contains(&input)
+                })
+            }));
+        }
         assert!(!page.contains("Confirm deletion"));
         assert!(!page.contains("A Graph of Papers <draft>"));
     }

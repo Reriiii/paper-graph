@@ -22,6 +22,79 @@ const PAPER_NOT_FOUND: StoreError = StoreError::NotFound { entity: "paper" };
 const SUMMARY_BY_ID: &str =
     "SELECT id, title, abstract, year, status, failure_reason FROM paper WHERE id = ?1";
 
+/// Identifiers for a topic paper with indexed body text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadyBodyPaper {
+    pub id: PaperId,
+    pub title: String,
+    pub doi: Option<String>,
+    pub arxiv_id: Option<String>,
+    pub openalex_id: Option<String>,
+}
+
+/// Reads eligible papers in paper ID order within the caller's database snapshot.
+/// A fixed empty scope yields no papers. An absent scope covers the current topic.
+///
+/// # Errors
+/// Returns a storage error if the query fails.
+pub fn ready_body_papers(
+    db: &Connection,
+    topic: TopicId,
+    scope: Option<&[PaperId]>,
+) -> Result<Vec<ReadyBodyPaper>, StoreError> {
+    let fixed_ids = scope.map(|ids| ids.iter().copied().collect::<BTreeSet<_>>());
+    let mut statement = db.prepare(
+        "SELECT p.id,p.title,p.doi,p.arxiv_id,p.openalex_id
+         FROM topic_paper AS tp JOIN paper AS p ON p.id=tp.paper_id
+         WHERE tp.topic_id=?1 AND p.status='ready' AND EXISTS(
+             SELECT 1 FROM passage
+             WHERE paper_id=p.id AND in_references=0 AND length(text)>0
+         )
+         ORDER BY p.id",
+    )?;
+    let papers = statement.query_map([topic.get()], |row| {
+        Ok(ReadyBodyPaper {
+            id: PaperId::new(row.get(0)?),
+            title: row.get(1)?,
+            doi: row.get(2)?,
+            arxiv_id: row.get(3)?,
+            openalex_id: row.get(4)?,
+        })
+    })?;
+    let mut eligible = Vec::new();
+    for paper in papers {
+        let paper = paper?;
+        if fixed_ids.as_ref().is_none_or(|ids| ids.contains(&paper.id)) {
+            eligible.push(paper);
+        }
+    }
+    Ok(eligible)
+}
+
+pub(crate) fn ready_body_ids(
+    db: &Connection,
+    topic: TopicId,
+    ids: &[PaperId],
+) -> Result<Vec<PaperId>, StoreError> {
+    let mut statement = db.prepare(
+        "SELECT EXISTS(
+            SELECT 1 FROM topic_paper AS tp JOIN paper AS p ON p.id=tp.paper_id
+            WHERE tp.topic_id=?1 AND tp.paper_id=?2 AND p.status='ready' AND EXISTS(
+                SELECT 1 FROM passage
+                WHERE paper_id=p.id AND in_references=0 AND length(text)>0
+            )
+        )",
+    )?;
+    let mut eligible = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let exists = statement.query_row(params![topic.get(), id.get()], |row| row.get(0))?;
+        if exists {
+            eligible.push(id);
+        }
+    }
+    Ok(eligible)
+}
+
 /// A new paper and any metadata already available for it.
 #[derive(Debug, Clone)]
 pub struct NewPaper {
@@ -304,6 +377,24 @@ impl PaperRepo {
                 let papers = statement
                     .query_and_then([topic_id.get()], |row| read_summary(row, current_year))?;
                 papers.collect()
+            })
+            .await
+    }
+
+    /// Returns requested papers with ready body text in this topic, in request order.
+    ///
+    /// # Errors
+    /// Returns a storage error if the query fails.
+    pub async fn ready_body_ids(
+        &self,
+        topic: TopicId,
+        ids: &[PaperId],
+    ) -> Result<Vec<PaperId>, StoreError> {
+        let ids = ids.to_vec();
+        self.db
+            .call(move |db| {
+                let transaction = db.transaction()?;
+                ready_body_ids(&transaction, topic, &ids)
             })
             .await
     }

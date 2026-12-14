@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{
     dto::{Cell, CitationView, ComparisonTable, PaperRef},
-    enums::{PaperStatus, UsageOperation},
+    enums::UsageOperation,
     error::AppError,
     ids::{PaperId, TopicId},
     notes::validate_selection,
@@ -11,7 +11,7 @@ use domain::{
 use llm::traits::{CallContext, JsonSchema, ModelError, generate_typed};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use store::papers::PaperRepo;
+use store::{papers::PaperRepo, passages::PassageRepo};
 
 use crate::{ask::AskService, prompt::AnswerSources};
 
@@ -71,16 +71,23 @@ impl AskService {
         for aspect in &mut aspects {
             *aspect = aspect.trim().to_owned();
         }
-        let papers = PaperRepo::new(self.db.clone())
-            .list_in_topic(topic_id)
-            .await?;
+        let repo = PaperRepo::new(self.db.clone());
+        let papers = repo.list_in_topic(topic_id).await?;
+        let ready = repo.ready_body_ids(topic_id, &paper_ids).await?;
         let rows = paper_ids
             .iter()
             .map(|id| {
                 let paper = papers
                     .iter()
-                    .find(|p| p.id == *id && p.status == PaperStatus::Ready)
-                    .ok_or_else(|| AppError::not_found("ready paper in this topic"))?;
+                    .find(|p| p.id == *id && ready.contains(id))
+                    .ok_or_else(|| {
+                        AppError::validation(
+                            "paper_ids",
+                            format!(
+                                "Paper {id} is unavailable or has no ready text in this topic."
+                            ),
+                        )
+                    })?;
                 Ok(PaperRef {
                     paper_id: *id,
                     title: paper.title.clone(),
@@ -119,7 +126,36 @@ impl AskService {
         let response =
             generate_typed::<Response>(self.model.as_ref(), request, schema(&paper_ids, &aspects))
                 .await?;
-        validate(response.value, rows, aspects, &sources)
+        let mut table = validate(response.value, rows, aspects, &sources)?;
+        let ready = repo.ready_body_ids(topic_id, &paper_ids).await?;
+        if let Some(id) = paper_ids.iter().find(|id| !ready.contains(id)) {
+            return Err(AppError::validation(
+                "paper_ids",
+                format!("Paper {id} became unavailable during comparison."),
+            ));
+        }
+        let passages = PassageRepo::new(self.db.clone());
+        let mut current = HashMap::new();
+        for cell in table.cells.iter_mut().flatten() {
+            let Cell::Cited { citations, .. } = cell else {
+                continue;
+            };
+            for citation in citations.iter() {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    current.entry(citation.marker.clone())
+                {
+                    entry.insert(passages.current_citation(topic_id, citation).await?);
+                }
+            }
+            if citations
+                .iter()
+                .any(|citation| current.get(&citation.marker) != Some(&true))
+            {
+                *cell = Cell::NotReported;
+                table.dropped_uncited_cells = true;
+            }
+        }
+        Ok(table)
     }
 }
 

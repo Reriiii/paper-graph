@@ -3,9 +3,9 @@ mod support;
 
 use domain::{
     dto::{ConnectionDetail, ConnectionEvidence, GraphView},
-    enums::{MetadataSource, PaperStatus},
+    enums::{MetadataSource, PaperStatus, ReferenceSource},
     ids::{ConnectionId, TopicId},
-    values::PublicationYear,
+    values::{PublicationYear, TopicName},
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -13,8 +13,9 @@ use store::{
     authors::AuthorRepo,
     papers::{NewPaper, PaperRepo},
     references::{NewReference, ReferenceRepo},
+    topics::TopicRepo,
 };
-use support::{TestApp, TestResult};
+use support::{TestApp, TestResult, fixtures_dir};
 
 async fn call<T: DeserializeOwned>(app: &TestApp, name: &str, args: Value) -> TestResult<T> {
     let response = app.post_json(&format!("/api/{name}"), &args).await?;
@@ -160,6 +161,229 @@ async fn graph_reflects_topic_changes_filters_and_edits() -> TestResult {
     assert!(markup.contains("graph-viewport"), "{markup}");
     assert!(markup.contains("Most connected"));
     assert!(markup.contains("graph-arrow"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_reference_pages_require_a_current_visible_topic_edge() -> TestResult {
+    use domain::{enums::ReferenceSource, ids::PaperId};
+
+    let app = TestApp::builder().build()?;
+    let db = &app.state.db;
+    let topic: TopicId = call(&app, "create_topic", json!({"name":"Shared references"})).await?;
+    let other: TopicId = call(&app, "create_topic", json!({"name":"Another topic"})).await?;
+    let papers = PaperRepo::new(db.clone());
+    let references = ReferenceRepo::new(db.clone());
+    let topics = store::topics::TopicRepo::new(db.clone());
+    let mut pair = Vec::<PaperId>::new();
+    for title in ["First study", "Second study"] {
+        let paper = papers
+            .insert(NewPaper::new(
+                title,
+                PaperStatus::MetadataOnly,
+                MetadataSource::Pdf,
+            ))
+            .await?;
+        topics.add_paper(topic, paper).await?;
+        references
+            .replace_for_paper(
+                paper,
+                (1..=3)
+                    .map(|ordinal| NewReference {
+                        ordinal,
+                        raw_text: format!("{title} bibliography item {ordinal}"),
+                        openalex_id: Some(format!("W{}", ordinal.min(2))),
+                        doi: None,
+                        arxiv_id: None,
+                        title_guess: None,
+                        first_author_guess: None,
+                        year_guess: None,
+                        source: ReferenceSource::Parsed,
+                    })
+                    .collect(),
+            )
+            .await?;
+        pair.push(paper);
+    }
+    let filtered = json!({"topic_id":topic,"filter":{"kinds":["shared_references"]}});
+    let graph: Value = call(&app, "get_graph", filtered.clone()).await?;
+    assert_eq!(graph["nodes"].as_array().map(Vec::len), Some(2));
+    let edge = &graph["edges"][0];
+    assert_eq!(edge["shared_work_count"], 2);
+    let identity = json!({"topic_id":topic,"connection_id":edge["id"],"kind":"shared_references","from":pair[0],"to":pair[1]});
+    let page =
+        |expected: Value, offset, limit| json!({"expected":expected,"offset":offset,"limit":limit});
+    let first: Value = call(&app, "get_shared_references", page(identity.clone(), 0, 1)).await?;
+    let second: Value = call(&app, "get_shared_references", page(identity.clone(), 1, 1)).await?;
+    assert_eq!(first["work_count"], 2);
+    assert_eq!(first["next_offset"], 1);
+    assert_eq!(second["next_offset"], Value::Null);
+    assert_ne!(
+        first["matches"][0]["work_key"],
+        second["matches"][0]["work_key"]
+    );
+    assert_eq!(second["matches"][0]["entries"][0]["ordinal"], 2);
+
+    let wrong_topic = json!({"topic_id":other,"connection_id":edge["id"],"kind":"shared_references","from":pair[0],"to":pair[1]});
+    for args in [page(wrong_topic, 0, 1), page(identity.clone(), 0, 51)] {
+        assert!(
+            !app.post_json("/api/get_shared_references", &args)
+                .await?
+                .status
+                .is_success()
+        );
+    }
+    call::<()>(
+        &app,
+        "override_connection",
+        json!({"connection_id":edge["id"],"action":"hide"}),
+    )
+    .await?;
+    assert!(
+        !app.post_json("/api/get_shared_references", &page(identity.clone(), 0, 1))
+            .await?
+            .status
+            .is_success()
+    );
+    call::<()>(
+        &app,
+        "override_connection",
+        json!({"connection_id":edge["id"],"action":"restore"}),
+    )
+    .await?;
+    references.replace_for_paper(pair[0], Vec::new()).await?;
+    assert!(
+        !app.post_json("/api/get_shared_references", &page(identity, 0, 1))
+            .await?
+            .status
+            .is_success()
+    );
+    let rebuilt: Value = call(&app, "get_graph", filtered).await?;
+    assert_eq!(rebuilt["edges"].as_array().map(Vec::len), Some(0));
+    Ok(())
+}
+
+const DENSE_PAPER_COUNT: usize = 100;
+const DENSE_WORK_COUNT: u32 = 21;
+
+async fn seed_dense_topic(app: &TestApp) -> TestResult<TopicId> {
+    let db = app.state.db.clone();
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Dense evidence")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let references = ReferenceRepo::new(db);
+    let shared_entries: Vec<_> = (1..=DENSE_WORK_COUNT)
+        .map(|ordinal| NewReference {
+            ordinal,
+            raw_text: format!("Shared bibliography work {ordinal}"),
+            openalex_id: Some(format!("W{ordinal}")),
+            doi: None,
+            arxiv_id: None,
+            title_guess: None,
+            first_author_guess: None,
+            year_guess: None,
+            source: ReferenceSource::Openalex,
+        })
+        .collect();
+    for index in 0..DENSE_PAPER_COUNT {
+        let mut paper = NewPaper::new(
+            format!("Graph test paper {index}"),
+            PaperStatus::MetadataOnly,
+            MetadataSource::Identifier,
+        );
+        paper.doi = Some(format!("10.1234/paper-{index}").parse()?);
+        let paper = papers.insert(paper).await?;
+        topics.add_paper(topic, paper).await?;
+        let mut entries = shared_entries.clone();
+        if let Some(previous) = index.checked_sub(1) {
+            entries.push(NewReference {
+                ordinal: DENSE_WORK_COUNT + 1,
+                raw_text: format!("Cites test paper {previous}"),
+                doi: Some(format!("10.1234/paper-{previous}").parse()?),
+                arxiv_id: None,
+                openalex_id: None,
+                title_guess: None,
+                first_author_guess: None,
+                year_guess: None,
+                source: ReferenceSource::Parsed,
+            });
+        }
+        references.replace_for_paper(paper, entries).await?;
+    }
+    Ok(topic)
+}
+
+#[tokio::test]
+#[ignore = "performance check for a dense topic graph"]
+async fn times_dense_topic_http_render_and_reference_paging() -> TestResult {
+    use std::time::{Duration, Instant};
+
+    use domain::{dto::SharedReferencePage, enums::ConnectionKind};
+
+    let app = TestApp::builder().build()?;
+    let topic = seed_dense_topic(&app).await?;
+
+    let clock = Instant::now();
+    let response = app.get(&format!("/topics/{topic}/graph")).await?;
+    let cold_page = clock.elapsed();
+    assert!(response.status.is_success());
+    assert!(response.text()?.contains("graph-viewport"));
+
+    let clock = Instant::now();
+    let graph: GraphView = call(&app, "get_graph", json!({"topic_id":topic,"filter":{}})).await?;
+    let warm_api = clock.elapsed();
+    assert_eq!(graph.nodes.len(), DENSE_PAPER_COUNT);
+    assert_eq!(
+        graph.edges.len(),
+        DENSE_PAPER_COUNT * (DENSE_PAPER_COUNT - 1) / 2 + DENSE_PAPER_COUNT - 1
+    );
+    let edge = graph
+        .edges
+        .iter()
+        .find(|edge| edge.kind == ConnectionKind::SharedReferences)
+        .ok_or("missing shared-reference edge")?;
+
+    let clock = Instant::now();
+    let page: SharedReferencePage = call(
+        &app,
+        "get_shared_references",
+        json!({"expected":edge.identity(topic),"offset":20}),
+    )
+    .await?;
+    let evidence_page = clock.elapsed();
+    assert_eq!(page.work_count, DENSE_WORK_COUNT);
+    assert_eq!(page.matches.len(), 1);
+    assert_eq!(page.next_offset, None);
+    println!(
+        "Dense graph HTTP: cold SSR {cold_page:?}, warm graph API {warm_api:?}, evidence page {evidence_page:?}"
+    );
+    assert!(
+        cold_page <= Duration::from_secs(3),
+        "100-paper SSR graph took {cold_page:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "serves a dense topic for interactive browser timing"]
+async fn serve_dense_graph_fixture() -> TestResult {
+    let site_root = fixtures_dir().join("../target/site").canonicalize()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = TestApp::builder()
+        .settings(|settings| settings.server.port = i64::from(address.port()))
+        .site_root(site_root)
+        .openai_key_configured(false)
+        .build()?;
+    let topic = seed_dense_topic(&app).await?;
+    println!("Dense graph browser fixture http://{address}/topics/{topic}/graph");
+    axum::serve(listener, app.router.clone())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
     Ok(())
 }
 

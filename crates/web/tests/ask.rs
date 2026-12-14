@@ -66,6 +66,95 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn graph_pair_requires_two_live_topic_sources_before_creating_a_turn() -> TestResult {
+    let app = TestApp::builder()
+        .stub_model(
+            StubLanguageModel::new().with_stream(["The studies discuss solar activity [S1]."]),
+        )
+        .build()?;
+    let (topic, second) = seed(&app).await?;
+    let db = &app.state.db;
+    let papers = PaperRepo::new(db.clone());
+    let first = papers
+        .list_in_topic(topic)
+        .await?
+        .into_iter()
+        .find(|paper| paper.id != second)
+        .ok_or("missing first fixture paper")?
+        .id;
+    let outside = papers
+        .insert(NewPaper::new(
+            "Other study",
+            PaperStatus::MetadataOnly,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    let conversations = store::conversations::ConversationRepo::new(db.clone());
+    let req = |pair, scope| json!({"topic_id":topic,"question":"solar","graph_pair":pair,"scope_paper_ids":scope});
+    for args in [
+        req([first, first], vec![first]),
+        req([first, second], vec![second]),
+        req([first, outside], vec![first, outside]),
+    ] {
+        let result = events(&app, args).await?;
+        assert!(matches!(result.as_slice(), [AnswerEvent::Failed { .. }]));
+        assert!(conversations.list(topic).await?.is_empty());
+        assert!(app.stub_model.requests().is_empty());
+    }
+
+    let result = events(&app, req([first, second], vec![first, second])).await?;
+    let id = result
+        .into_iter()
+        .find_map(|event| match event {
+            AnswerEvent::Started {
+                conversation_id, ..
+            } => Some(conversation_id),
+            _ => None,
+        })
+        .ok_or("missing graph pair conversation")?;
+    assert_eq!(
+        conversations.get(id).await?.scope_paper_ids,
+        [first, second]
+    );
+
+    PassageRepo::new(db.clone())
+        .replace_for_paper(second, Vec::new())
+        .await?;
+    let result = events(&app, req([first, second], vec![first, second])).await?;
+    assert!(matches!(result.as_slice(), [AnswerEvent::Failed { .. }]));
+    assert_eq!(conversations.list(topic).await?.len(), 1);
+    assert_eq!(app.stub_model.requests().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn graph_comparison_does_not_publish_unvalidated_citations() -> TestResult {
+    let app = TestApp::builder()
+        .settings(|settings| settings.graph.assisted_chat = true)
+        .stub_model(StubLanguageModel::new().with_stream(["Invalid draft citation [S999]."]))
+        .build()?;
+    let (topic, second) = seed(&app).await?;
+    let first = PaperRepo::new(app.state.db.clone())
+        .list_in_topic(topic)
+        .await?
+        .into_iter()
+        .find(|paper| paper.id != second)
+        .ok_or("missing first source")?
+        .id;
+    let result = events(&app, json!({"topic_id":topic,"graph_pair":[first,second],"scope_paper_ids":[first,second],"question":"Compare the solar wind and solar flare studies."})).await?;
+    assert!(result.iter().any(|event| matches!(event, AnswerEvent::Sources{sources} if !sources.is_empty() && sources.iter().all(|source|[first,second].contains(&source.paper_id)))));
+    assert!(
+        !result
+            .iter()
+            .any(|event| matches!(event, AnswerEvent::Delta{text} if text.contains("S999")))
+    );
+    assert!(
+        matches!(result.last(),Some(AnswerEvent::Completed{outcome:Outcome::NotFound,citations,..}) if citations.is_empty())
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn chat_places_one_conversation_switcher_before_the_thread_and_composer() -> TestResult {
     let app = TestApp::builder().build()?;
     let (topic, _) = seed(&app).await?;

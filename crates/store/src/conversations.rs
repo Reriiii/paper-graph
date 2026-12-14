@@ -3,6 +3,7 @@
 use std::{collections::HashSet, fmt, str::FromStr};
 
 use domain::{
+    dto::CitationView,
     enums::{AnswerFlag, MessageRole, Outcome},
     ids::{CitationId, ConversationId, MessageId, NoteId, PaperId, PassageId, TopicId},
 };
@@ -11,6 +12,7 @@ use time::OffsetDateTime;
 
 use crate::{
     db::{Db, StoreError},
+    passages::current_citation,
     timestamp,
 };
 
@@ -94,6 +96,11 @@ pub struct NewCitation {
     pub snapshot_quote: String,
 }
 
+enum AnswerCitations {
+    Snapshots(Vec<NewCitation>),
+    Current(Vec<CitationView>),
+}
+
 /// A stored citation and its parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Citation {
@@ -130,7 +137,30 @@ impl ConversationRepo {
         scope: Vec<PaperId>,
         title: String,
     ) -> Result<ConversationId, StoreError> {
-        let scope = (!scope.is_empty()).then(|| encode_scope(&scope));
+        self.create_scoped(topic, scope, title, false).await
+    }
+
+    /// Creates a graph-launched conversation with two ready topic papers.
+    ///
+    /// # Errors
+    /// Returns an error if the pair is invalid, either paper is unavailable, or the write fails.
+    pub async fn create_for_graph_pair(
+        &self,
+        topic: TopicId,
+        pair: [PaperId; 2],
+        title: String,
+    ) -> Result<ConversationId, StoreError> {
+        self.create_scoped(topic, pair.to_vec(), title, true).await
+    }
+
+    async fn create_scoped(
+        &self,
+        topic: TopicId,
+        ids: Vec<PaperId>,
+        title: String,
+        require_ready: bool,
+    ) -> Result<ConversationId, StoreError> {
+        let scope = (!ids.is_empty()).then(|| encode_scope(&ids));
         self.db
             .call(move |db| {
                 let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -141,6 +171,14 @@ impl ConversationRepo {
                     return Err(StoreError::NotFound { entity: "topic" });
                 }
                 check_scope(&transaction, topic, scope.as_deref())?;
+                if require_ready
+                    && (!matches!(ids.as_slice(), [a, b] if a != b)
+                        || crate::papers::ready_body_ids(&transaction, topic, &ids)? != ids)
+                {
+                    return Err(StoreError::NotFound {
+                        entity: "ready topic paper in the selected pair",
+                    });
+                }
                 let now = timestamp::encode(OffsetDateTime::now_utc())?;
                 let id = transaction
                     .prepare(
@@ -336,15 +374,105 @@ impl ConversationRepo {
         flags: Vec<AnswerFlag>,
         citations: Vec<NewCitation>,
     ) -> Result<(), StoreError> {
+        self.finish(
+            conversation,
+            id,
+            content,
+            outcome,
+            flags,
+            AnswerCitations::Snapshots(citations),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Resolve an answer if all its evidence is still current and in its active scope.
+    /// Returns false without changing the turn if the evidence became unavailable.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scope or turn cannot be read or written.
+    pub async fn finish_assisted_answer(
+        &self,
+        conversation: ConversationId,
+        id: MessageId,
+        content: String,
+        outcome: Outcome,
+        flags: Vec<AnswerFlag>,
+        citations: Vec<CitationView>,
+    ) -> Result<bool, StoreError> {
+        self.finish(
+            conversation,
+            id,
+            content,
+            outcome,
+            flags,
+            AnswerCitations::Current(citations),
+        )
+        .await
+    }
+
+    async fn finish(
+        &self,
+        conversation: ConversationId,
+        id: MessageId,
+        content: String,
+        outcome: Outcome,
+        flags: Vec<AnswerFlag>,
+        citations: AnswerCitations,
+    ) -> Result<bool, StoreError> {
         self.db.call(move |db| {
-            let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let flags=serde_json::to_string(&flags).map_err(|_|corrupt("invalid answer flags"))?;
-            if tx.execute("UPDATE message SET content=?1,outcome=?2,flags=?3 WHERE conversation_id=?4 AND id=?5 AND role='assistant' AND outcome IS NULL",params![content,outcome.as_str(),flags,conversation.get(),id.get()])?!=1{return Err(CONVERSATION_NOT_FOUND)}
-            for c in citations {
-                tx.execute("INSERT INTO citation(message_id,marker,passage_id,snapshot_paper_title,snapshot_page,snapshot_quote) VALUES (?1,?2,?3,?4,?5,?6)",params![id.get(),c.marker,c.passage_id.map(PassageId::get),c.snapshot_paper_title,c.snapshot_page,c.snapshot_quote.chars().take(MAX_QUOTE_CHARS).collect::<String>()])?;
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let citations = match citations {
+                AnswerCitations::Snapshots(citations) => citations,
+                AnswerCitations::Current(citations) => {
+                    let (topic, fixed) = tx.query_row(
+                        "SELECT topic_id, scope_paper_ids IS NOT NULL FROM conversation WHERE id=?1",
+                        [conversation.get()],
+                        |row| Ok((TopicId::new(row.get(0)?), row.get::<_, bool>(1)?)),
+                    )?;
+                    let scope = if fixed { read_scope(&tx, conversation)? } else { Vec::new() };
+                    let mut snapshots = Vec::with_capacity(citations.len());
+                    for citation in citations {
+                        if (fixed && citation.paper_id.is_none_or(|paper| !scope.contains(&paper)))
+                            || !current_citation(&tx, topic, &citation)? {
+                            return Ok(false);
+                        }
+                        snapshots.push(NewCitation {
+                            marker: citation.marker,
+                            passage_id: citation.passage_id,
+                            snapshot_paper_title: citation.paper_title,
+                            snapshot_page: citation.page,
+                            snapshot_quote: citation.quote,
+                        });
+                    }
+                    snapshots
+                }
+            };
+            let flags = serde_json::to_string(&flags).map_err(|_| corrupt("invalid answer flags"))?;
+            if tx.execute(
+                "UPDATE message SET content=?1,outcome=?2,flags=?3
+                 WHERE conversation_id=?4 AND id=?5 AND role='assistant' AND outcome IS NULL",
+                params![content, outcome.as_str(), flags, conversation.get(), id.get()],
+            )? != 1 {
+                return Err(CONVERSATION_NOT_FOUND);
             }
+            let mut insert = tx.prepare(
+                "INSERT INTO citation(message_id,marker,passage_id,snapshot_paper_title,snapshot_page,snapshot_quote)
+                 VALUES (?1,?2,?3,?4,?5,?6)",
+            )?;
+            for citation in citations {
+                insert.execute(params![
+                    id.get(),
+                    citation.marker,
+                    citation.passage_id.map(PassageId::get),
+                    citation.snapshot_paper_title,
+                    citation.snapshot_page,
+                    citation.snapshot_quote.chars().take(MAX_QUOTE_CHARS).collect::<String>(),
+                ])?;
+            }
+            drop(insert);
             tx.commit()?;
-            Ok(())
+            Ok(true)
         }).await
     }
 

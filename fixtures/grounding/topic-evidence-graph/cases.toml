@@ -1,0 +1,127 @@
+[[case]]
+id = "origin-pulse"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "At what frequency was the optical pulse?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [{ source = "origin.md", contains = "an optical pulse at 14 kilohertz" }]
+answer_facts = ["The optical pulse was at 14 kilohertz."]
+
+[[case]]
+id = "origin-sampling"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "How many samples per minute were collected?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [{ source = "origin.md", contains = "ten samples per minute" }]
+answer_facts = ["The study collected ten samples per minute."]
+
+[[case]]
+id = "origin-run-duration"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "How long did each calibration run take in the chamber?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [{ source = "origin.md", contains = "took twelve minutes per run" }]
+answer_facts = ["Each run took twelve minutes."]
+
+[[case]]
+id = "follow-up-salinity"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "What salinity was measured in the brackish water trial?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [{ source = "follow-up.md", contains = "salinity at 18 parts per thousand" }]
+answer_facts = ["The trial measured 18 parts per thousand."]
+
+[[case]]
+id = "distractor-heat"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "At what temperature were the basalt insulation panels tested?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [{ source = "distractor.md", contains = "basalt insulation panels at 120 degrees Celsius" }]
+answer_facts = ["The panels were tested at 120 degrees Celsius."]
+
+[[case]]
+id = "direct-citation"
+corpus = "harbor-sensors"
+question_type = "citation"
+question = "What did Juniper Follow-Up cite Cedar Origin for in the harbor sensor study?"
+seed_papers = ["origin.md", "follow-up.md"]
+allowed_papers = ["origin.md", "follow-up.md"]
+expect_cited = [{ source = "follow-up.md", contains = "adopted the original drift procedure [1]" }]
+answer_facts = ["The follow-up adopted the original drift procedure."]
+
+[[case]]
+id = "compare-calibration"
+corpus = "harbor-sensors"
+question_type = "comparison"
+question = "Compare Cedar Origin and Juniper Follow-Up on sensor drift calibration."
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [
+    { source = "origin.md", contains = "The Cedar Origin sensor drift calibration" },
+    { source = "follow-up.md", contains = "91 percent agreement in brackish water" },
+]
+answer_facts = ["Cedar Origin established the calibration baseline.", "Juniper Follow-Up measured 91 percent agreement in brackish water."]
+distractors = ["distractor.md"]
+
+[[case]]
+id = "fixed-pair-comparison"
+corpus = "harbor-sensors"
+question_type = "comparison"
+question = "Compare the sensor drift calibration in these two studies."
+seed_papers = ["origin.md", "follow-up.md"]
+allowed_papers = ["origin.md", "follow-up.md"]
+expect_cited = [
+    { source = "origin.md", contains = "The Cedar Origin sensor drift calibration" },
+    { source = "follow-up.md", contains = "91 percent agreement in brackish water" },
+]
+answer_facts = ["Cedar Origin conducted the original calibration.", "Juniper Follow-Up reported 91 percent agreement."]
+
+[[case]]
+id = "follow-on-relationship"
+corpus = "harbor-sensors"
+question_type = "relationship"
+question = "How is Cedar Origin related to the later harbor sensor drift calibration?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+expect_cited = [{ source = "follow-up.md", contains = "adopted the original drift procedure [1]" }]
+answer_facts = ["The later study adopted the original drift procedure for the harbor sensor."]
+distractors = ["distractor.md"]
+
+[[case]]
+id = "one-sided-shielding"
+corpus = "harbor-sensors"
+question_type = "comparison"
+question = "Compare Cedar Origin and Juniper Follow-Up on the copper enclosure used for shielding."
+seed_papers = ["origin.md", "follow-up.md"]
+allowed_papers = ["origin.md", "follow-up.md"]
+expect_cited = [{ source = "origin.md", contains = "A copper enclosure shielded the sensor" }]
+answer_facts = ["Cedar Origin used a copper enclosure.", "The supplied Juniper Follow-Up evidence does not specify shielding."]
+
+[[case]]
+id = "fixed-scope-excludes-follow-up"
+corpus = "harbor-sensors"
+question_type = "citation"
+question = "Did Juniper Follow-Up cite salinity?"
+seed_papers = ["origin.md"]
+allowed_papers = ["origin.md"]
+must_refuse = true
+distractors = ["follow-up.md"]
+
+[[case]]
+id = "different-topic"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "Which alloy formed the iridium neutron collimator?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+must_refuse = true
+distractors = ["out-of-scope.md"]
+
+[[case]]
+id = "unanswerable"
+corpus = "harbor-sensors"
+question_type = "fact"
+question = "Where is the Blue Cathedral located?"
+allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
+must_refuse = true

@@ -68,6 +68,7 @@ pub async fn ask(
     question: String,
     scope_paper_ids: Option<Vec<PaperId>>,
     model: Option<String>,
+    graph_pair: Option<[PaperId; 2]>,
 ) -> Result<ByteStream, ServerFnError> {
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
@@ -80,6 +81,19 @@ pub async fn ask(
                 ));
             }
             Arc::make_mut(&mut service.settings).models.answer_model = model;
+        }
+        if let Some(pair) = graph_pair {
+            if conversation_id.is_some()
+                || pair[0] == pair[1]
+                || pair.iter().any(|id| id.get() <= 0)
+                || scope_paper_ids.as_deref() != Some(pair.as_slice())
+            {
+                return Err(AppError::validation(
+                    "scope",
+                    "Choose two papers for a new graph conversation.",
+                ));
+            }
+            return service.run_graph_pair(topic_id, pair, question, &tx).await;
         }
         service
             .run(

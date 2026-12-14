@@ -6,17 +6,19 @@ mod support;
 
 use domain::{
     chat::ConversationView,
-    enums::{MessageRole, MetadataSource, Outcome, PaperStatus},
+    enums::{MessageRole, MetadataSource, Outcome, PaperStatus, ReferenceSource},
     error::ENCRYPTED_PDF_MESSAGE,
     ids::{ConversationId, TopicId},
-    values::TopicName,
+    values::{ConnectionLabel, TopicName},
 };
 use extract::pdf::{BlockKind, ExtractedDocument, ExtractedPage, TextBlock};
 use llm::stub::StubLanguageModel;
 use store::{
+    connections::ConnectionRepo,
     conversations::{CitationParent, ConversationRepo, NewCitation},
     papers::{NewPaper, PaperRepo},
     passages::{NewPassage, PassageRepo},
+    references::{NewReference, ReferenceRepo},
     topics::TopicRepo,
 };
 use support::{TestApp, TestResult, fixtures_dir};
@@ -27,7 +29,7 @@ const QUOTE: &str = "The shaded plots retained 18 percent more soil moisture.";
 const REMOVED_CLAIM: &str = "Earlier sampling used a different sensor.";
 const REMOVED_QUOTE: &str = "The pilot survey used a handheld sensor.";
 
-async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
+async fn seed(app: &TestApp, graph_fixture: bool) -> TestResult<(TopicId, ConversationId)> {
     let db = &app.state.db;
     let topics = TopicRepo::new(db.clone());
     let topic = topics
@@ -51,6 +53,8 @@ async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
             blocks: vec![TextBlock {
                 text: if number == 1 {
                     QUOTE.to_owned()
+                } else if number == 2 {
+                    "We reuse the open plot protocol [1] for moisture readings.".into()
                 } else {
                     format!("Soil moisture was recorded at sampling station {number}.")
                 },
@@ -103,16 +107,16 @@ async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
         .copied()
         .ok_or("missing citation fixture passage")?;
 
-    let open_plots = papers
-        .insert(NewPaper::new(
-            "Open plot moisture survey",
-            PaperStatus::Processing,
-            MetadataSource::Pdf,
-        ))
-        .await?;
+    let mut open_work = NewPaper::new(
+        "Open plot moisture survey",
+        PaperStatus::Processing,
+        MetadataSource::Pdf,
+    );
+    open_work.openalex_id = Some("W123".into());
+    let open_plots = papers.insert(open_work).await?;
     topics.add_paper(topic, open_plots).await?;
     let open_plot_quote = "Open plots dried sooner after the afternoon rainfall.";
-    PassageRepo::new(db.clone())
+    let open_passages = PassageRepo::new(db.clone())
         .replace_for_paper(
             open_plots,
             vec![NewPassage {
@@ -145,6 +149,79 @@ async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
     .await?;
     papers
         .set_status(open_plots, PaperStatus::Ready, None)
+        .await?;
+
+    let ref_entry = |ordinal, id: &str, text: &str| NewReference {
+        ordinal,
+        raw_text: text.to_owned(),
+        doi: None,
+        arxiv_id: None,
+        openalex_id: Some(id.to_owned()),
+        title_guess: None,
+        first_author_guess: None,
+        year_guess: None,
+        source: ReferenceSource::Parsed,
+    };
+    let references = ReferenceRepo::new(db.clone());
+    references
+        .replace_for_paper(
+            paper,
+            vec![
+                ref_entry(1, "W123", "Open plot moisture survey"),
+                ref_entry(2, "W456", "Field measurement protocol"),
+            ],
+        )
+        .await?;
+
+    if graph_fixture {
+        let open_passage = *open_passages.first().ok_or("missing open plot passage")?;
+        PassageRepo::new(db.clone())
+            .set_embeddings(&[(passage, vec![0.1; 512]), (open_passage, vec![0.1; 512])])
+            .await?;
+        ConnectionRepo::new(db.clone())
+            .add(
+                topic,
+                paper,
+                open_plots,
+                ConnectionLabel::new("Method comparison")?,
+                Some("Compare shading across both plots.".into()),
+                false,
+            )
+            .await?;
+    }
+    references
+        .replace_for_paper(
+            open_plots,
+            vec![ref_entry(1, "W456", "Protocol for field measurement")],
+        )
+        .await?;
+
+    let isolated = papers
+        .insert(NewPaper::new(
+            "Hillside wind measurements",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, isolated).await?;
+    let hillside = "The hillside wind experiment used portable weather stations.";
+    PassageRepo::new(db.clone())
+        .replace_for_paper(
+            isolated,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: i64::try_from(hillside.len())?,
+                section: None,
+                text: hillside.into(),
+                is_reference: false,
+            }],
+        )
+        .await?;
+    papers
+        .set_status(isolated, PaperStatus::Ready, None)
         .await?;
 
     for (title, reason) in [
@@ -216,7 +293,7 @@ async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
 #[tokio::test]
 async fn fixture_exposes_saved_and_live_citations_and_distinct_pdf_recovery() -> TestResult {
     let app = TestApp::builder().build()?;
-    let (topic, conversation) = seed(&app).await?;
+    let (topic, conversation) = seed(&app, false).await?;
     let ask = app.get(&format!("/topics/{topic}/ask")).await?;
     let html = ask.text()?;
     assert!(html.contains("Compare shaded plots"));
@@ -292,26 +369,54 @@ async fn serve_browser_fixture() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let allow_chat = std::env::var("PAPER_GRAPH_BROWSER_CHAT").as_deref() == Ok("1");
+    let graph_fixture = std::env::var("PAPER_GRAPH_BROWSER_GRAPH").as_deref() == Ok("1");
+    let model = if graph_fixture {
+        use serde_json::json;
+        let row = |paper_id, text, source| {
+            json!({
+                "paper_id":paper_id, "cells":{
+                    "Method": {"text":text,"sources":[source]},
+                    "Dataset or study population":"NOT_REPORTED",
+                    "Evaluation measure":"NOT_REPORTED",
+                    "Findings":"NOT_REPORTED",
+                    "Evaluation conditions":"NOT_REPORTED"
+                }
+            })
+        };
+        StubLanguageModel::new()
+            .with_json(json!({"rows":[row(1, "The study measures soil moisture.", "S1"), row(2,"The study surveys open plots.","S2")]}))
+            .with_stream(["The topic contains measurements from the selected papers [S1]."])
+    } else {
+        StubLanguageModel::new()
+            .with_stream([
+                "The papers report soil moisture ",
+                "at sampling stations [S1].",
+            ])
+            .with_stream([
+                "The study includes measurements ",
+                "from shaded plots [S1].",
+            ])
+            .with_stream(["The saved follow-up reports soil moisture [S1]."])
+    };
     let app = TestApp::builder()
         .settings(|settings| settings.server.port = i64::from(address.port()))
         .site_root(site_root)
         .openai_key_configured(allow_chat)
-        .stub_model(
-            StubLanguageModel::new()
-                .with_stream([
-                    "The papers report soil moisture ",
-                    "at sampling stations [S1].",
-                ])
-                .with_stream([
-                    "The study includes measurements ",
-                    "from shaded plots [S1].",
-                ])
-                .with_stream(["The saved follow-up reports soil moisture [S1]."]),
-        )
+        .stub_model(model)
         .build()?
         .with_runner()
         .await?;
-    let (topic, _) = seed(&app).await?;
+    let (topic, _) = seed(&app, graph_fixture).await?;
+    if std::env::var("PAPER_GRAPH_BROWSER_METADATA").as_deref() == Ok("1") {
+        let papers = PaperRepo::new(app.state.db.clone());
+        let topics = TopicRepo::new(app.state.db.clone());
+        for (number, title) in [(1, "Metadata-only survey"), (2, "Metadata-only follow-up")] {
+            let mut paper =
+                NewPaper::new(title, PaperStatus::MetadataOnly, MetadataSource::Identifier);
+            paper.doi = Some(format!("10.1234/browser-fixture-{number}").parse()?);
+            topics.add_paper(topic, papers.insert(paper).await?).await?;
+        }
+    }
     println!("Browser fixture http://{address}/topics/{topic} (scripted chat: {allow_chat})");
     axum::serve(listener, app.router.clone())
         .with_graceful_shutdown(async {

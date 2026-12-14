@@ -14,7 +14,10 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior, config::DbConfig, ffi
 use thiserror::Error;
 use tokio::task::{self, JoinError};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_topic_evidence_graph.sql"),
+];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 static NEXT_INCIDENT: AtomicU64 = AtomicU64::new(1);
 
@@ -239,26 +242,283 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn fresh_database_has_version_one_and_all_tables() -> Result<(), StoreError> {
+    async fn fresh_database_has_version_two_and_all_tables() -> Result<(), StoreError> {
         Db::open_in_memory()?
             .call(|connection| {
-                assert_eq!(schema_version(connection)?, 1);
+                assert_eq!(schema_version(connection)?, 2);
                 let tables: i64 = connection.query_one(
                     "SELECT count(*) FROM pragma_table_list
                      WHERE schema = 'main' AND type = 'table' AND strict = 1",
                     [],
                     |row| row.get(0),
                 )?;
-                assert_eq!(tables, 18);
+                assert_eq!(tables, 19);
                 let fts_type: String = connection.query_one(
                     "SELECT type FROM pragma_table_list WHERE schema = 'main' AND name = 'passage_fts'",
                     [],
                     |row| row.get(0),
                 )?;
                 assert_eq!(fts_type, "virtual");
+                assert_graph_schema(connection)?;
                 Ok(())
             })
             .await
+    }
+
+    fn assert_graph_schema(connection: &Connection) -> Result<(), StoreError> {
+        let indexes: i64 = connection.query_one(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND name IN (
+                'connection_by_topic_paper_a', 'connection_by_topic_paper_b',
+                'connection_override_by_paper_a', 'connection_override_by_paper_b',
+                'graph_layout_by_paper'
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(indexes, 5);
+        let violations: i64 =
+            connection.query_one("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(violations, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrade_from_version_one_preserves_graph_evidence_visibility_and_pins()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("legacy.db");
+        let legacy = Connection::open(&path)?;
+        legacy.pragma_update(None, "foreign_keys", "ON")?;
+        legacy.execute_batch(MIGRATIONS[0])?;
+        let citation = r#"{"Cites":{"reference_id":31,"citing_sentence":"Original [1].","citing_passage_id":51}}"#;
+        let similarity = r#"{"Similar":{"score":0.75,"description":"Both use the same method [S1, S2].","cited_passage_ids":[51,52]}}"#;
+        legacy.execute_batch(
+            "INSERT INTO topic (id,name,name_key,created_at,updated_at)
+             VALUES (1,'Physics','physics','','');
+             INSERT INTO paper (id,title,status,metadata_source,created_at,updated_at)
+             VALUES (11,'First','ready','pdf','',''), (12,'Second','ready','pdf','','');
+             INSERT INTO topic_paper VALUES (1,11,''),(1,12,'');
+             INSERT INTO graph_layout VALUES (1,11,1.5,8.25,1);
+             INSERT INTO connection_override VALUES (1,'cites',11,12,'hidden'),
+                                                    (1,'similar',11,12,'removed');",
+        )?;
+        legacy.execute(
+            "INSERT INTO connection VALUES
+                (21,1,'cites',11,12,1,'cites',NULL,?1,NULL,'auto','old'),
+                (22,1,'similar',11,12,0,'similar',NULL,?2,0.75,'auto','old'),
+                (23,1,'manual',12,11,1,'Compare','Original annotation',NULL,NULL,'manual','old')",
+            rusqlite::params![citation, similarity],
+        )?;
+        legacy.pragma_update(None, "user_version", 1)?;
+        drop(legacy);
+
+        Db::open(&path)?
+            .call(move |connection| {
+                assert_eq!(schema_version(connection)?, 2);
+                assert_graph_schema(connection)?;
+                let rows = connection
+                    .prepare(
+                        "SELECT id,kind,paper_a,paper_b,directed,note,evidence,created_at
+                     FROM connection ORDER BY id",
+                    )?
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                            row.get::<_, i64>(3)?,
+                            row.get::<_, bool>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                            row.get::<_, String>(7)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(
+                    rows,
+                    [
+                        (
+                            21,
+                            "cites".into(),
+                            11,
+                            12,
+                            true,
+                            None,
+                            Some(citation.into()),
+                            "old".into()
+                        ),
+                        (
+                            22,
+                            "similar".into(),
+                            11,
+                            12,
+                            false,
+                            None,
+                            Some(similarity.into()),
+                            "old".into()
+                        ),
+                        (
+                            23,
+                            "manual".into(),
+                            12,
+                            11,
+                            true,
+                            Some("Original annotation".into()),
+                            None,
+                            "old".into()
+                        ),
+                    ]
+                );
+                let overrides = connection
+                    .prepare("SELECT action FROM connection_override ORDER BY kind")?
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(overrides, ["hidden", "removed"]);
+                let pin = connection.query_one(
+                    "SELECT x,y,pinned FROM graph_layout WHERE topic_id=1 AND paper_id=11",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, f64>(0)?,
+                            row.get::<_, f64>(1)?,
+                            row.get::<_, bool>(2)?,
+                        ))
+                    },
+                )?;
+                assert_eq!(pin, (1.5, 8.25, true));
+                assert!(connection.query_one(
+                    "SELECT graph_refresh_flag FROM topic WHERE id=1",
+                    [],
+                    |row| row.get::<_, bool>(0)
+                )?);
+
+                let create_shared = "INSERT INTO connection VALUES
+                    (24,1,'shared_references',11,12,0,'shared_references',NULL,?1,NULL,'auto','')";
+                for invalid in [
+                    r#"{}"#,
+                    r#"{"SharedReferences":{"work_count":0}}"#,
+                    r#"{"SharedReferences":{"work_count":1.5}}"#,
+                ] {
+                    assert!(connection.execute(create_shared, [invalid]).is_err());
+                }
+                connection.execute(create_shared, [r#"{"SharedReferences":{"work_count":1}}"#])?;
+                connection.execute(
+                    "INSERT INTO connection_override VALUES (1,'shared_references',11,12,'hidden')",
+                    [],
+                )?;
+                assert_graph_schema(connection)
+            })
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn graph_refresh_follows_shared_paper_changes_and_rolls_back_with_them()
+    -> Result<(), StoreError> {
+        use crate::{
+            passages::{NewPassage, PassageRepo},
+            references::{NewReference, ReferenceRepo},
+        };
+        use domain::{enums::ReferenceSource, ids::PaperId};
+
+        let db = Db::open_in_memory()?;
+        db.call(|connection| {
+            connection.execute_batch(
+                "INSERT INTO topic (id,name,name_key,created_at,updated_at) VALUES
+                    (1,'One','one','',''), (2,'Two','two','',''), (3,'Three','three','','');
+                 INSERT INTO paper (id,title,status,metadata_source,created_at,updated_at)
+                 VALUES (1,'Shared','ready','pdf','','');
+                 INSERT INTO topic_paper VALUES (1,1,''), (2,1,'');",
+            )?;
+            assert_eq!(dirty_topics(connection)?, [1, 2, 3]);
+            connection.execute("UPDATE topic SET graph_refresh_flag=0", [])?;
+            Ok(())
+        })
+        .await?;
+
+        let paper = PaperId::new(1);
+        let reference = NewReference {
+            ordinal: 1,
+            raw_text: "Original reference".into(),
+            doi: None,
+            arxiv_id: None,
+            openalex_id: None,
+            title_guess: None,
+            first_author_guess: None,
+            year_guess: None,
+            source: ReferenceSource::Parsed,
+        };
+        let references = ReferenceRepo::new(db.clone());
+        assert!(matches!(
+            references
+                .replace_for_paper(paper, vec![reference.clone(), reference])
+                .await,
+            Err(StoreError::Conflict { .. })
+        ));
+        db.call(|connection| {
+            assert!(dirty_topics(connection)?.is_empty());
+            Ok(())
+        })
+        .await?;
+
+        let passages = PassageRepo::new(db.clone());
+        passages
+            .replace_for_paper(
+                paper,
+                vec![NewPassage {
+                    ordinal: 0,
+                    page_start: 1,
+                    page_end: 1,
+                    char_start: 0,
+                    char_end: 4,
+                    section: None,
+                    text: "Body".into(),
+                    is_reference: false,
+                }],
+            )
+            .await?;
+        db.call(|connection| {
+            assert_eq!(dirty_topics(connection)?, [1, 2]);
+            connection.execute("UPDATE topic SET graph_refresh_flag=0", [])?;
+            Ok(())
+        })
+        .await?;
+
+        references.replace_for_paper(paper, vec![]).await?;
+        db.call(|connection| {
+            assert_eq!(dirty_topics(connection)?, [1, 2]);
+            connection.execute("UPDATE topic SET graph_refresh_flag=0", [])?;
+            connection.execute(
+                "UPDATE paper SET title='Revised',status='processing' WHERE id=1",
+                [],
+            )?;
+            assert_eq!(dirty_topics(connection)?, [1, 2]);
+            connection.execute("UPDATE topic SET graph_refresh_flag=0", [])?;
+            let transaction = connection.transaction()?;
+            transaction.execute(
+                "DELETE FROM topic_paper WHERE topic_id=2 AND paper_id=1",
+                [],
+            )?;
+            assert_eq!(dirty_topics(&transaction)?, [2]);
+            transaction.rollback()?;
+            assert!(dirty_topics(connection)?.is_empty());
+            connection.execute(
+                "DELETE FROM topic_paper WHERE topic_id=2 AND paper_id=1",
+                [],
+            )?;
+            assert_eq!(dirty_topics(connection)?, [2]);
+            Ok(())
+        })
+        .await
+    }
+
+    fn dirty_topics(connection: &Connection) -> Result<Vec<i64>, StoreError> {
+        Ok(connection
+            .prepare("SELECT id FROM topic WHERE graph_refresh_flag=1 ORDER BY id")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
     #[tokio::test]
@@ -290,7 +550,7 @@ mod tests {
         let reopened = Db::open(&path)?;
         let topic: String = reopened
             .call(|connection| {
-                assert_eq!(schema_version(connection)?, 1);
+                assert_eq!(schema_version(connection)?, 2);
                 Ok(connection
                     .query_one("SELECT name FROM topic WHERE id = 1", [], |row| row.get(0))?)
             })
@@ -333,7 +593,7 @@ mod tests {
             error,
             StoreError::NewerSchema {
                 found: 99,
-                supported: 1
+                supported: 2
             }
         ));
         assert_eq!(std::fs::read(&path)?, original);
@@ -360,7 +620,7 @@ mod tests {
             error,
             StoreError::NewerSchema {
                 found: 99,
-                supported: 1
+                supported: 2
             }
         ));
         assert_eq!(std::fs::read(&path)?, original_db);

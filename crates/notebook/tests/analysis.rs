@@ -157,6 +157,23 @@ async fn rejects_incomplete_and_ungrounded_sections() -> TestResult {
 }
 
 #[tokio::test]
+async fn comparison_reports_the_paper_that_lost_body_passages() -> TestResult {
+    let model = Arc::new(StubLanguageModel::new());
+    let (service, topic, ids) = setup(model.clone()).await?;
+    let paper = *ids.last().ok_or("missing comparison fixture paper")?;
+    PassageRepo::new(service.db.clone())
+        .replace_for_paper(paper, Vec::new())
+        .await?;
+    let error = service
+        .compare_papers(topic, ids, vec!["Method".into()])
+        .await
+        .expect_err("comparison requires live body passages for every selected paper");
+    assert!(error.to_string().contains(&paper.to_string()));
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn comparison_rejects_unknown_and_cross_paper_citations_and_preserves_valid_ones()
 -> TestResult {
     let model = Arc::new(StubLanguageModel::new().with_json(json!({"rows":[

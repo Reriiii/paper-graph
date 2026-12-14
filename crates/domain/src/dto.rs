@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 use crate::{
     enums::{
         AnswerFlag, ConnectionKind, ConnectionOrigin, JobStage, Outcome, PaperStatus,
-        UsageOperation,
+        ReferenceSource, UsageOperation,
     },
     error::AppError,
     ids::{ConnectionId, ConversationId, MessageId, PaperId, PassageId, ReferenceId, TopicId},
@@ -309,6 +309,38 @@ pub struct GraphEdge {
     pub label: ConnectionLabel,
     /// Whether the connection is automatic or manual.
     pub origin: ConnectionOrigin,
+    /// Distinct works cited by both papers, for a shared-reference connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_work_count: Option<u32>,
+}
+
+impl GraphEdge {
+    /// Scope an edge selection to its topic, kind, and endpoint order.
+    #[must_use]
+    pub const fn identity(&self, topic_id: TopicId) -> GraphEdgeIdentity {
+        GraphEdgeIdentity {
+            topic_id,
+            connection_id: self.id,
+            kind: self.kind,
+            from: self.from,
+            to: self.to,
+        }
+    }
+}
+
+/// The stored identity to verify before inspecting a graph connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GraphEdgeIdentity {
+    /// Topic that owns the connection.
+    pub topic_id: TopicId,
+    /// Connection identifier in the selected graph view.
+    pub connection_id: ConnectionId,
+    /// Expected relationship kind.
+    pub kind: ConnectionKind,
+    /// Expected first endpoint, the source for a directed edge.
+    pub from: PaperId,
+    /// Expected second endpoint, the target for a directed edge.
+    pub to: PaperId,
 }
 
 /// The data needed to display a topic's connection graph.
@@ -331,6 +363,39 @@ pub struct PaperRef {
     pub title: String,
 }
 
+/// A stored bibliography entry that witnesses a graph relationship.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedReferenceWitness {
+    /// Current reference entry's identifier.
+    pub reference_id: ReferenceId,
+    /// Position or numeric marker in the original bibliography.
+    pub ordinal: u32,
+    /// Stored bibliography entry as written.
+    pub raw_text: String,
+    /// Where the entry was obtained.
+    pub source: ReferenceSource,
+}
+
+/// The two bibliography entries backing one shared work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedReferenceMatch {
+    /// Canonical namespaced identifier of the cited work.
+    pub work_key: String,
+    /// One entry per paper, in the same order as the edge's endpoints.
+    pub entries: [SharedReferenceWitness; 2],
+}
+
+/// A page of distinct shared works for one connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedReferencePage {
+    /// Total distinct shared works across all pages.
+    pub work_count: u32,
+    /// Page entries in canonical work-key order.
+    pub matches: Vec<SharedReferenceMatch>,
+    /// Offset for the next page, when more matches remain.
+    pub next_offset: Option<u32>,
+}
+
 /// The explanation associated with a paper connection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ConnectionEvidence {
@@ -342,6 +407,11 @@ pub enum ConnectionEvidence {
         citing_sentence: Option<String>,
         /// Passage containing the citation, when located.
         citing_passage_id: Option<PassageId>,
+    },
+    /// Exact identifiers appearing in both papers' bibliographies.
+    SharedReferences {
+        /// Positive count of distinct cited works.
+        work_count: u32,
     },
     /// Evidence of content similarity between the papers.
     Similar {
@@ -366,6 +436,9 @@ pub struct ConnectionDetail {
     pub evidence: ConnectionEvidence,
     /// Endpoint papers, in the same order as the graph edge's `from` and `to` fields.
     pub papers: [PaperRef; 2],
+    /// Current bibliography entry for a direct citation, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<SharedReferenceWitness>,
 }
 
 /// A single result for one aspect of one paper in a comparison.
@@ -757,19 +830,45 @@ mod tests {
         };
         let graph = GraphView {
             nodes: vec![node, earlier],
-            edges: vec![GraphEdge {
-                id: ConnectionId::new(8),
-                kind: ConnectionKind::Cites,
-                from: PaperId::new(2),
-                to: PaperId::new(4),
-                directed: true,
-                label: ConnectionLabel::new("cites")?,
-                origin: ConnectionOrigin::Auto,
-            }],
+            edges: vec![
+                GraphEdge {
+                    id: ConnectionId::new(8),
+                    kind: ConnectionKind::Cites,
+                    from: PaperId::new(2),
+                    to: PaperId::new(4),
+                    directed: true,
+                    label: ConnectionLabel::new("cites")?,
+                    origin: ConnectionOrigin::Auto,
+                    shared_work_count: None,
+                },
+                GraphEdge {
+                    id: ConnectionId::new(9),
+                    kind: ConnectionKind::SharedReferences,
+                    from: PaperId::new(2),
+                    to: PaperId::new(4),
+                    directed: false,
+                    label: ConnectionLabel::new("shared_references")?,
+                    origin: ConnectionOrigin::Auto,
+                    shared_work_count: Some(4),
+                },
+            ],
             similarity_threshold: 0.75,
         };
 
-        round_trip(&graph)?;
+        let json = round_trip(&graph)?;
+        assert!(json.pointer("/edges/0/shared_work_count").is_none());
+        assert_eq!(json.pointer("/edges/1/shared_work_count"), Some(&json!(4)));
+        assert_eq!(
+            json.pointer("/edges/1/kind"),
+            Some(&json!("shared_references"))
+        );
+        let identity = round_trip(&graph.edges[1].identity(TopicId::new(12)))?;
+        assert_eq!(
+            identity,
+            json!({
+                "topic_id": 12, "connection_id": 9, "kind": "shared_references", "from": 2, "to": 4
+            })
+        );
         Ok(())
     }
 
@@ -794,6 +893,7 @@ mod tests {
                 citing_sentence: None,
                 citing_passage_id: None,
             },
+            ConnectionEvidence::SharedReferences { work_count: 4 },
             ConnectionEvidence::Similar {
                 score: 0.75,
                 description: Some("Both describe attention.".into()),
@@ -803,11 +903,60 @@ mod tests {
                 note: Some("Discuss together.".into()),
             },
         ] {
+            let reference = matches!(evidence, ConnectionEvidence::Cites { .. }).then(|| {
+                SharedReferenceWitness {
+                    reference_id: ReferenceId::new(3),
+                    ordinal: 1,
+                    raw_text: "[1] An earlier study".into(),
+                    source: ReferenceSource::Parsed,
+                }
+            });
             round_trip(&ConnectionDetail {
                 evidence,
                 papers: endpoints(),
+                reference,
             })?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_reference_page_round_trips_order_and_source_origin() -> serde_json::Result<()> {
+        let page = SharedReferencePage {
+            work_count: 4,
+            matches: vec![SharedReferenceMatch {
+                work_key: "doi:10.1234/shared".into(),
+                entries: [
+                    SharedReferenceWitness {
+                        reference_id: ReferenceId::new(5),
+                        ordinal: 2,
+                        raw_text: "[2] Shared work".into(),
+                        source: ReferenceSource::Parsed,
+                    },
+                    SharedReferenceWitness {
+                        reference_id: ReferenceId::new(21),
+                        ordinal: 9,
+                        raw_text: "Shared work".into(),
+                        source: ReferenceSource::Openalex,
+                    },
+                ],
+            }],
+            next_offset: Some(3),
+        };
+        let json = round_trip(&page)?;
+        assert_eq!(
+            json.pointer("/matches/0/entries/0/ordinal"),
+            Some(&json!(2))
+        );
+        assert_eq!(
+            json.pointer("/matches/0/entries/1/raw_text"),
+            Some(&json!("Shared work"))
+        );
+        assert_eq!(
+            json.pointer("/matches/0/entries/1/source"),
+            Some(&json!("openalex"))
+        );
+        assert_eq!(json.pointer("/next_offset"), Some(&json!(3)));
         Ok(())
     }
 

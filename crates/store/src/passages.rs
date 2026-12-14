@@ -1,8 +1,11 @@
 //! Stores passages and embeddings. SQLite triggers keep the FTS index in sync.
 
-use domain::ids::{PaperId, PassageId, TopicId};
+use domain::{
+    dto::CitationView,
+    ids::{PaperId, PassageId, TopicId},
+};
 use rusqlite::{
-    OptionalExtension, Row, Statement, TransactionBehavior, params,
+    Connection, OptionalExtension, Row, Statement, TransactionBehavior, params,
     types::{FromSql, ValueRef},
 };
 
@@ -79,6 +82,43 @@ impl PassageRepo {
         Self { db }
     }
 
+    /// Restore indexed body passages after an appendix heading without changing their IDs.
+    ///
+    /// # Errors
+    /// Returns a storage error if the boundary overlaps a passage or a write fails.
+    pub async fn restore_appendix(
+        &self,
+        paper: PaperId,
+        start: i64,
+        heading: String,
+    ) -> Result<usize, StoreError> {
+        self.db.call(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM passage JOIN paper ON paper.id=passage.paper_id
+                    WHERE paper_id=?1 AND char_start=?2 AND section=?3 AND paper.status='ready')",
+                params![paper.get(),start,heading], |row| row.get::<_,bool>(0),
+            )? {
+                return Err(StoreError::NotFound { entity: "indexed appendix heading on a ready paper" });
+            }
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM passage WHERE paper_id=?1 AND in_references=1 AND char_start<?2 AND char_end>?2)",
+                params![paper.get(),start], |row| row.get::<_,bool>(0),
+            )? {
+                return Err(StoreError::Corrupt { what: "a passage crosses the appendix boundary".into() });
+            }
+            let changed = tx.execute(
+                "UPDATE passage SET in_references=0 WHERE paper_id=?1 AND in_references=1 AND char_start>=?2",
+                params![paper.get(),start],
+            )?;
+            if changed > 0 {
+                crate::connections::mark_paper_graph_dirty(&tx,paper)?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        }).await
+    }
+
     /// Replaces a paper's passage batch atomically and returns new IDs in ordinal order.
     ///
     /// Accepts up to [`MAX_PASSAGES_PER_PAPER`] passages. Ordinals must be unique
@@ -140,6 +180,8 @@ impl PassageRepo {
                         ids.push(PassageId::new(last_id));
                     }
                 }
+                crate::connections::invalidate_passage_evidence(&transaction, paper)?;
+                crate::connections::mark_paper_graph_dirty(&transaction, paper)?;
                 transaction.commit()?;
                 Ok(ids)
             })
@@ -155,6 +197,21 @@ impl PassageRepo {
     pub async fn get(&self, id: PassageId) -> Result<Passage, StoreError> {
         self.db
             .call(move |db| fetch_passage(&mut db.prepare(BY_ID)?, id))
+            .await
+    }
+
+    /// Tests a citation against the live body text and location in this topic.
+    ///
+    /// # Errors
+    /// Returns a storage error if the query fails.
+    pub async fn current_citation(
+        &self,
+        topic: TopicId,
+        citation: &CitationView,
+    ) -> Result<bool, StoreError> {
+        let citation = citation.clone();
+        self.db
+            .call(move |db| current_citation(db, topic, &citation))
             .await
     }
 
@@ -314,6 +371,52 @@ impl PassageRepo {
     }
 }
 
+/// Tests a citation's source, location and excerpt in the caller's database snapshot.
+///
+/// # Errors
+/// Returns a storage error if the query fails.
+pub fn current_citation(
+    db: &Connection,
+    topic: TopicId,
+    citation: &CitationView,
+) -> Result<bool, StoreError> {
+    let (Some(paper), Some(passage)) = (citation.paper_id, citation.passage_id) else {
+        return Ok(false);
+    };
+    if citation.quote.trim().is_empty() {
+        return Ok(false);
+    }
+    Ok(
+        live_body_source(db, topic, paper, passage)?.is_some_and(|(first, last, text)| {
+            let page = if first == last {
+                first.to_string()
+            } else {
+                format!("{first}–{last}")
+            };
+            citation.page == page && text.contains(&citation.quote)
+        }),
+    )
+}
+
+pub(crate) fn live_body_source(
+    db: &Connection,
+    topic: TopicId,
+    paper: PaperId,
+    passage: PassageId,
+) -> Result<Option<(i64, i64, String)>, StoreError> {
+    Ok(db
+        .query_row(
+            "SELECT ps.page_start,ps.page_end,ps.text
+         FROM passage AS ps JOIN paper AS p ON p.id=ps.paper_id
+         JOIN topic_paper AS tp ON tp.paper_id=p.id
+         WHERE tp.topic_id=?1 AND p.id=?2 AND ps.id=?3 AND p.status='ready'
+             AND ps.in_references=0 AND length(ps.text)>0",
+            params![topic.get(), paper.get(), passage.get()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?)
+}
+
 fn validate_batch(passages: &mut [NewPassage]) -> Result<(), StoreError> {
     if passages.len() > MAX_PASSAGES_PER_PAPER {
         return Err(StoreError::Corrupt {
@@ -457,6 +560,59 @@ mod tests {
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             })
             .await
+    }
+
+    #[tokio::test]
+    async fn appendix_repair_preserves_ids_and_bibliography() -> Result<(), StoreError> {
+        let repo = test_repo().await?;
+        let reference = NewPassage {
+            is_reference: true,
+            section: Some("References".into()),
+            ..passage(0, "Bibliography entry")
+        };
+        let appendix = NewPassage {
+            is_reference: true,
+            section: Some("Appendix A".into()),
+            char_start: 52,
+            char_end: 99,
+            ..passage(1, "Appendix evidence")
+        };
+        let ids = repo
+            .replace_for_paper(PAPER, vec![reference, appendix])
+            .await?;
+        assert!(
+            repo.restore_appendix(PAPER, 52, "Appendix A".into())
+                .await
+                .is_err()
+        );
+        crate::papers::PaperRepo::new(repo.db.clone())
+            .set_status(PAPER, domain::enums::PaperStatus::Ready, None)
+            .await?;
+        assert!(
+            repo.restore_appendix(PAPER, 52, "Wrong heading".into())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            repo.restore_appendix(PAPER, 52, "Appendix A".into())
+                .await?,
+            1
+        );
+        assert_eq!(
+            repo.restore_appendix(PAPER, 52, "Appendix A".into())
+                .await?,
+            0
+        );
+        let updated = repo.get_many(&ids).await?;
+        assert_eq!(
+            updated
+                .iter()
+                .map(|passage| passage.is_reference)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(fts_matches(&repo, "evidence").await?, ids[1..]);
+        Ok(())
     }
 
     #[tokio::test]

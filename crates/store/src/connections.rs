@@ -2,19 +2,30 @@
 //! Overrides are keyed by endpoints rather than transient connection IDs.
 use crate::{
     db::{Db, StoreError},
-    passages::{Passage, read_passage},
+    passages::{Passage, current_citation, live_body_source, read_passage},
     references::{Reference, read_reference},
     timestamp,
 };
 use domain::{
-    dto::{ConnectionDetail, ConnectionEvidence, GraphEdge, GraphNode, GraphView, PaperRef},
+    dto::{
+        CitationView, ConnectionDetail, ConnectionEvidence, GraphEdge, GraphEdgeIdentity,
+        GraphNode, GraphView, PaperRef, SharedReferenceMatch, SharedReferencePage,
+        SharedReferenceWitness,
+    },
     enums::{ConnectionKind, ConnectionOverrideAction, ReferenceMatchMethod},
     ids::{ConnectionId, PaperId, PassageId, ReferenceId, TopicId},
     values::ConnectionLabel,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
 use std::collections::{HashMap, HashSet};
 use time::OffsetDateTime;
+
+const CONNECTION_NOT_FOUND: StoreError = StoreError::NotFound {
+    entity: "connection",
+};
+const GRAPH_REFRESH_REQUIRED: StoreError = StoreError::NotFound {
+    entity: "current graph evidence",
+};
 
 /// Matching fields in publication order. Identifiers are already canonical.
 #[derive(Debug, Clone)]
@@ -46,9 +57,20 @@ fn changed(n: usize, entity: &'static str) -> Result<(), StoreError> {
     }
 }
 fn edge(r: &Row<'_>) -> Result<GraphEdge, StoreError> {
+    let kind = r.get::<_, String>("kind")?.parse().map_err(|_| invalid())?;
+    let shared_work_count = if kind == ConnectionKind::SharedReferences {
+        match decode_evidence(r)? {
+            ConnectionEvidence::SharedReferences { work_count } if work_count > 0 => {
+                Some(work_count)
+            }
+            _ => return Err(invalid()),
+        }
+    } else {
+        None
+    };
     Ok(GraphEdge {
         id: ConnectionId::new(r.get("id")?),
-        kind: r.get::<_, String>("kind")?.parse().map_err(|_| invalid())?,
+        kind,
         from: PaperId::new(r.get("paper_a")?),
         to: PaperId::new(r.get("paper_b")?),
         directed: r.get("directed")?,
@@ -60,7 +82,183 @@ fn edge(r: &Row<'_>) -> Result<GraphEdge, StoreError> {
             .get::<_, String>("origin")?
             .parse()
             .map_err(|_| invalid())?,
+        shared_work_count,
     })
+}
+
+fn decode_evidence(row: &Row<'_>) -> Result<ConnectionEvidence, StoreError> {
+    serde_json::from_str(&row.get::<_, String>("evidence")?).map_err(|_| invalid())
+}
+
+pub(crate) fn mark_paper_graph_dirty(db: &Connection, paper: PaperId) -> Result<(), StoreError> {
+    db.execute(
+        "UPDATE topic SET graph_refresh_flag=1 WHERE graph_refresh_flag=0 AND id IN
+            (SELECT topic_id FROM topic_paper WHERE paper_id=?1)",
+        [paper.get()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn invalidate_passage_evidence(
+    db: &Connection,
+    paper: PaperId,
+) -> Result<(), StoreError> {
+    // A batch may clear the largest row ID. Invalidate generated text before another
+    // batch can reuse that ID, even if a graph rebuild has not happened in between.
+    db.execute(
+        "UPDATE connection SET evidence=json_set(evidence,'$.Similar.description',NULL,
+            '$.Similar.cited_passage_ids',json('[]'))
+         WHERE topic_id IN (SELECT topic_id FROM topic_paper WHERE paper_id=?1)
+             AND kind='similar' AND (paper_a=?1 OR paper_b=?1)
+             AND json_extract(evidence,'$.Similar.description') IS NOT NULL",
+        [paper.get()],
+    )?;
+    db.execute(
+        "UPDATE connection SET evidence=json_set(evidence,'$.Cites.citing_passage_id',NULL,
+            '$.Cites.citing_sentence',NULL)
+         WHERE topic_id IN (SELECT topic_id FROM topic_paper WHERE paper_id=?1)
+             AND kind='cites' AND paper_a=?1
+             AND json_extract(evidence,'$.Cites.citing_passage_id') IS NOT NULL",
+        [paper.get()],
+    )?;
+    Ok(())
+}
+
+fn needs_refresh(db: &Connection, topic: TopicId) -> Result<bool, StoreError> {
+    db.query_row(
+        "SELECT graph_refresh_flag FROM topic WHERE id=?",
+        [topic.get()],
+        |row| row.get(0),
+    )
+    .optional()?
+    .ok_or(StoreError::NotFound { entity: "topic" })
+}
+
+fn read_witness(row: &Row<'_>, base: usize) -> Result<SharedReferenceWitness, StoreError> {
+    Ok(SharedReferenceWitness {
+        reference_id: ReferenceId::new(row.get(base)?),
+        ordinal: row.get(base + 1)?,
+        raw_text: row.get(base + 2)?,
+        source: row
+            .get::<_, String>(base + 3)?
+            .parse()
+            .map_err(|_| invalid())?,
+    })
+}
+
+fn scoped_edge(db: &Connection, expected: GraphEdgeIdentity) -> Result<GraphEdge, StoreError> {
+    let mut statement = db.prepare(
+        "SELECT c.* FROM connection c LEFT JOIN connection_override o
+            USING(topic_id,kind,paper_a,paper_b)
+         WHERE c.id=?1 AND c.topic_id=?2 AND c.kind=?3 AND c.paper_a=?4 AND c.paper_b=?5
+             AND o.action IS NULL",
+    )?;
+    let mut rows = statement.query(params![
+        expected.connection_id.get(),
+        expected.topic_id.get(),
+        expected.kind.as_str(),
+        expected.from.get(),
+        expected.to.get()
+    ])?;
+    let edge = edge(rows.next()?.ok_or(CONNECTION_NOT_FOUND)?)?;
+    if edge.kind != ConnectionKind::Manual && needs_refresh(db, expected.topic_id)? {
+        return Err(GRAPH_REFRESH_REQUIRED);
+    }
+    Ok(edge)
+}
+
+fn read_detail(
+    db: &Connection,
+    id: ConnectionId,
+) -> Result<(TopicId, ConnectionDetail), StoreError> {
+    let mut statement = db.prepare(
+        "SELECT c.*,a.title AS first,b.title AS second FROM connection c
+         JOIN paper a ON c.paper_a=a.id JOIN paper b ON c.paper_b=b.id WHERE c.id=?",
+    )?;
+    let mut rows = statement.query([id.get()])?;
+    let row = rows.next()?.ok_or(CONNECTION_NOT_FOUND)?;
+    let e = edge(row)?;
+    let topic = TopicId::new(row.get("topic_id")?);
+    let mut evidence = if e.kind == ConnectionKind::Manual {
+        ConnectionEvidence::Manual {
+            note: row.get("note")?,
+        }
+    } else {
+        decode_evidence(row)?
+    };
+    let mut reference = None;
+    match &mut evidence {
+        ConnectionEvidence::Cites {
+            reference_id,
+            citing_sentence,
+            citing_passage_id,
+        } => {
+            // The current graph snapshot already matched this reference in this topic.
+            // The reference's global cached match may refer to another topic.
+            if !needs_refresh(db, topic)? {
+                let mut entries = db.prepare(
+                    "SELECT id,ordinal,raw_text,source FROM reference WHERE id=? AND citing_paper_id=?",
+                )?;
+                let mut entries = entries.query(params![reference_id.get(), e.from.get()])?;
+                reference = entries
+                    .next()?
+                    .map(|row| read_witness(row, 0))
+                    .transpose()?;
+            }
+            let current = if let (Some(passage), Some(sentence)) =
+                (*citing_passage_id, citing_sentence.as_deref())
+            {
+                reference.is_some() && current_citing_text(db, topic, e.from, passage, sentence)?
+            } else {
+                false
+            };
+            if !current {
+                *citing_sentence = None;
+                *citing_passage_id = None;
+            }
+        }
+        ConnectionEvidence::Similar {
+            description,
+            cited_passage_ids,
+            ..
+        } if description.is_some()
+            && (needs_refresh(db, topic)?
+                || !valid_sources(db, topic, e.from, e.to, cited_passage_ids)?) =>
+        {
+            *description = None;
+            cited_passage_ids.clear();
+        }
+        _ => {}
+    }
+    Ok((
+        topic,
+        ConnectionDetail {
+            evidence,
+            reference,
+            papers: [
+                PaperRef {
+                    paper_id: e.from,
+                    title: row.get("first")?,
+                },
+                PaperRef {
+                    paper_id: e.to,
+                    title: row.get("second")?,
+                },
+            ],
+        },
+    ))
+}
+
+fn current_citing_text(
+    db: &Connection,
+    topic: TopicId,
+    paper: PaperId,
+    passage: PassageId,
+    sentence: &str,
+) -> Result<bool, StoreError> {
+    Ok(!sentence.is_empty()
+        && live_body_source(db, topic, paper, passage)?
+            .is_some_and(|(_, _, text)| text.contains(sentence)))
 }
 
 fn edges(db: &Connection, topic: TopicId, suppressed: bool) -> Result<Vec<GraphEdge>, StoreError> {
@@ -77,6 +275,7 @@ fn edges(db: &Connection, topic: TopicId, suppressed: bool) -> Result<Vec<GraphE
 // A paper can be reprocessed between generation and display, even before a rebuild.
 fn valid_sources(
     db: &Connection,
+    topic: TopicId,
     a: PaperId,
     b: PaperId,
     passages: &[PassageId],
@@ -84,12 +283,8 @@ fn valid_sources(
     let [first, second] = passages else {
         return Ok(false);
     };
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM passage WHERE id=? AND paper_id=? AND in_references=0)
-            AND EXISTS(SELECT 1 FROM passage WHERE id=? AND paper_id=? AND in_references=0)",
-        params![first.get(), a.get(), second.get(), b.get()],
-        |row| row.get(0),
-    )?)
+    Ok(live_body_source(db, topic, a, *first)?.is_some()
+        && live_body_source(db, topic, b, *second)?.is_some())
 }
 
 fn view(db: &Connection, topic: TopicId) -> Result<GraphView, StoreError> {
@@ -157,6 +352,13 @@ impl ConnectionRepo {
                 )?)
             })
             .await
+    }
+    /// Checks whether automatic edges need rebuilding before inspection.
+    ///
+    /// # Errors
+    /// Returns a storage error if the topic or its refresh state cannot be read.
+    pub async fn needs_refresh(&self, topic: TopicId) -> Result<bool, StoreError> {
+        self.db.call(move |db| needs_refresh(db, topic)).await
     }
     /// Visible edges and positions, including isolated papers.
     pub async fn view(&self, topic: TopicId) -> Result<GraphView, StoreError> {
@@ -250,72 +452,128 @@ impl ConnectionRepo {
     ) -> Result<(TopicId, ConnectionDetail), StoreError> {
         self.db
             .call(move |db| {
-                let mut stmt = db.prepare(
-                    "SELECT c.*,a.title AS first,b.title AS second FROM connection c
-                JOIN paper a ON c.paper_a=a.id JOIN paper b ON c.paper_b=b.id WHERE c.id=?",
-                )?;
-                let mut rows = stmt.query([id.get()])?;
-                let row = rows.next()?.ok_or(StoreError::NotFound {
-                    entity: "connection",
-                })?;
-                let e = edge(row)?;
-                let mut evidence = if e.kind == ConnectionKind::Manual {
-                    ConnectionEvidence::Manual {
-                        note: row.get("note")?,
-                    }
-                } else {
-                    serde_json::from_str(&row.get::<_, String>("evidence")?)
-                        .map_err(|_| invalid())?
-                };
-                if let ConnectionEvidence::Similar {
-                    description,
-                    cited_passage_ids,
-                    ..
-                } = &mut evidence
-                    && description.is_some()
-                    && !valid_sources(db, e.from, e.to, cited_passage_ids)?
-                {
-                    *description = None;
-                    cited_passage_ids.clear();
-                }
-                Ok((
-                    TopicId::new(row.get("topic_id")?),
-                    ConnectionDetail {
-                        evidence,
-                        papers: [
-                            PaperRef {
-                                paper_id: e.from,
-                                title: row.get("first")?,
-                            },
-                            PaperRef {
-                                paper_id: e.to,
-                                title: row.get("second")?,
-                            },
-                        ],
-                    },
-                ))
+                let tx = db.transaction()?;
+                read_detail(&tx, id)
             })
             .await
     }
-    /// Ignore stale model responses when an endpoint changed during generation.
-    pub async fn cache_description(
+
+    /// Reads the evidence for the current, visible edge selected by the user.
+    ///
+    /// # Errors
+    /// Returns an error for stale, suppressed, unrelated or unreadable connections.
+    pub async fn detail_scoped(
         &self,
-        id: ConnectionId,
+        expected: GraphEdgeIdentity,
+    ) -> Result<ConnectionDetail, StoreError> {
+        self.db
+            .call(move |db| {
+                let tx = db.transaction()?;
+                scoped_edge(&tx, expected)?;
+                Ok(read_detail(&tx, expected.connection_id)?.1)
+            })
+            .await
+    }
+
+    /// Reads one page of current paired bibliography entries for the selected edge.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid page size or a stale, suppressed, unrelated or unreadable edge.
+    pub async fn shared_references(
+        &self,
+        expected: GraphEdgeIdentity,
+        offset: u32,
+        limit: Option<u32>,
+    ) -> Result<SharedReferencePage, StoreError> {
+        let limit = limit.unwrap_or(20);
+        if !(1..=50).contains(&limit) {
+            return Err(invalid());
+        }
+        self.db
+            .call(move |db| {
+                let tx = db.transaction()?;
+                let edge = scoped_edge(&tx, expected)?;
+                let work_count = edge.shared_work_count.ok_or(CONNECTION_NOT_FOUND)?;
+                let matches = tx.prepare(
+                    "SELECT a.work_key,ar.id,ar.ordinal,ar.raw_text,ar.source,
+                            br.id,br.ordinal,br.raw_text,br.source
+                     FROM topic_reference_work a JOIN topic_reference_work b USING(topic_id,work_key)
+                     JOIN reference ar ON ar.id=a.reference_id AND ar.citing_paper_id=a.paper_id
+                     JOIN reference br ON br.id=b.reference_id AND br.citing_paper_id=b.paper_id
+                     WHERE a.topic_id=? AND a.paper_id=? AND b.paper_id=?
+                     ORDER BY a.work_key LIMIT ? OFFSET ?",
+                )?.query_and_then(
+                    params![expected.topic_id.get(), edge.from.get(), edge.to.get(), limit, offset],
+                    |row| -> Result<_, StoreError> {
+                        Ok(SharedReferenceMatch {
+                            work_key: row.get(0)?,
+                            entries: [read_witness(row, 1)?, read_witness(row, 5)?],
+                        })
+                    },
+                )?.collect::<Result<Vec<_>, _>>()?;
+                let expected_count = work_count.saturating_sub(offset).min(limit);
+                if u32::try_from(matches.len()) != Ok(expected_count) {
+                    return Err(GRAPH_REFRESH_REQUIRED);
+                }
+                let next = offset.saturating_add(expected_count);
+                Ok(SharedReferencePage {
+                    work_count,
+                    matches,
+                    next_offset: (next < work_count).then_some(next),
+                })
+            })
+            .await
+    }
+    /// Caches generated text only if the selected edge and all cited passages are still current.
+    ///
+    /// # Errors
+    /// Returns a storage error or not-found if the evidence was superseded during generation.
+    pub async fn cache_description_scoped(
+        &self,
+        expected: GraphEdgeIdentity,
         detail: ConnectionDetail,
+        citations: &[CitationView],
     ) -> Result<(), StoreError> {
-        self.db.call(move|db|{
-            let ConnectionEvidence::Similar{score,cited_passage_ids,..}=&detail.evidence else{return Err(invalid())};
-            let [a,b]=detail.papers;
-            let tx=db.transaction()?;
-            if !valid_sources(&tx, a.paper_id, b.paper_id, cited_passage_ids)? {
-                return Err(StoreError::NotFound{entity:"passage"})
-            }
-            let json=serde_json::to_string(&detail.evidence).map_err(|_|invalid())?;
-            changed(tx.execute("UPDATE connection SET evidence=? WHERE id=? AND paper_a=? AND paper_b=? AND score=? AND kind='similar'",
-                params![json,id.get(),a.paper_id.get(),b.paper_id.get(),score])?,"similarity connection")?;
-            tx.commit()?;
-            Ok(())
-        }).await
+        let citations = citations.to_vec();
+        self.db
+            .call(move |db| {
+                let tx = db.transaction()?;
+                let edge = scoped_edge(&tx, expected)?;
+                let ConnectionEvidence::Similar {
+                    score,
+                    cited_passage_ids,
+                    ..
+                } = &detail.evidence
+                else {
+                    return Err(invalid());
+                };
+                let [first, second] = cited_passage_ids.as_slice() else {
+                    return Err(invalid());
+                };
+                for (paper, passage) in [(edge.from, first), (edge.to, second)] {
+                    let citation = citations.iter().find(|citation| {
+                        citation.paper_id == Some(paper) && citation.passage_id == Some(*passage)
+                    });
+                    let Some(citation) = citation else {
+                        return Err(StoreError::NotFound { entity: "passage" });
+                    };
+                    if !current_citation(&tx, expected.topic_id, citation)? {
+                        return Err(StoreError::NotFound { entity: "passage" });
+                    }
+                }
+                let evidence = serde_json::to_string(&detail.evidence).map_err(|_| invalid())?;
+                changed(
+                    tx.execute(
+                        "UPDATE connection SET evidence=?1
+                         WHERE id=?2 AND kind='similar' AND score=?3",
+                        params![evidence, edge.id.get(), score],
+                    )?,
+                    "similarity connection",
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await
     }
 
     /// Run the graph algorithm on the blocking SQLite worker. Publish matches, links
@@ -328,13 +586,20 @@ impl ConnectionRepo {
         self.db
             .call(move |db| {
                 let tx = db.transaction()?;
-                let mut update = GraphUpdate {
+                compute(&mut GraphUpdate {
                     db: &tx,
+                    upsert_automatic: tx.prepare(UPSERT_AUTOMATIC)?,
                     topic,
                     retained: HashSet::new(),
                     now: timestamp::encode(OffsetDateTime::now_utc())?,
-                };
-                compute(&mut update)?;
+                })?;
+                changed(
+                    tx.execute(
+                        "UPDATE topic SET graph_refresh_flag=0 WHERE id=?",
+                        [topic.get()],
+                    )?,
+                    "topic",
+                )?;
                 tx.commit()?;
                 Ok(())
             })
@@ -342,15 +607,52 @@ impl ConnectionRepo {
     }
 }
 
+const UPSERT_AUTOMATIC: &str = "INSERT INTO connection
+    (topic_id,kind,paper_a,paper_b,directed,label,origin,evidence,score,created_at)
+    VALUES(?1,?2,?3,?4,?5,?9,'auto',?6,?7,?8)
+    ON CONFLICT(topic_id,kind,paper_a,paper_b) DO UPDATE SET score=excluded.score,
+    evidence=CASE WHEN excluded.kind='similar' AND connection.score=excluded.score
+        AND NOT EXISTS(SELECT 1 FROM json_each(connection.evidence,'$.Similar.cited_passage_ids') j
+            WHERE NOT EXISTS(SELECT 1 FROM passage WHERE id=j.value AND paper_id IN (?3,?4)))
+        THEN connection.evidence ELSE excluded.evidence END RETURNING id";
+
 /// Transactional interface for graph computation. Load one paper at a time.
 pub struct GraphUpdate<'a> {
     db: &'a Connection,
+    upsert_automatic: Statement<'a>,
     topic: TopicId,
     retained: HashSet<i64>,
     now: String,
 }
 
 impl GraphUpdate<'_> {
+    /// Publishes the current topic's canonical bibliography witnesses in this rebuild.
+    ///
+    /// # Errors
+    /// Returns a storage error if the replacement cannot be persisted.
+    pub fn replace_reference_works(
+        &self,
+        witnesses: &[(PaperId, String, ReferenceId)],
+    ) -> Result<(), StoreError> {
+        self.db.execute(
+            "DELETE FROM topic_reference_work WHERE topic_id=?",
+            [self.topic.get()],
+        )?;
+        let mut statement = self.db.prepare(
+            "INSERT INTO topic_reference_work (topic_id,paper_id,work_key,reference_id)
+             VALUES (?,?,?,?)",
+        )?;
+        for (paper, work_key, reference) in witnesses {
+            statement.execute(params![
+                self.topic.get(),
+                paper.get(),
+                work_key,
+                reference.get()
+            ])?;
+        }
+        Ok(())
+    }
+
     pub fn candidates(&self) -> Result<Vec<Candidate>, StoreError> {
         Ok(self
             .db
@@ -411,17 +713,29 @@ impl GraphUpdate<'_> {
         let (kind, score) = match evidence {
             ConnectionEvidence::Cites { .. } => ("cites", None),
             ConnectionEvidence::Similar { score, .. } => ("similar", Some(score)),
+            ConnectionEvidence::SharedReferences { .. } => ("shared_references", None),
             _ => return Err(invalid()),
         };
         let json = serde_json::to_string(&evidence).map_err(|_| invalid())?;
-        let id=self.db.query_row("INSERT INTO connection(topic_id,kind,paper_a,paper_b,directed,label,origin,evidence,score,created_at)
-            VALUES(?1,?2,?3,?4,?5,?2,'auto',?6,?7,?8)
-            ON CONFLICT(topic_id,kind,paper_a,paper_b) DO UPDATE SET score=excluded.score,
-            evidence=CASE WHEN excluded.kind='similar' AND connection.score=excluded.score
-            AND NOT EXISTS(SELECT 1 FROM json_each(connection.evidence,'$.Similar.cited_passage_ids') j
-                WHERE NOT EXISTS(SELECT 1 FROM passage WHERE id=j.value AND paper_id IN (?3,?4)))
-            THEN connection.evidence ELSE excluded.evidence END RETURNING id",
-            params![self.topic.get(),kind,a.get(),b.get(),kind=="cites",json,score,self.now],|r|r.get(0))?;
+        let label = if kind == "shared_references" {
+            "Shared references"
+        } else {
+            kind
+        };
+        let id = self.upsert_automatic.query_row(
+            params![
+                self.topic.get(),
+                kind,
+                a.get(),
+                b.get(),
+                kind == "cites",
+                json,
+                score,
+                self.now,
+                label
+            ],
+            |row| row.get(0),
+        )?;
         self.retained.insert(id);
         Ok(())
     }
@@ -460,4 +774,95 @@ impl GraphUpdate<'_> {
         }
         Ok(())
     }
+}
+
+/// Ready one-hop sources and verifiable direct-citation contexts for assisted retrieval.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GraphCandidates {
+    /// At most three additional in-scope papers in descending relationship priority.
+    pub paper_ids: Vec<PaperId>,
+    /// Live citing passages from edges between selected papers and their shortlisted neighbors.
+    pub citing_passage_ids: Vec<PassageId>,
+}
+
+/// Finds active local graph candidates in the caller's retrieval snapshot.
+/// An empty scope means all ready topic papers. The caller distinguishes an empty fixed scope.
+///
+/// # Errors
+/// Returns a storage error if current graph data cannot be read.
+pub fn graph_candidates(
+    db: &Connection,
+    topic: TopicId,
+    scope: &[PaperId],
+    anchors: &[PaperId],
+) -> Result<GraphCandidates, StoreError> {
+    if anchors.is_empty() {
+        return Ok(GraphCandidates::default());
+    }
+    match needs_refresh(db, topic) {
+        Ok(true) | Err(StoreError::NotFound { .. }) => return Ok(GraphCandidates::default()),
+        Ok(false) => {}
+        Err(error) => return Err(error),
+    }
+    let scope = serde_json::to_string(scope).map_err(|_| invalid())?;
+    let anchor_ids = serde_json::to_string(anchors).map_err(|_| invalid())?;
+    let anchors: HashSet<_> = anchors.iter().copied().collect();
+    let mut result = GraphCandidates::default();
+    let mut citing = Vec::new();
+    let mut statement = db.prepare(
+        "WITH eligible(paper_id) AS (
+            SELECT tp.paper_id FROM topic_paper tp JOIN paper p ON p.id=tp.paper_id
+            WHERE tp.topic_id=?1 AND p.status='ready'
+                AND (json_array_length(?2)=0 OR p.id IN (SELECT value FROM json_each(?2)))
+                AND EXISTS(SELECT 1 FROM passage
+                    WHERE paper_id=p.id AND in_references=0 AND length(text)>0)
+         )
+         SELECT c.paper_a,c.paper_b,CASE WHEN c.kind='cites' THEN c.evidence END
+         FROM connection c
+         JOIN eligible a ON a.paper_id=c.paper_a
+         JOIN eligible b ON b.paper_id=c.paper_b
+         LEFT JOIN connection_override o USING(topic_id,kind,paper_a,paper_b)
+         WHERE c.topic_id=?1 AND c.origin='auto' AND o.action IS NULL AND
+             (c.paper_a IN (SELECT value FROM json_each(?3))
+               OR c.paper_b IN (SELECT value FROM json_each(?3)))
+         ORDER BY CASE c.kind WHEN 'cites' THEN 0 WHEN 'shared_references' THEN 1 ELSE 2 END,
+             json_extract(c.evidence,'$.SharedReferences.work_count') DESC,
+             c.score DESC,c.paper_a,c.paper_b",
+    )?;
+    let mut rows = statement.query(params![topic.get(), scope, anchor_ids])?;
+    while let Some(row) = rows.next()? {
+        let from = PaperId::new(row.get(0)?);
+        let to = PaperId::new(row.get(1)?);
+        let neighbor = if anchors.contains(&from) { to } else { from };
+        if !anchors.contains(&neighbor)
+            && !result.paper_ids.contains(&neighbor)
+            && result.paper_ids.len() < 3
+        {
+            result.paper_ids.push(neighbor);
+        }
+        if (anchors.contains(&neighbor) || result.paper_ids.contains(&neighbor))
+            && let Some(evidence) = row.get::<_, Option<String>>(2)?
+        {
+            citing.push((from, evidence));
+        }
+    }
+    let mut reference_owner =
+        db.prepare("SELECT 1 FROM reference WHERE id=? AND citing_paper_id=?")?;
+    for (paper, evidence) in citing {
+        let ConnectionEvidence::Cites {
+            reference_id,
+            citing_passage_id: Some(passage),
+            citing_sentence: Some(sentence),
+        } = serde_json::from_str(&evidence).map_err(|_| invalid())?
+        else {
+            continue;
+        };
+        if !result.citing_passage_ids.contains(&passage)
+            && reference_owner.exists(params![reference_id.get(), paper.get()])?
+            && current_citing_text(db, topic, paper, passage, &sentence)?
+        {
+            result.citing_passage_ids.push(passage);
+        }
+    }
+    Ok(result)
 }

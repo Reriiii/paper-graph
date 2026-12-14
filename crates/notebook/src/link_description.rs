@@ -1,8 +1,8 @@
 //! Generate a short, cited similarity explanation only when a user opens the link.
 use crate::{ask::AskService, prompt::AnswerSources};
 use domain::{
-    dto::{ConnectionDetail, ConnectionEvidence},
-    enums::{Outcome, UsageOperation},
+    dto::{ConnectionDetail, ConnectionEvidence, GraphEdgeIdentity},
+    enums::{ConnectionKind, Outcome, UsageOperation},
     error::AppError,
     ids::ConnectionId,
 };
@@ -19,15 +19,16 @@ impl AskService {
     pub async fn describe_connection(
         &self,
         id: ConnectionId,
+        expected: Option<GraphEdgeIdentity>,
     ) -> Result<ConnectionDetail, AppError> {
         let repo = ConnectionRepo::new(self.db.clone());
-        let (topic, mut detail) = repo.detail(id).await?;
-        let ConnectionEvidence::Similar {
-            description,
-            cited_passage_ids,
-            ..
-        } = &mut detail.evidence
-        else {
+        let (topic, detail) = if let Some(expected) = expected {
+            (expected.topic_id, repo.detail_scoped(expected).await?)
+        } else {
+            repo.detail(id).await?
+        };
+        let [from, to] = detail.papers.each_ref().map(|paper| paper.paper_id);
+        let ConnectionEvidence::Similar { description, .. } = &detail.evidence else {
             return Ok(detail);
         };
         if description.is_some() || self.check_budget().await.is_err() {
@@ -75,9 +76,35 @@ impl AskService {
                                 .any(|c| c.passage_id == Some(p.passage_id))
                         })
                     {
-                        *description = Some(answer.text);
-                        *cited_passage_ids = pair.iter().map(|p| p.passage_id).collect();
-                        repo.cache_description(id, detail.clone()).await?;
+                        let mut candidate = detail.clone();
+                        if let ConnectionEvidence::Similar {
+                            description,
+                            cited_passage_ids,
+                            ..
+                        } = &mut candidate.evidence
+                        {
+                            *description = Some(answer.text);
+                            *cited_passage_ids = pair.iter().map(|p| p.passage_id).collect();
+                        }
+                        let identity = GraphEdgeIdentity {
+                            topic_id: topic,
+                            connection_id: id,
+                            kind: ConnectionKind::Similar,
+                            from,
+                            to,
+                        };
+                        match repo
+                            .cache_description_scoped(
+                                identity,
+                                candidate.clone(),
+                                &answer.citations,
+                            )
+                            .await
+                        {
+                            Ok(()) => return Ok(candidate),
+                            Err(store::db::StoreError::NotFound { .. }) => return Ok(detail),
+                            Err(error) => return Err(error.into()),
+                        }
                     }
                     break;
                 }

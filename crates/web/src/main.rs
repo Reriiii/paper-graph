@@ -42,8 +42,7 @@ mod startup {
     use tokio::sync::{broadcast, oneshot};
     use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 
-    const USAGE: &str =
-        "Usage: paper-graph [serve] [--data-dir <path>]\n       paper-graph --help | --version";
+    const USAGE: &str = "Usage: paper-graph [serve] [--data-dir <path>]\n       paper-graph restore-appendix <paper-id> [--data-dir <path>]\n       paper-graph --help | --version";
 
     #[derive(Debug, PartialEq, Eq)]
     enum Command {
@@ -52,6 +51,7 @@ mod startup {
         Version,
         Extract(PathBuf, Limits),
         PreviewPdf(PathBuf, usize, Limits),
+        RestoreAppendix(domain::ids::PaperId, Option<PathBuf>),
     }
 
     fn positive(value: &OsString) -> Option<u64> {
@@ -66,6 +66,15 @@ mod startup {
         let is_path =
             |value: &OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
         let args = match args {
+            [cmd, paper, rest @ ..] if cmd == "restore-appendix" => {
+                let paper = domain::ids::PaperId::new(positive(paper)?.try_into().ok()?);
+                let dir = match rest {
+                    [] => None,
+                    [flag, path] if flag == "--data-dir" && is_path(path) => Some(path.into()),
+                    _ => return None,
+                };
+                return Some(Command::RestoreAppendix(paper, dir));
+            }
             [cmd, file, page, bytes, pages] if cmd == "preview-pdf" && is_path(file) => {
                 let limits = Limits {
                     max_file_bytes: positive(bytes)?,
@@ -115,6 +124,17 @@ mod startup {
         match parse(&args) {
             Some(Command::Help) => println!("{USAGE}"),
             Some(Command::Version) => println!("paper-graph {}", env!("CARGO_PKG_VERSION")),
+            Some(Command::RestoreAppendix(paper, dir)) => {
+                match restore_appendix(paper, dir).await {
+                    Ok(count) => {
+                        println!("Restored {count} searchable passages for paper {paper}.")
+                    }
+                    Err(error) => {
+                        eprintln!("paper-graph: {error}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             Some(Command::Serve(dir)) => {
                 if let Err(error) = serve(dir).await {
                     eprintln!("paper-graph: {error}");
@@ -139,6 +159,43 @@ mod startup {
             }
         }
         ExitCode::SUCCESS
+    }
+
+    async fn restore_appendix(
+        paper: domain::ids::PaperId,
+        data_dir: Option<PathBuf>,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        use std::io::Read;
+
+        let config = config::load(data_dir)?;
+        let path = config
+            .data_dir
+            .join("extracted")
+            .join(format!("{paper}.json"));
+        let cap = Limits::default()
+            .max_text_bytes
+            .saturating_mul(2)
+            .saturating_add(1024 * 1024);
+        let mut text = Vec::new();
+        std::fs::File::open(path)?
+            .take(cap.saturating_add(1) as u64)
+            .read_to_end(&mut text)?;
+        if text.len() > cap {
+            return Err("Extracted paper exceeds the repair size limit.".into());
+        }
+        let doc =
+            serde_json::from_slice(&text).map_err(|_| "Could not read the extracted paper.")?;
+        let Some((start, heading)) = ingest::chunk::body_after_references(&doc) else {
+            return Ok(0);
+        };
+        let path = config.data_dir.join("paper-graph.db");
+        if !path.is_file() {
+            return Err("Workspace database is missing.".into());
+        }
+        let db = Db::open(&path)?;
+        Ok(store::passages::PassageRepo::new(db)
+            .restore_appendix(paper, start, heading.to_owned())
+            .await?)
     }
 
     async fn serve(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {

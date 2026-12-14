@@ -5,6 +5,43 @@ use leptos::prelude::*;
 
 use super::citation::Citations;
 
+fn finding(cell: Cell, unavailable: &'static str) -> AnyView {
+    match cell {
+        Cell::Cited { text, citations } => {
+            view! { <td>{text.clone()}<Citations citations claim=text/></td> }.into_any()
+        }
+        Cell::NotReported => view! { <td class="not-reported">{unavailable}</td> }.into_any(),
+    }
+}
+
+/// Render a comparison with one column per chosen graph paper.
+#[component]
+pub(crate) fn GraphComparisonView(table: ComparisonTable) -> impl IntoView {
+    let titles = table
+        .rows
+        .into_iter()
+        .map(|paper| view! { <th scope="col">{paper.title}</th> })
+        .collect_view();
+    let mut columns: Vec<_> = table.cells.into_iter().map(Vec::into_iter).collect();
+    let rows = table
+        .cols
+        .into_iter()
+        .map(|aspect| {
+            let cells = columns
+                .iter_mut()
+                .filter_map(Iterator::next)
+                .map(|cell| finding(cell, "Evidence unavailable"))
+                .collect_view();
+            view! { <tr><th scope="row">{aspect}</th>{cells}</tr> }
+        })
+        .collect_view();
+    view! {
+        <div class="comparison-scroll" role="region" aria-label="Paper comparison" tabindex="0">
+            <table><thead><tr><th scope="col">"Aspect"</th>{titles}</tr></thead><tbody>{rows}</tbody></table>
+        </div>
+    }
+}
+
 /// Render validated findings with separate passage controls inside each cell.
 #[component]
 pub(crate) fn ComparisonView(table: ComparisonTable) -> impl IntoView {
@@ -20,15 +57,7 @@ pub(crate) fn ComparisonView(table: ComparisonTable) -> impl IntoView {
         .map(|(paper, cells)| {
             let findings = cells
                 .into_iter()
-                .map(|cell| match cell {
-                    Cell::Cited { text, citations } => {
-                        view! { <td>{text.clone()}<Citations citations claim=text/></td> }
-                            .into_any()
-                    }
-                    Cell::NotReported => {
-                        view! { <td class="not-reported">"Not reported"</td> }.into_any()
-                    }
-                })
+                .map(|cell| finding(cell, "Not reported"))
                 .collect_view();
             view! { <tr><th scope="row">{paper.title}</th>{findings}</tr> }
         })

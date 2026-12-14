@@ -7,7 +7,7 @@ use domain::{
     ids::{NoteId, TopicId},
     notes::{Note, NoteSummary},
 };
-use llm::stub::StubLanguageModel;
+use llm::{stub::StubLanguageModel, traits::ModelError};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use store::{
@@ -71,7 +71,8 @@ async fn analysis_shortcuts_open_controls_without_generating() -> TestResult {
 async fn generate_save_reopen_and_manage_notes_in_topic() -> TestResult {
     let model=StubLanguageModel::new().with_stream(["Problem: Text [S1].\n\nMethod: Attention [S1].\n\nData: Documents [S1].\n\nFindings: Improved accuracy [S1].\n\nLimitations: Short inputs [S1]."])
         .with_stream(["Themes: Attention [S1].\n\nGroups of papers: Text [S1].\n\nOpen questions: Longer inputs [S1]."])
-        .with_json(json!({"rows":[{"paper_id":1,"cells":{"Method":{"text":"Attention","sources":["S1"]}}},{"paper_id":2,"cells":{"Method":"NOT_REPORTED"}}]}));
+        .with_json(json!({"rows":[{"paper_id":1,"cells":{"Method":{"text":"Attention","sources":["S1"]},"Evaluation conditions":{"text":"Short document inputs","sources":["S1"]}}},{"paper_id":2,"cells":{"Method":"NOT_REPORTED","Evaluation conditions":"NOT_REPORTED"}}]}))
+        .with_error(ModelError::Timeout);
     let app = TestApp::builder().stub_model(model).build()?;
     let topic: TopicId = call(&app, "create_topic", json!({"name":"Attention"})).await?;
     let other: TopicId = call(&app, "create_topic", json!({"name":"Unrelated"})).await?;
@@ -151,11 +152,36 @@ async fn generate_save_reopen_and_manage_notes_in_topic() -> TestResult {
     let comparison: ComparisonTable = call(
         &app,
         "compare_papers",
-        json!({"topic_id":topic,"paper_ids":ids,"aspects":["Method"]}),
+        json!({"topic_id":topic,"paper_ids":ids,"aspects":["Method", "Evaluation conditions"]}),
     )
     .await?;
     assert!(matches!(&comparison.cells[0][0], Cell::Cited { .. }));
+    assert!(
+        matches!(&comparison.cells[0][1], Cell::Cited { text, citations }
+        if text == "Short document inputs" && citations.iter().all(|citation| citation.paper_id == Some(ids[0])))
+    );
     assert_eq!(comparison.cells[1][0], Cell::NotReported);
+    let args = json!({"topic_id":topic,"paper_ids":ids,"aspects":["Evaluation conditions"]});
+    let requests = app.stub_model.requests().len();
+    let mut cross_topic = args.clone();
+    cross_topic["topic_id"] = json!(other);
+    papers
+        .set_status(ids[1], PaperStatus::Processing, None)
+        .await?;
+    for (args, unavailable) in [(&cross_topic, ids[0]), (&args, ids[1])] {
+        let response = app.post_json("/api/compare_papers", args).await?;
+        assert!(!response.status.is_success());
+        assert!(
+            response
+                .text()?
+                .contains(&format!("Paper {unavailable} is unavailable"))
+        );
+    }
+    assert_eq!(app.stub_model.requests().len(), requests);
+    papers.set_status(ids[1], PaperStatus::Ready, None).await?;
+    let failed = app.post_json("/api/compare_papers", &args).await?;
+    assert!(!failed.status.is_success());
+    assert_eq!(app.stub_model.requests().len(), requests + 1);
     let mut forged = comparison.clone();
     if let Cell::Cited { citations, .. } = &mut forged.cells[0][0] {
         citations[0].quote = "A passage the paper never contained.".into();

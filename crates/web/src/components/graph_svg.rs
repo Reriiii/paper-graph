@@ -1,18 +1,25 @@
 //! SVG viewport with pointer panning, zoom, and drag-to-pin.
 use domain::{
-    dto::{GraphEdge, GraphNode, GraphView},
+    dto::{GraphEdge, GraphEdgeIdentity, GraphNode, GraphView},
     enums::ConnectionKind,
-    ids::{ConnectionId, PaperId},
+    ids::{PaperId, TopicId},
 };
 use leptos::{ev, html, prelude::*};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::icon::{Glyph, Icon};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
     Paper(PaperId),
-    Edge(ConnectionId),
+    Edge(GraphEdgeIdentity),
+}
+
+#[derive(Clone, PartialEq)]
+struct EdgePath {
+    edge: GraphEdge,
+    path: String,
+    label: String,
 }
 #[derive(Clone, Copy)]
 struct Camera {
@@ -102,8 +109,10 @@ fn path(from: &GraphNode, to: &GraphNode, bend: f64, target_radius: f64) -> Stri
 /// Present distinct edge styles plus keyboard-selectable nodes and links.
 #[component]
 pub(crate) fn GraphSvg(
+    topic: TopicId,
     graph: GraphView,
     selected: RwSignal<Option<Selection>>,
+    activate_paper: Callback<PaperId>,
     pin: Callback<(PaperId, f64, f64)>,
 ) -> impl IntoView {
     let fit = Camera::fit(&graph.nodes);
@@ -141,6 +150,9 @@ pub(crate) fn GraphSvg(
     });
     let start = move |event: &ev::PointerEvent, paper, origin| {
         event.stop_propagation();
+        if !event.is_primary() || event.button() != 0 {
+            return;
+        }
         let Some(el) = frame.get() else { return };
         let cam = camera.get_untracked();
         let scale = (cam.width / f64::from(el.client_width().max(1)))
@@ -156,31 +168,116 @@ pub(crate) fn GraphSvg(
         }));
     };
     let incoming = citing_papers(&graph.edges);
+    let links = StoredValue::new(
+        graph
+            .edges
+            .iter()
+            .map(|edge| (edge.from, edge.to))
+            .collect::<Vec<_>>(),
+    );
+    let highlighted = Memo::new(move |_| match selected.get() {
+        Some(Selection::Paper(id)) => Some(links.with_value(|links| {
+            let mut near = HashSet::from([id]);
+            for &(from, to) in links {
+                if from == id || to == id {
+                    near.extend([from, to]);
+                }
+            }
+            near
+        })),
+        Some(Selection::Edge(edge)) => Some(HashSet::from([edge.from, edge.to])),
+        None => None,
+    });
     let cited_by = |id: PaperId| incoming.get(&id).map_or(0, HashSet::len);
     let nodes: HashMap<_, _> = graph.nodes.iter().map(|n| (n.paper_id, n)).collect();
-    let edges=graph.edges.into_iter().filter_map(|edge|{
-        let a=nodes.get(&edge.from)?;
-        let b=nodes.get(&edge.to)?;
-        let bend=match edge.kind{
-            ConnectionKind::Cites=>18.,
-            ConnectionKind::Similar=>0.,
-            ConnectionKind::Manual=>-34.,
-        };
-        let d=path(a,b,bend,radius(cited_by(b.paper_id)));
-        let label=format!("{} · {} · {}",a.title,edge.label.as_str(),b.title);
-        let selection=Some(Selection::Edge(edge.id));
-        Some(view!{
+    let dense = graph.edges.len() > 100;
+    let edge_tab_index = if dense { "-1" } else { "0" };
+    let mut background = BTreeMap::<_, String>::new();
+    let routes: Vec<_> = graph
+        .edges
+        .into_iter()
+        .filter_map(|edge| {
+            let a = nodes.get(&edge.from)?;
+            let b = nodes.get(&edge.to)?;
+            let bend = match edge.kind {
+                ConnectionKind::Cites => 18.,
+                ConnectionKind::Similar => 0.,
+                ConnectionKind::Manual => -34.,
+                ConnectionKind::SharedReferences => 36.,
+            };
+            let d = path(a, b, bend, radius(cited_by(b.paper_id)));
+            // Draw the whole dense overview with one path per undirected relationship kind.
+            if dense && !edge.directed {
+                let paths = background.entry(edge.kind.as_str()).or_default();
+                paths.push_str(&d);
+                paths.push(' ');
+            }
+            let label = format!("{} · {} · {}", a.title, edge.label.as_str(), b.title);
+            Some(EdgePath {
+                edge,
+                path: d,
+                label,
+            })
+        })
+        .collect();
+    let routes = StoredValue::new(routes);
+    let interactive = Memo::new(move |_| {
+        let focus = dense.then(|| selected.get()).flatten();
+        routes.with_value(|routes| {
+            routes
+                .iter()
+                .filter(|arc| {
+                    !dense
+                        || arc.edge.directed
+                        || match focus {
+                            Some(Selection::Paper(id)) => arc.edge.from == id || arc.edge.to == id,
+                            Some(Selection::Edge(expected)) => {
+                                arc.edge.id == expected.connection_id
+                            }
+                            None => false,
+                        }
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let background = background
+        .into_iter()
+        .map(|(kind, d)| {
+            view! {
+                <g class="graph-overview-edge" aria-hidden="true" data-kind=kind>
+                    <path d=d class="edge-stroke"/>
+                </g>
+            }
+        })
+        .collect_view();
+    let edge_control = move |arc: EdgePath| {
+        let EdgePath {
+            edge,
+            path: d,
+            label,
+        } = arc;
+        let identity = edge.identity(topic);
+        let selection = Some(Selection::Edge(identity));
+        view! {
             <g class="graph-edge" class:active=move||selected.get()==selection data-kind=edge.kind.as_str()
-                role="button" tabindex="0" aria-label=label.clone()
+                class:dimmed=move||match selected.get(){
+                    Some(Selection::Paper(id))=>identity.from!=id&&identity.to!=id,
+                    Some(Selection::Edge(id))=>id!=identity,
+                    None=>false,
+                }
+                role="button" tabindex=edge_tab_index aria-label=label.clone()
                 on:pointerdown=move|e|e.stop_propagation()
                 on:click=move|_|selected.set(selection)
-                on:keydown=move|e|if e.key()=="Enter"{selected.set(selection)}>
+                on:keydown=move|e|if matches!(e.key().as_str(),"Enter"|" "){
+                    e.prevent_default();selected.set(selection)
+                }>
                 <title>{label.clone()}</title>
                 <path d=d.clone() class="edge-hit"/>
                 <path d=d class="edge-stroke" marker-end=edge.directed.then_some("url(#graph-arrow)")/>
             </g>
-        })
-    }).collect_view();
+        }
+    };
     let large = graph.nodes.len() > 40;
     let marks=graph.nodes.into_iter().map(|n|{
         let id=n.paper_id;
@@ -196,14 +293,18 @@ pub(crate) fn GraphSvg(
         };
         view!{
             <g class="graph-node" class:pinned=n.pinned class:active=move||selected.get()==selection class:compact=large
+                class:dimmed=move||highlighted.with(|near|near.as_ref().is_some_and(|near|!near.contains(&id)))
                 role="button" tabindex="0" aria-label=title.clone()
                 transform=move||{
                     let (_,x,y)=preview.get().filter(|p|p.0==id).unwrap_or((id,x,y));
                     format!("translate({x} {y})")
                 }
-                on:pointerdown=move|event|{start(&event,Some(id),(x,y));selected.set(selection)}
-                on:click=move|_|selected.set(selection)
-                on:keydown=move|e|if e.key()=="Enter"{selected.set(selection)}>
+                on:pointerdown=move|event|start(&event,Some(id),(x,y))
+                on:click=move|e|if e.detail()==0 {activate_paper.run(id)}
+                on:keydown=move|e|if matches!(e.key().as_str(),"Enter"|" "){
+                    e.prevent_default();
+                    if !e.repeat(){activate_paper.run(id)}
+                }>
                 <title>{title.clone()}</title>
                 <circle r=r/>
                 <text y="4" text-anchor="middle" class="node-citations">{count}</text>
@@ -242,9 +343,15 @@ pub(crate) fn GraphSvg(
             }
             on:pointercancel=move|_|{drag.set(None);preview.set(None)}
             on:pointerup=move|e|{
+                if !e.is_primary() || e.button()!=0 {return}
                 if let Some(d)=drag.get_untracked() && let Some(id)=d.paper{
                     let (x,y)=d.position(&e);
-                    if (x-d.origin.0).hypot(y-d.origin.1)>3.*d.scale{pin.run((id,x,y))}
+                    if (x-d.origin.0).hypot(y-d.origin.1)>3.*d.scale{
+                        selected.set(Some(Selection::Paper(id)));
+                        pin.run((id,x,y));
+                    }else{
+                        activate_paper.run(id);
+                    }
                 }
                 preview.set(None);
                 drag.set(None);
@@ -255,7 +362,8 @@ pub(crate) fn GraphSvg(
                 <defs><marker id="graph-arrow" orient="auto" markerWidth="6" markerHeight="6" refX="6" refY="3">
                     <path d="M0 0 L6 3 L0 6 Z" fill="var(--cites)"/>
                 </marker></defs>
-                {edges}
+                {background}
+                <For each=move||interactive.get() key=|arc|arc.edge.id children=edge_control/>
                 {marks}
             </svg>
         </div>
@@ -265,7 +373,7 @@ pub(crate) fn GraphSvg(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use domain::{enums::ConnectionOrigin, values::ConnectionLabel};
+    use domain::{enums::ConnectionOrigin, ids::ConnectionId, values::ConnectionLabel};
 
     #[test]
     fn size_counts_distinct_citing_papers_only() -> Result<(), Box<dyn std::error::Error>> {
@@ -278,6 +386,7 @@ mod tests {
             directed: true,
             label: label.clone(),
             origin: ConnectionOrigin::Auto,
+            shared_work_count: None,
         };
         let counts = citing_papers(&[
             edge(1, 2, ConnectionKind::Cites),

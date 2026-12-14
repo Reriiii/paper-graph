@@ -338,6 +338,8 @@ pub struct GraphSettings {
     pub similar_top_k: i64,
     /// Initial topic similarity threshold, on a scale from 0 to 1.
     pub default_similarity_threshold: f64,
+    /// Opt in to graph-assisted Chat retrieval for supported questions.
+    pub assisted_chat: bool,
 }
 
 impl Default for GraphSettings {
@@ -345,6 +347,7 @@ impl Default for GraphSettings {
         Self {
             similar_top_k: 5,
             default_similarity_threshold: 0.55,
+            assisted_chat: false,
         }
     }
 }
@@ -396,7 +399,7 @@ mod tests {
                 "concurrent_jobs": 2,
             },
             "retrieval": {"passages_per_answer": 10, "refusal_threshold": 0.30},
-            "graph": {"similar_top_k": 5, "default_similarity_threshold": 0.55},
+            "graph": {"similar_top_k": 5, "default_similarity_threshold": 0.55, "assisted_chat": false},
         });
         let defaults = Settings::default();
 

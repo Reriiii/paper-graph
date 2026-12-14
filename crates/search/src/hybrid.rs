@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashMap},
+    collections::{BinaryHeap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -16,8 +16,10 @@ use llm::traits::{CallContext, Embedder, EmbeddingRequest, check_embeddings};
 use rusqlite::{Connection, Row, params, types::ValueRef};
 use store::{
     authors::normalize_name,
+    connections::graph_candidates,
     db::{Db, StoreError},
     embedding,
+    papers::{ReadyBodyPaper, ready_body_papers},
 };
 use thiserror::Error;
 
@@ -107,6 +109,17 @@ pub enum Retrieval {
     },
 }
 
+/// Retrieval and the extra evidence checks applicable to a graph-assisted question.
+#[derive(Debug)]
+pub struct GraphRetrieval {
+    /// Passages or refusal from the shared retrieval path.
+    pub retrieval: Retrieval,
+    /// Whether graph evidence changed the selected passages.
+    pub assisted: bool,
+    /// Identified papers in a two-paper comparison.
+    pub comparison_papers: Option<[PaperId; 2]>,
+}
+
 /// Failures that prevent retrieval.
 #[derive(Debug, Error)]
 pub enum SearchError {
@@ -150,6 +163,33 @@ impl Retriever {
         scope: &[PaperId],
         query: &str,
     ) -> Result<Retrieval, SearchError> {
+        Ok(self
+            .retrieve_mode(topic, scope, query, false)
+            .await?
+            .retrieval)
+    }
+
+    /// Search a topic and consider one hop from sources identified by the question or fixed scope.
+    /// An empty scope denotes all ready sources, as in baseline retrieval.
+    ///
+    /// # Errors
+    /// Returns an error when baseline passage search is unavailable.
+    pub async fn retrieve_with_graph(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        query: &str,
+    ) -> Result<GraphRetrieval, SearchError> {
+        self.retrieve_mode(topic, scope, query, true).await
+    }
+
+    async fn retrieve_mode(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        query: &str,
+        use_graph: bool,
+    ) -> Result<GraphRetrieval, SearchError> {
         let vector = embed_query(
             self.embedder.as_ref(),
             topic,
@@ -158,27 +198,54 @@ impl Retriever {
         )
         .await;
         let degraded = vector.is_none();
-        let config = self.config.clone();
+        let mut config = self.config.clone();
         let filter = CandidateFilter::new(topic, scope, None, None);
         let expression = match_expression(query);
-        self.db
-            .call(move |conn| rank_passages(conn, &filter, &expression, vector.as_deref(), &config))
-            .await
-            .map_err(SearchError::from)
-            .and_then(|ranked| {
-                if ranked.relevant(self.config.refusal_threshold) {
-                    Ok(Retrieval::Hits {
-                        passages: ranked.passages,
-                        degraded,
-                    })
-                } else if degraded {
-                    Err(SearchError::EmbeddingUnavailable)
-                } else {
-                    Ok(Retrieval::NotRelevant {
-                        best_cosine: ranked.best_cosine,
-                    })
+        let query = query.to_owned();
+        let scope = scope.to_vec();
+        let (ranked, assisted, comparison_papers) = self.db.call(move |conn| {
+            let tx = conn.transaction()?;
+            let vector = vector.as_deref();
+            let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
+            let focused = focus_comparison(&tx, topic, &scope, &query, vector, &config, &mut ranked)?;
+            let mut assisted = false;
+            let mut comparison_papers = if use_graph && focused {
+                <[PaperId; 2]>::try_from(scope.as_slice()).ok()
+            } else {
+                None
+            };
+            if use_graph && !focused {
+                // Only the first ten passages can be used in the answer prompt.
+                const ANSWER_LIMIT: usize = 10;
+                config.top_n = config.top_n.min(ANSWER_LIMIT);
+                match expand_graph(&tx, topic, &scope, &query, vector, &config, &mut ranked) {
+                    Ok((used, papers)) => {
+                        assisted = used;
+                        comparison_papers = papers;
+                    }
+                    Err(error) => tracing::debug!(%error, "Using baseline retrieval because graph evidence is unavailable"),
                 }
-            })
+            }
+            tx.commit()?;
+            Ok((ranked, assisted, comparison_papers))
+        }).await?;
+        let retrieval = if assisted || ranked.relevant(self.config.refusal_threshold) {
+            Retrieval::Hits {
+                passages: ranked.passages,
+                degraded,
+            }
+        } else if degraded {
+            return Err(SearchError::EmbeddingUnavailable);
+        } else {
+            Retrieval::NotRelevant {
+                best_cosine: ranked.best_cosine,
+            }
+        };
+        Ok(GraphRetrieval {
+            retrieval,
+            assisted,
+            comparison_papers,
+        })
     }
 }
 
@@ -268,12 +335,23 @@ pub(crate) fn rank_passages(
     config: &RetrievalConfig,
 ) -> Result<RankedPassages, StoreError> {
     let tx = conn.transaction()?;
-    let keywords = keyword_hits(&tx, filter, expression, config.fts_k)?;
+    let ranked = rank_in_snapshot(&tx, filter, expression, vector, config)?;
+    tx.commit()?;
+    Ok(ranked)
+}
+
+fn rank_in_snapshot(
+    db: &Connection,
+    filter: &CandidateFilter,
+    expression: &str,
+    vector: Option<&[f32]>,
+    config: &RetrievalConfig,
+) -> Result<RankedPassages, StoreError> {
+    let keywords = keyword_hits(db, filter, expression, config.fts_k)?;
     let vectors = vector
-        .map(|vector| vector_hits(&tx, filter, vector, config.vector_k))
+        .map(|vector| vector_hits(db, filter, vector, config.vector_k))
         .transpose()?
         .unwrap_or_default();
-    tx.commit()?;
     Ok(RankedPassages {
         best_cosine: vectors.first().map(|hit| hit.cosine),
         has_keywords: !keywords.is_empty(),
@@ -281,14 +359,556 @@ pub(crate) fn rank_passages(
     })
 }
 
-fn match_expression(query: &str) -> String {
-    const STOP: &[&str] = &[
-        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "is", "it",
-        "of", "on", "or", "the", "to", "was", "what", "which", "who", "with",
+const COMPARISON: &[&str] = &[
+    "compare",
+    "comparison",
+    "contrast",
+    "differ",
+    "difference",
+    "differences",
+    "versus",
+    "vs",
+];
+const RELATIONSHIP: &[&str] = &[
+    "cite",
+    "cites",
+    "cited",
+    "citation",
+    "references",
+    "reference",
+    "related",
+    "relationship",
+    "connect",
+    "connected",
+    "connection",
+    "builds",
+    "extends",
+    "extension",
+];
+const STOP: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "how", "in", "is", "it", "of",
+    "on", "or", "the", "to", "was", "what", "which", "who", "with",
+];
+
+fn terms(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+fn contiguous(haystack: &[String], needle: &[String]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|words| words == needle)
+}
+
+fn has_identifier(query: &str, identifier: &str) -> bool {
+    let identifier = identifier.to_ascii_lowercase();
+    let inside_id = |ch: char| ch.is_alphanumeric() || matches!(ch, '/' | '_' | '-');
+    query.match_indices(&identifier).any(|(index, id)| {
+        let before = &query[..index];
+        let after = &query[index + id.len()..];
+        let known_host = [
+            "//doi.org/",
+            "//dx.doi.org/",
+            "//arxiv.org/abs/",
+            "//openalex.org/",
+        ]
+        .iter()
+        .any(|host| before.ends_with(host));
+        let next_is_id = after.chars().next().is_some_and(inside_id)
+            || after
+                .strip_prefix('.')
+                .and_then(|suffix| suffix.chars().next())
+                .is_some_and(char::is_alphanumeric);
+        (known_host || !before.chars().next_back().is_some_and(inside_id)) && !next_is_id
+    })
+}
+
+fn named_anchor<'a>(
+    query: &str,
+    query_words: &[String],
+    papers: &'a [ReadyBodyPaper],
+) -> Vec<&'a ReadyBodyPaper> {
+    let mut matches: Vec<_> = papers
+        .iter()
+        .filter_map(|paper| {
+            let words: Vec<_> = terms(&paper.title).map(str::to_lowercase).collect();
+            let has_title = contiguous(query_words, &words);
+            let has_id = [&paper.doi, &paper.arxiv_id, &paper.openalex_id]
+                .into_iter()
+                .flatten()
+                .any(|id| has_identifier(query, id));
+            (has_title || has_id).then_some((paper, has_id, words))
+        })
+        .collect();
+    matches.sort_by_key(|(paper, id, words)| {
+        (
+            std::cmp::Reverse(*id),
+            std::cmp::Reverse(words.len()),
+            paper.id,
+        )
+    });
+    matches
+        .iter()
+        .filter(|(paper, has_id, words)| {
+            *has_id
+                || !matches.iter().any(|(other, _, more)| {
+                    other.id != paper.id && more.len() >= words.len() && contiguous(more, words)
+                })
+        })
+        .take(3)
+        .map(|(paper, _, _)| *paper)
+        .collect()
+}
+
+// Use one shared embedding and diversify only detailed comparisons. Ordinary factual
+// questions and the relationship pilot keep their original ranking signals.
+fn focus_comparison(
+    db: &Connection,
+    topic: TopicId,
+    scope: &[PaperId],
+    query: &str,
+    vector: Option<&[f32]>,
+    config: &RetrievalConfig,
+    ranked: &mut RankedPassages,
+) -> Result<bool, StoreError> {
+    const DETAIL: &[&str] = &[
+        "benchmark",
+        "dataset",
+        "datasets",
+        "errors",
+        "evidence",
+        "findings",
+        "metric",
+        "metrics",
+        "results",
+        "table",
+        "tables",
     ];
-    query
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty() && !STOP.iter().any(|w| s.eq_ignore_ascii_case(w)))
+    let words: Vec<_> = terms(query).take(256).map(str::to_lowercase).collect();
+    if !words.iter().any(|word| COMPARISON.contains(&word.as_str()))
+        || !words.iter().any(|word| DETAIL.contains(&word.as_str()))
+    {
+        return Ok(false);
+    }
+    let papers = ready_body_papers(db, topic, (!scope.is_empty()).then_some(scope))?;
+    let query = query.to_lowercase();
+    let named = comparison_targets(&query, &words, &papers);
+    let targets: Vec<_> = if (2..=4).contains(&scope.len()) && papers.len() == scope.len() {
+        papers.iter().collect()
+    } else {
+        named
+    };
+    let limit = config.top_n.min(10);
+    if !(2..=4).contains(&targets.len()) || targets.len() > limit {
+        return Ok(false);
+    }
+    let title_terms: HashSet<_> = targets
+        .iter()
+        .flat_map(|p| terms(&p.title).map(str::to_lowercase))
+        .collect();
+    let mut content: Vec<_> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|term| {
+            term.len() > 2
+                && !STOP.contains(term)
+                && !COMPARISON.contains(term)
+                && !DETAIL.contains(term)
+                && !title_terms.contains(*term)
+                && ![
+                    "across",
+                    "each",
+                    "flag",
+                    "look",
+                    "name",
+                    "paper",
+                    "papers",
+                    "report",
+                    "reported",
+                    "separately",
+                    "shows",
+                    "start",
+                    "studies",
+                    "study",
+                    "then",
+                    "these",
+                ]
+                .contains(term)
+        })
+        .collect();
+    content.sort_unstable();
+    content.dedup();
+    if content.is_empty() {
+        return Ok(false);
+    }
+    if content
+        .iter()
+        .any(|term| matches!(*term, "nested" | "nesting" | "structure" | "structural"))
+    {
+        content.extend([
+            "nesting",
+            "nested",
+            "structure",
+            "structural",
+            "complex",
+            "complexity",
+        ]);
+    }
+    let expression = match_expression(&content.join(" "));
+    let results_expression =
+        match_expression("table figure accuracy performance benchmark metric test results");
+    let mut per_paper = Vec::new();
+    let mut search = config.clone();
+    search.top_n = 20;
+    for target in targets {
+        let filter = CandidateFilter::new(topic, &[target.id], None, None);
+        let mut evidence = rank_in_snapshot(db, &filter, &expression, vector, &search)?.passages;
+        evidence.retain(|hit| {
+            hit.fts_rank.is_some()
+                || hit
+                    .cosine
+                    .is_some_and(|score| f64::from(score) >= config.refusal_threshold)
+        });
+        let mut known: HashSet<_> = evidence.iter().map(|hit| hit.passage_id).collect();
+        evidence.extend(
+            rank_in_snapshot(db, &filter, &results_expression, None, &search)?
+                .passages
+                .into_iter()
+                .filter(|hit| {
+                    result_signals(hit) >= 2
+                        && overlaps_question(hit, &content)
+                        && known.insert(hit.passage_id)
+                }),
+        );
+        evidence.sort_by_cached_key(|hit| {
+            std::cmp::Reverse((result_signals(hit), question_overlap(hit, &content)))
+        });
+        per_paper.push(evidence.into_iter());
+    }
+    if per_paper
+        .iter()
+        .filter(|papers| !papers.as_slice().is_empty())
+        .count()
+        < 2
+    {
+        return Ok(false);
+    }
+    let mut passages = Vec::with_capacity(limit);
+    while passages.len() < limit {
+        let previous = passages.len();
+        let remaining = limit - previous;
+        passages.extend(
+            per_paper
+                .iter_mut()
+                .filter_map(Iterator::next)
+                .take(remaining),
+        );
+        if passages.len() == previous {
+            break;
+        }
+    }
+    ranked.has_keywords = passages.iter().any(|hit| hit.fts_rank.is_some());
+    ranked.best_cosine = passages
+        .iter()
+        .filter_map(|hit| hit.cosine)
+        .max_by(f32::total_cmp);
+    ranked.passages = passages;
+    Ok(true)
+}
+
+fn overlaps_question(hit: &RetrievedPassage, query_terms: &[&str]) -> bool {
+    question_overlap(hit, query_terms) > 0
+}
+
+fn question_overlap(hit: &RetrievedPassage, query_terms: &[&str]) -> usize {
+    terms(&hit.text)
+        .map(str::to_lowercase)
+        .filter(|word| query_terms.contains(&word.as_str()))
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+fn comparison_targets<'a>(
+    query: &str,
+    words: &[String],
+    papers: &'a [ReadyBodyPaper],
+) -> Vec<&'a ReadyBodyPaper> {
+    papers
+        .iter()
+        .filter(|paper| {
+            let title: Vec<_> = terms(&paper.title).map(str::to_lowercase).collect();
+            let has_id = [&paper.doi, &paper.arxiv_id, &paper.openalex_id]
+                .into_iter()
+                .flatten()
+                .any(|id| has_identifier(query, id));
+            let prefix = paper.title.split_once(':').map(|(prefix, _)| prefix);
+            has_id
+                || contiguous(words, &title)
+                || prefix.is_some_and(|prefix| {
+                    let alias: Vec<_> = terms(prefix).map(str::to_lowercase).collect();
+                    let distinctive = alias.len() >= 2
+                        || (prefix.len() >= 4
+                            && prefix.bytes().any(|letter| letter.is_ascii_uppercase()));
+                    distinctive
+                        && contiguous(words, &alias)
+                        && !papers.iter().any(|other| {
+                            other.id != paper.id
+                                && other
+                                    .title
+                                    .split_once(':')
+                                    .is_some_and(|(other, _)| other.eq_ignore_ascii_case(prefix))
+                        })
+                })
+        })
+        .collect()
+}
+
+fn result_signals(hit: &RetrievedPassage) -> u8 {
+    let section = hit
+        .section
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let result_section = [
+        "result",
+        "evaluation",
+        "benchmark",
+        "appendix",
+        "experiment",
+        "ablation",
+        "comparison",
+    ]
+    .iter()
+    .any(|name| section.contains(name));
+    let text = hit.text.to_ascii_lowercase();
+    let measurements = text
+        .split_whitespace()
+        .filter(|word| {
+            let word = word.trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
+            word.split_once('.').is_some_and(|(a, b)| {
+                !a.is_empty()
+                    && a.bytes().all(|byte| byte.is_ascii_digit())
+                    && b.len() >= 2
+                    && b.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        .take(8)
+        .count();
+    let table_or_figure = text.contains("table ") || text.contains("figure ");
+    u8::from(result_section)
+        + u8::from(measurements >= 3)
+        + u8::from(table_or_figure)
+        + u8::from(table_or_figure && measurements >= 8)
+}
+
+fn expand_graph(
+    db: &Connection,
+    topic: TopicId,
+    scope: &[PaperId],
+    query: &str,
+    vector: Option<&[f32]>,
+    config: &RetrievalConfig,
+    ranked: &mut RankedPassages,
+) -> Result<(bool, Option<[PaperId; 2]>), StoreError> {
+    const MAX_ADDITIONS: usize = 2;
+    let query_words: Vec<_> = terms(query).map(str::to_lowercase).take(256).collect();
+    let is_comparison = query_words
+        .iter()
+        .any(|word| COMPARISON.contains(&word.as_str()));
+    let query_lower = query.to_lowercase();
+    let is_relationship = query_words
+        .iter()
+        .any(|word| RELATIONSHIP.contains(&word.as_str()))
+        || query_lower.contains("build on");
+    if !(is_comparison || is_relationship) {
+        return Ok((false, None));
+    }
+    let papers = ready_body_papers(db, topic, (!scope.is_empty()).then_some(scope))?;
+    let mut anchors = named_anchor(&query_lower, &query_words, &papers);
+    if (1..=2).contains(&scope.len()) && anchors.len() < scope.len() {
+        anchors = scope
+            .iter()
+            .filter_map(|id| papers.iter().find(|paper| paper.id == *id))
+            .collect();
+    }
+    if !(1..=2).contains(&anchors.len()) {
+        return Ok((false, None));
+    }
+    let seeds: Vec<_> = anchors.iter().map(|paper| paper.id).collect();
+    let comparison = if is_comparison {
+        <[PaperId; 2]>::try_from(seeds.as_slice()).ok()
+    } else {
+        None
+    };
+    let title_words: HashSet<_> = anchors
+        .iter()
+        .flat_map(|paper| terms(&paper.title).map(str::to_lowercase))
+        .collect();
+    let relevant_terms: HashSet<_> = query_words
+        .iter()
+        .map(String::as_str)
+        .filter(|word| {
+            word.len() > 2
+                && !title_words.contains(*word)
+                && !COMPARISON.contains(word)
+                && !RELATIONSHIP.contains(word)
+                && !STOP.contains(word)
+                && ![
+                    "could", "did", "does", "each", "later", "other", "original", "paper",
+                    "papers", "studies", "study", "these", "this", "two", "used",
+                ]
+                .contains(word)
+        })
+        .collect();
+    // A verified body passage is direct evidence for a question about the citation itself.
+    let asks_for_citation_only =
+        is_relationship && !is_comparison && anchors.len() == 2 && relevant_terms.is_empty();
+    if relevant_terms.is_empty() && !asks_for_citation_only {
+        return Ok((false, comparison));
+    }
+    let candidates = graph_candidates(
+        db,
+        topic,
+        if asks_for_citation_only {
+            &seeds
+        } else {
+            scope
+        },
+        &seeds,
+    )?;
+    if candidates.paper_ids.is_empty() && candidates.citing_passage_ids.is_empty() {
+        return Ok((false, comparison));
+    }
+    let mut eligible = candidates.paper_ids;
+    if let Some(pair) = comparison {
+        eligible.extend(pair);
+    }
+    let relevant_expression = match_expression(
+        &query_words
+            .iter()
+            .filter(|word| relevant_terms.contains(word.as_str()))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let mut extras = if eligible.is_empty() || asks_for_citation_only {
+        Vec::new()
+    } else {
+        let filter = CandidateFilter::new(topic, &eligible, None, None);
+        let mut overfetch = config.clone();
+        overfetch.top_n = config.fts_k.saturating_add(config.vector_k);
+        rank_in_snapshot(db, &filter, &relevant_expression, vector, &overfetch)?.passages
+    };
+    let citing = &candidates.citing_passage_ids;
+    if !citing.is_empty() {
+        // Resolve selected citation contexts in the same topic and ready scope as the ranker.
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let ids = citing
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT c.* FROM ({CANDIDATES}) c WHERE c.id IN (SELECT value FROM json_each(?6)) ORDER BY c.id"
+        );
+        let mut statement = db.prepare(&sql)?;
+        let rows = statement.query_map(
+            params![
+                filter.topic,
+                filter.paper_ids,
+                filter.author,
+                filter.min_year,
+                filter.max_year,
+                format!("[{ids}]")
+            ],
+            read_passage,
+        )?;
+        extras.extend(rows.collect::<Result<Vec<_>, _>>()?);
+    }
+    extras.retain(|hit| {
+        asks_for_citation_only
+            || passage_relevant(hit, &relevant_terms, &title_words, config.refusal_threshold)
+    });
+    let keep_baseline = ranked.relevant(config.refusal_threshold);
+    let mut selected = if keep_baseline {
+        ranked
+            .passages
+            .first()
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let baseline_ids: HashSet<_> = ranked
+        .passages
+        .iter()
+        .take(config.top_n)
+        .map(|hit| hit.passage_id)
+        .collect();
+    extras.retain(|hit| !keep_baseline || !baseline_ids.contains(&hit.passage_id));
+    extras.sort_by_key(|hit| !citing.contains(&hit.passage_id));
+    let mut seen: HashSet<_> = selected.iter().map(|hit| hit.passage_id).collect();
+    let preserved = selected.len();
+    let max_additions = MAX_ADDITIONS.min(config.top_n.saturating_sub(preserved));
+    for _ in 0..max_additions {
+        let next = extras
+            .iter()
+            .enumerate()
+            .filter(|(_, hit)| !seen.contains(&hit.passage_id))
+            .min_by_key(|(_, hit)| {
+                !comparison.is_some_and(|pair| {
+                    pair.contains(&hit.paper_id)
+                        && !selected
+                            .iter()
+                            .any(|existing| existing.paper_id == hit.paper_id)
+                })
+            });
+        let Some((index, _)) = next else {
+            break;
+        };
+        let next = extras.remove(index);
+        seen.insert(next.passage_id);
+        selected.push(next);
+    }
+    if selected.len() == preserved {
+        return Ok((false, comparison));
+    }
+    if keep_baseline {
+        let remaining = config.top_n.saturating_sub(selected.len());
+        selected.extend(
+            ranked
+                .passages
+                .drain(..)
+                .filter(|hit| seen.insert(hit.passage_id))
+                .take(remaining),
+        );
+    }
+    ranked.passages = selected;
+    Ok((true, comparison))
+}
+
+fn passage_relevant(
+    hit: &RetrievedPassage,
+    query_terms: &HashSet<&str>,
+    title_words: &HashSet<String>,
+    threshold: f64,
+) -> bool {
+    let mut title_match = false;
+    for word in terms(&hit.text).map(str::to_lowercase) {
+        if query_terms.contains(word.as_str()) {
+            return true;
+        }
+        title_match |= title_words.contains(&word);
+    }
+    !title_match
+        && hit
+            .cosine
+            .is_some_and(|cosine| f64::from(cosine) >= threshold.max(0.36))
+}
+
+fn match_expression(query: &str) -> String {
+    terms(query)
+        .filter(|s| !STOP.iter().any(|w| s.eq_ignore_ascii_case(w)))
         .take(32)
         // Alphanumeric words cannot contain a quote or escape the literal.
         .map(|word| format!("\"{word}\""))

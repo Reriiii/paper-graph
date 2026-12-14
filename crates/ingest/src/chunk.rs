@@ -59,6 +59,33 @@ pub fn full_text(doc: &ExtractedDocument) -> String {
     text
 }
 
+/// Find the first body heading after the bibliography in the canonical text offsets.
+#[must_use]
+pub fn body_after_references(doc: &ExtractedDocument) -> Option<(i64, &str)> {
+    let (offset, _, text) = bibliography_end(doc)?;
+    Some((offset, text))
+}
+
+fn bibliography_end(doc: &ExtractedDocument) -> Option<(i64, (u32, usize), &str)> {
+    let start = doc.reference_start.as_ref()?;
+    let mut offset = 0_i64;
+    for page in &doc.pages {
+        for (index, block) in page.blocks.iter().enumerate() {
+            let position = (page.number, index);
+            if position > (start.page, start.block)
+                && matches!(block.kind, BlockKind::Heading { .. })
+                && extract::references::ends_section(&block.text)
+            {
+                return Some((offset, position, &block.text));
+            }
+            offset = offset
+                .checked_add(i64::try_from(block.text.chars().count()).ok()?)?
+                .checked_add(2)?;
+        }
+    }
+    None
+}
+
 /// Split a paper into overlapping passages with offsets into [`full_text`].
 ///
 /// A heading begins a new section and is itself searchable. The reference
@@ -76,17 +103,20 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
     };
     let mut section = Section::default();
     let mut previous_page = 0;
+    let reference_end = bibliography_end(doc).map(|(_, position, _)| position);
     for page in &doc.pages {
         if page.number == 0 || page.number < previous_page {
             return Err(ChunkError::InvalidPages);
         }
         previous_page = page.number;
         for (index, block) in page.blocks.iter().enumerate() {
+            let heading = matches!(block.kind, BlockKind::Heading { .. });
+            let position = (page.number, index);
             let reference = doc
                 .reference_start
                 .as_ref()
-                .is_some_and(|start| (page.number, index) >= (start.page, start.block));
-            let heading = matches!(block.kind, BlockKind::Heading { .. });
+                .is_some_and(|start| position >= (start.page, start.block))
+                && reference_end.is_none_or(|end| position < end);
             if heading || section.reference != reference {
                 batch.append(&section)?;
                 section.base += section.chars.len();
@@ -298,6 +328,32 @@ mod tests {
 
     fn single(text: &str) -> ExtractedDocument {
         document(vec![vec![block(text, false)]])
+    }
+
+    #[test]
+    fn appendix_after_references_is_indexed_as_body() -> Result<(), ChunkError> {
+        let mut doc = document(vec![
+            vec![
+                block("Main evidence", false),
+                block("References", true),
+                block("Citation A", false),
+            ],
+            vec![
+                block("Appendix A", true),
+                block("Nested examples reached 92.65 percent.", false),
+            ],
+        ]);
+        doc.reference_start = Some(BlockRef { page: 1, block: 1 });
+        let passages = chunk(&doc, &ChunkConfig::default())?;
+        assert!(
+            passages
+                .iter()
+                .any(|passage| passage.is_reference && passage.text.contains("Citation A"))
+        );
+        assert!(passages.iter().any(|passage| !passage.is_reference
+            && passage.text.contains("92.65")
+            && Some((passage.char_start, "Appendix A")) == body_after_references(&doc)));
+        Ok(())
     }
 
     fn config(target_tokens: usize, overlap_tokens: usize) -> ChunkConfig {

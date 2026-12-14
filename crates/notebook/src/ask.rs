@@ -32,6 +32,11 @@ pub struct AskService {
     pub key_configured: bool,
 }
 
+enum TurnScope {
+    Regular(Vec<PaperId>),
+    GraphPair([PaperId; 2]),
+}
+
 async fn emit(tx: &Sender<AnswerEvent>, event: AnswerEvent) -> Result<(), AppError> {
     tx.send(event)
         .await
@@ -194,6 +199,50 @@ impl AskService {
         purpose: Option<&'static str>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(), AppError> {
+        self.run_turn(
+            topic,
+            conversation,
+            question,
+            TurnScope::Regular(scope),
+            purpose,
+            tx,
+        )
+        .await
+    }
+
+    /// Start a new chat with the exact ready paper pair selected in the topic graph.
+    ///
+    /// # Errors
+    /// Returns an error if either paper has become unavailable or the turn cannot finish.
+    pub async fn run_graph_pair(
+        &self,
+        topic: TopicId,
+        pair: [PaperId; 2],
+        question: String,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(), AppError> {
+        let ready = PaperRepo::new(self.db.clone())
+            .ready_body_ids(topic, &pair)
+            .await?;
+        if let Some(unavailable) = pair.iter().find(|id| !ready.contains(id)) {
+            return Err(AppError::validation(
+                "scope",
+                format!("Paper {unavailable} is unavailable or has no ready text in this topic."),
+            ));
+        }
+        self.run_turn(topic, None, question, TurnScope::GraphPair(pair), None, tx)
+            .await
+    }
+
+    async fn run_turn(
+        &self,
+        topic: TopicId,
+        conversation: Option<ConversationId>,
+        question: String,
+        turn_scope: TurnScope,
+        purpose: Option<&'static str>,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(), AppError> {
         let question = question.trim();
         if question.is_empty() || question.chars().count() > 8000 {
             return Err(AppError::validation(
@@ -204,31 +253,40 @@ impl AskService {
         self.check_budget().await?;
         let repo = ConversationRepo::new(self.db.clone());
         let mut history = Vec::new();
-        let (conversation_id, scope) = if let Some(id) = conversation {
-            let saved = repo.get(id).await?;
-            if saved.summary.topic_id != topic {
-                return Err(AppError::not_found("conversation"));
+        let (conversation_id, scope) = match (turn_scope, conversation) {
+            (TurnScope::GraphPair(pair), _) => {
+                let id = repo
+                    .create_for_graph_pair(topic, pair, question.chars().take(90).collect())
+                    .await?;
+                (id, pair.to_vec())
             }
-            if !scope.is_empty() && scope != saved.scope_paper_ids {
-                return Err(AppError::validation(
-                    "scope",
-                    "Update the conversation’s source selection before sending.",
-                ));
+            (TurnScope::Regular(scope), Some(id)) => {
+                let saved = repo.get(id).await?;
+                if saved.summary.topic_id != topic {
+                    return Err(AppError::not_found("conversation"));
+                }
+                if !scope.is_empty() && scope != saved.scope_paper_ids {
+                    return Err(AppError::validation(
+                        "scope",
+                        "Update the conversation’s source selection before sending.",
+                    ));
+                }
+                if saved.scope_paper_ids.is_empty() && saved.scope_is_fixed {
+                    return Err(AppError::validation(
+                        "scope",
+                        "Select ready papers or use all ready sources before sending.",
+                    ));
+                }
+                let skip = saved.messages.len().saturating_sub(12);
+                history.extend(saved.messages.into_iter().skip(skip));
+                (id, saved.scope_paper_ids)
             }
-            if saved.scope_paper_ids.is_empty() && saved.scope_is_fixed {
-                return Err(AppError::validation(
-                    "scope",
-                    "Select ready papers or use all ready sources before sending.",
-                ));
+            (TurnScope::Regular(scope), None) => {
+                let id = repo
+                    .create(topic, scope.clone(), question.chars().take(90).collect())
+                    .await?;
+                (id, scope)
             }
-            let skip = saved.messages.len().saturating_sub(12);
-            history.extend(saved.messages.into_iter().skip(skip));
-            (id, saved.scope_paper_ids)
-        } else {
-            let id = repo
-                .create(topic, scope.clone(), question.chars().take(90).collect())
-                .await?;
-            (id, scope)
         };
         repo.append_message(
             conversation_id,
@@ -259,17 +317,38 @@ impl AskService {
             .answer(topic, &scope, question, history, purpose, tx)
             .await;
         match result {
-            Ok(answer) => {
-                let citations = answer.snapshots();
-                repo.finish_answer(
-                    conversation_id,
-                    message_id,
-                    answer.text,
-                    answer.outcome,
-                    answer.flags.clone(),
-                    citations,
-                )
-                .await?;
+            Ok((mut answer, buffered)) => {
+                let saved = if buffered {
+                    repo.finish_assisted_answer(
+                        conversation_id,
+                        message_id,
+                        answer.text.clone(),
+                        answer.outcome,
+                        answer.flags.clone(),
+                        answer.citations.clone(),
+                    )
+                    .await?
+                } else {
+                    false
+                };
+                if !saved {
+                    if buffered {
+                        answer = ValidatedAnswer::not_found();
+                    }
+                    let citations = answer.snapshots();
+                    repo.finish_answer(
+                        conversation_id,
+                        message_id,
+                        answer.text.clone(),
+                        answer.outcome,
+                        answer.flags.clone(),
+                        citations,
+                    )
+                    .await?;
+                }
+                if buffered {
+                    emit(tx, AnswerEvent::Delta { text: answer.text }).await?;
+                }
                 emit(
                     tx,
                     AnswerEvent::Completed {
@@ -308,12 +387,45 @@ impl AskService {
         history: Vec<Message>,
         purpose: Option<&'static str>,
         tx: &Sender<AnswerEvent>,
-    ) -> Result<ValidatedAnswer, AppError> {
-        let hits = if purpose.is_some() {
-            self.analysis_passages(topic, scope, question).await?
+    ) -> Result<(ValidatedAnswer, bool), AppError> {
+        let (hits, buffered, compared) = if purpose.is_some() {
+            (
+                self.analysis_passages(topic, scope, question).await?,
+                false,
+                None,
+            )
+        } else if self.settings.graph.assisted_chat {
+            let retriever = Retriever::new(
+                self.db.clone(),
+                self.embedder.clone(),
+                RetrievalConfig::from(self.settings.as_ref()),
+            );
+            let query = retrieval_query(question, &history);
+            let result = retriever
+                .retrieve_with_graph(topic, scope, &query)
+                .await
+                .map_err(|error| match error {
+                    SearchError::Store(error) => error.into(),
+                    error => AppError::ModelUnavailable {
+                        reason: error.to_string(),
+                    },
+                })?;
+            let passages = match result.retrieval {
+                Retrieval::Hits { passages, .. } => passages,
+                Retrieval::NotRelevant { .. } => Vec::new(),
+            };
+            (
+                passages,
+                result.assisted || result.comparison_papers.is_some(),
+                result.comparison_papers,
+            )
         } else {
-            self.retrieve(topic, scope, &retrieval_query(question, &history))
-                .await?
+            (
+                self.retrieve(topic, scope, &retrieval_query(question, &history))
+                    .await?,
+                false,
+                None,
+            )
         };
         let sources = AnswerSources::new(&hits);
         emit(
@@ -323,8 +435,8 @@ impl AskService {
             },
         )
         .await?;
-        if hits.is_empty() {
-            return Ok(ValidatedAnswer::not_found());
+        if sources.passages.is_empty() {
+            return Ok((ValidatedAnswer::not_found(), buffered));
         }
         self.check_budget().await?;
         let context = CallContext {
@@ -353,6 +465,9 @@ impl AskService {
             request.instructions.push('\n');
             request.instructions.push_str(instructions)
         }
+        if compared.is_some() {
+            request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
+        }
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         while let Some(event) = stream.next().await {
@@ -364,16 +479,38 @@ impl AskService {
                         });
                     }
                     text.push_str(&delta);
-                    emit(tx, AnswerEvent::Delta { text: delta }).await?;
+                    if !buffered {
+                        emit(tx, AnswerEvent::Delta { text: delta }).await?;
+                    }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let answer = sources.validate(&text)?;
-                    if let Some(instructions) = purpose
-                        && answer.outcome == Outcome::Answered
-                    {
-                        crate::analysis::validate_sections(&answer, instructions)?;
+                    let mut answer = if buffered {
+                        sources.validate_buffered(&text)?
+                    } else {
+                        sources.validate(&text)?
+                    };
+                    if answer.outcome == Outcome::Answered {
+                        if let Some(instructions) = purpose {
+                            crate::analysis::validate_sections(&answer, instructions)?;
+                        }
+                        if let Some(papers) = compared {
+                            let covered = papers
+                                .iter()
+                                .filter(|paper| {
+                                    answer
+                                        .citations
+                                        .iter()
+                                        .any(|citation| citation.paper_id.as_ref() == Some(paper))
+                                })
+                                .count();
+                            match covered {
+                                0 => answer = ValidatedAnswer::not_found(),
+                                1 => answer.text.push_str("\n\nThis answer has cited evidence for only one of the selected papers."),
+                                _ => {}
+                            }
+                        }
                     }
-                    return Ok(answer);
+                    return Ok((answer, buffered));
                 }
                 TextEvent::Completed(_) => break,
             }

@@ -54,6 +54,7 @@ refusal_threshold = 0.30
 [graph]
 similar_top_k = 5
 default_similarity_threshold = 0.55
+assisted_chat = false # Opt in to graph-assisted Chat retrieval.
 "#;
 
 /// Validated settings and startup information for the server.
@@ -428,6 +429,23 @@ mod tests {
         let loaded = load_with(Some(data_dir), &|_| None, root.path())?;
         assert_eq!(loaded.settings.server.port, 8080);
         assert_eq!(fs::read_to_string(config_path)?, "[server]\nport = 8080\n");
+        Ok(())
+    }
+
+    #[test]
+    fn assisted_chat_is_explicitly_opt_in() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let config_path = root.path().join(CONFIG_FILE);
+        for (contents, expected) in [
+            ("[graph]\n", false),
+            ("[graph]\nassisted_chat = false\n", false),
+            ("[graph]\nassisted_chat = true\n", true),
+        ] {
+            fs::write(&config_path, contents)?;
+            let loaded = load_with(Some(root.path().to_owned()), &|_| None, root.path())?;
+            assert_eq!(loaded.settings.graph.assisted_chat, expected);
+            assert!(loaded.warnings.is_empty());
+        }
         Ok(())
     }
 
