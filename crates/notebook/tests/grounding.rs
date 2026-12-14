@@ -41,6 +41,76 @@ use store::{
 };
 use tokio::sync::mpsc;
 
+#[tokio::test]
+async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Result<(), Box<dyn Error>>
+{
+    let db = Db::open_in_memory()?;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Nested expressions")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let passages = PassageRepo::new(db.clone());
+    let mut ids = Vec::new();
+    for (name, value) in [
+        ("CedarNet", "72.10"),
+        ("Juniper", "68.31"),
+        ("Aspen", "83.21"),
+        ("Birch", "91.02"),
+    ] {
+        let paper = papers
+            .insert(NewPaper::new(
+                format!("{name}: Handwritten Expression Recognition"),
+                PaperStatus::Processing,
+                MetadataSource::Pdf,
+            ))
+            .await?;
+        topics.add_paper(topic, paper).await?;
+        let doc = ExtractedDocument {
+            page_count: 2,
+            pages: vec![
+                ExtractedPage { number: 1, blocks: vec![TextBlock { text: "Introduction".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: "Nested fractions depend on structural relations between recognized symbols.".repeat(30), kind: BlockKind::Body }] },
+                ExtractedPage { number: 2, blocks: vec![TextBlock { text: "Results".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: format!("Table 2. Nested fractions on the synthetic benchmark. Exact match {value}; shallow 95.10; deep 40.23."), kind: BlockKind::Body }] },
+            ],
+            ..Default::default()
+        };
+        passages
+            .replace_for_paper(paper, chunk(&doc, &ChunkConfig::default())?)
+            .await?;
+        papers.set_status(paper, PaperStatus::Ready, None).await?;
+        ids.push(paper);
+    }
+    let retriever = Retriever::new(
+        db,
+        Arc::new(HashEmbedder),
+        RetrievalConfig {
+            top_n: 4,
+            ..RetrievalConfig::default()
+        },
+    );
+    let query = "Compare CedarNet, Juniper, Aspen, and Birch. What evidence do they report for nested fractions? Include the benchmark and metric.";
+    let result = retriever.retrieve(topic, &[], query).await?;
+    let found = hits(&result);
+    assert_eq!(
+        found.iter().map(|hit| hit.paper_id).collect::<Vec<_>>(),
+        ids
+    );
+    assert!(
+        found
+            .iter()
+            .all(|hit| hit.page_start == 2 && hit.text.contains("Exact match"))
+    );
+    let fixed = retriever.retrieve(topic, &ids[..2], query).await?;
+    assert_eq!(
+        hits(&fixed)
+            .iter()
+            .map(|hit| hit.paper_id)
+            .collect::<HashSet<_>>(),
+        ids[..2].iter().copied().collect()
+    );
+    Ok(())
+}
+
 const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/grounding/transformers"

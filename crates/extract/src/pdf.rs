@@ -202,7 +202,7 @@ pub struct ExtractedDocument {
     pub page_count: u32,
     /// All pages, including those without text.
     pub pages: Vec<ExtractedPage>,
-    /// Last bibliography heading, marking the reference section through EOF.
+    /// Last bibliography heading. A subsequent appendix or other section can end it.
     pub reference_start: Option<BlockRef>,
 }
 

@@ -68,7 +68,9 @@ pub fn reference_text(doc: &ExtractedDocument) -> Option<String> {
     found.then_some(text)
 }
 
-fn ends_section(text: &str) -> bool {
+/// Whether an extracted heading closes the bibliography and resumes source text.
+#[must_use]
+pub fn ends_section(text: &str) -> bool {
     let mut words = text.split_whitespace();
     let first = words.next().unwrap_or_default();
     let numbered = first.starts_with(|c: char| c.is_ascii_digit())

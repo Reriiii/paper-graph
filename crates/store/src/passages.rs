@@ -82,6 +82,43 @@ impl PassageRepo {
         Self { db }
     }
 
+    /// Restore indexed body passages after an appendix heading without changing their IDs.
+    ///
+    /// # Errors
+    /// Returns a storage error if the boundary overlaps a passage or a write fails.
+    pub async fn restore_appendix(
+        &self,
+        paper: PaperId,
+        start: i64,
+        heading: String,
+    ) -> Result<usize, StoreError> {
+        self.db.call(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM passage JOIN paper ON paper.id=passage.paper_id
+                    WHERE paper_id=?1 AND char_start=?2 AND section=?3 AND paper.status='ready')",
+                params![paper.get(),start,heading], |row| row.get::<_,bool>(0),
+            )? {
+                return Err(StoreError::NotFound { entity: "indexed appendix heading on a ready paper" });
+            }
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM passage WHERE paper_id=?1 AND in_references=1 AND char_start<?2 AND char_end>?2)",
+                params![paper.get(),start], |row| row.get::<_,bool>(0),
+            )? {
+                return Err(StoreError::Corrupt { what: "a passage crosses the appendix boundary".into() });
+            }
+            let changed = tx.execute(
+                "UPDATE passage SET in_references=0 WHERE paper_id=?1 AND in_references=1 AND char_start>=?2",
+                params![paper.get(),start],
+            )?;
+            if changed > 0 {
+                crate::connections::mark_paper_graph_dirty(&tx,paper)?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        }).await
+    }
+
     /// Replaces a paper's passage batch atomically and returns new IDs in ordinal order.
     ///
     /// Accepts up to [`MAX_PASSAGES_PER_PAPER`] passages. Ordinals must be unique
@@ -523,6 +560,59 @@ mod tests {
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             })
             .await
+    }
+
+    #[tokio::test]
+    async fn appendix_repair_preserves_ids_and_bibliography() -> Result<(), StoreError> {
+        let repo = test_repo().await?;
+        let reference = NewPassage {
+            is_reference: true,
+            section: Some("References".into()),
+            ..passage(0, "Bibliography entry")
+        };
+        let appendix = NewPassage {
+            is_reference: true,
+            section: Some("Appendix A".into()),
+            char_start: 52,
+            char_end: 99,
+            ..passage(1, "Appendix evidence")
+        };
+        let ids = repo
+            .replace_for_paper(PAPER, vec![reference, appendix])
+            .await?;
+        assert!(
+            repo.restore_appendix(PAPER, 52, "Appendix A".into())
+                .await
+                .is_err()
+        );
+        crate::papers::PaperRepo::new(repo.db.clone())
+            .set_status(PAPER, domain::enums::PaperStatus::Ready, None)
+            .await?;
+        assert!(
+            repo.restore_appendix(PAPER, 52, "Wrong heading".into())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            repo.restore_appendix(PAPER, 52, "Appendix A".into())
+                .await?,
+            1
+        );
+        assert_eq!(
+            repo.restore_appendix(PAPER, 52, "Appendix A".into())
+                .await?,
+            0
+        );
+        let updated = repo.get_many(&ids).await?;
+        assert_eq!(
+            updated
+                .iter()
+                .map(|passage| passage.is_reference)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert_eq!(fts_matches(&repo, "evidence").await?, ids[1..]);
+        Ok(())
     }
 
     #[tokio::test]

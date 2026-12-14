@@ -9,6 +9,9 @@ const INSTRUCTIONS: &str = "Answer the question using only the supplied sources.
     Use the conversation only to understand the question. Previous source numbers are obsolete. \
     Cite each factual claim with the current source IDs, for example [S1] or [S1, S4]. \
     Separate paragraphs with a blank line and cite at least one source in every paragraph. \
+    For comparisons, give dataset, metric and result together when a cited passage supports all three. \
+    Use nearby supplied passages to interpret a table only when its headings and values can be associated reliably. \
+    State the evidence gap for an unsupported paper, metric or example. Do not infer that the full paper omits it. \
     If the sources are insufficient, return exactly NOT_FOUND and nothing else.";
 
 const MAX_SOURCES: usize = 10;

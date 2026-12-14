@@ -201,14 +201,20 @@ impl Retriever {
         let mut config = self.config.clone();
         let filter = CandidateFilter::new(topic, scope, None, None);
         let expression = match_expression(query);
-        let expansion = use_graph.then(|| (query.to_owned(), scope.to_vec()));
+        let query = query.to_owned();
+        let scope = scope.to_vec();
         let (ranked, assisted, comparison_papers) = self.db.call(move |conn| {
             let tx = conn.transaction()?;
             let vector = vector.as_deref();
             let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
+            let focused = focus_comparison(&tx, topic, &scope, &query, vector, &config, &mut ranked)?;
             let mut assisted = false;
-            let mut comparison_papers = None;
-            if let Some((query, scope)) = expansion {
+            let mut comparison_papers = if use_graph && focused {
+                <[PaperId; 2]>::try_from(scope.as_slice()).ok()
+            } else {
+                None
+            };
+            if use_graph && !focused {
                 // Only the first ten passages can be used in the answer prompt.
                 const ANSWER_LIMIT: usize = 10;
                 config.top_n = config.top_n.min(ANSWER_LIMIT);
@@ -451,6 +457,247 @@ fn named_anchor<'a>(
         .take(3)
         .map(|(paper, _, _)| *paper)
         .collect()
+}
+
+// Use one shared embedding and diversify only detailed comparisons. Ordinary factual
+// questions and the relationship pilot keep their original ranking signals.
+fn focus_comparison(
+    db: &Connection,
+    topic: TopicId,
+    scope: &[PaperId],
+    query: &str,
+    vector: Option<&[f32]>,
+    config: &RetrievalConfig,
+    ranked: &mut RankedPassages,
+) -> Result<bool, StoreError> {
+    const DETAIL: &[&str] = &[
+        "benchmark",
+        "dataset",
+        "datasets",
+        "errors",
+        "evidence",
+        "findings",
+        "metric",
+        "metrics",
+        "results",
+        "table",
+        "tables",
+    ];
+    let words: Vec<_> = terms(query).take(256).map(str::to_lowercase).collect();
+    if !words.iter().any(|word| COMPARISON.contains(&word.as_str()))
+        || !words.iter().any(|word| DETAIL.contains(&word.as_str()))
+    {
+        return Ok(false);
+    }
+    let papers = ready_body_papers(db, topic, (!scope.is_empty()).then_some(scope))?;
+    let query = query.to_lowercase();
+    let named = comparison_targets(&query, &words, &papers);
+    let targets: Vec<_> = if (2..=4).contains(&scope.len()) && papers.len() == scope.len() {
+        papers.iter().collect()
+    } else {
+        named
+    };
+    let limit = config.top_n.min(10);
+    if !(2..=4).contains(&targets.len()) || targets.len() > limit {
+        return Ok(false);
+    }
+    let title_terms: HashSet<_> = targets
+        .iter()
+        .flat_map(|p| terms(&p.title).map(str::to_lowercase))
+        .collect();
+    let mut content: Vec<_> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|term| {
+            term.len() > 2
+                && !STOP.contains(term)
+                && !COMPARISON.contains(term)
+                && !DETAIL.contains(term)
+                && !title_terms.contains(*term)
+                && ![
+                    "across",
+                    "each",
+                    "flag",
+                    "look",
+                    "name",
+                    "paper",
+                    "papers",
+                    "report",
+                    "reported",
+                    "separately",
+                    "shows",
+                    "start",
+                    "studies",
+                    "study",
+                    "then",
+                    "these",
+                ]
+                .contains(term)
+        })
+        .collect();
+    content.sort_unstable();
+    content.dedup();
+    if content.is_empty() {
+        return Ok(false);
+    }
+    if content
+        .iter()
+        .any(|term| matches!(*term, "nested" | "nesting" | "structure" | "structural"))
+    {
+        content.extend([
+            "nesting",
+            "nested",
+            "structure",
+            "structural",
+            "complex",
+            "complexity",
+        ]);
+    }
+    let expression = match_expression(&content.join(" "));
+    let results_expression =
+        match_expression("table figure accuracy performance benchmark metric test results");
+    let mut per_paper = Vec::new();
+    let mut search = config.clone();
+    search.top_n = 20;
+    for target in targets {
+        let filter = CandidateFilter::new(topic, &[target.id], None, None);
+        let mut evidence = rank_in_snapshot(db, &filter, &expression, vector, &search)?.passages;
+        evidence.retain(|hit| {
+            hit.fts_rank.is_some()
+                || hit
+                    .cosine
+                    .is_some_and(|score| f64::from(score) >= config.refusal_threshold)
+        });
+        let mut known: HashSet<_> = evidence.iter().map(|hit| hit.passage_id).collect();
+        evidence.extend(
+            rank_in_snapshot(db, &filter, &results_expression, None, &search)?
+                .passages
+                .into_iter()
+                .filter(|hit| {
+                    result_signals(hit) >= 2
+                        && overlaps_question(hit, &content)
+                        && known.insert(hit.passage_id)
+                }),
+        );
+        evidence.sort_by_cached_key(|hit| {
+            std::cmp::Reverse((result_signals(hit), question_overlap(hit, &content)))
+        });
+        per_paper.push(evidence.into_iter());
+    }
+    if per_paper
+        .iter()
+        .filter(|papers| !papers.as_slice().is_empty())
+        .count()
+        < 2
+    {
+        return Ok(false);
+    }
+    let mut passages = Vec::with_capacity(limit);
+    while passages.len() < limit {
+        let previous = passages.len();
+        let remaining = limit - previous;
+        passages.extend(
+            per_paper
+                .iter_mut()
+                .filter_map(Iterator::next)
+                .take(remaining),
+        );
+        if passages.len() == previous {
+            break;
+        }
+    }
+    ranked.has_keywords = passages.iter().any(|hit| hit.fts_rank.is_some());
+    ranked.best_cosine = passages
+        .iter()
+        .filter_map(|hit| hit.cosine)
+        .max_by(f32::total_cmp);
+    ranked.passages = passages;
+    Ok(true)
+}
+
+fn overlaps_question(hit: &RetrievedPassage, query_terms: &[&str]) -> bool {
+    question_overlap(hit, query_terms) > 0
+}
+
+fn question_overlap(hit: &RetrievedPassage, query_terms: &[&str]) -> usize {
+    terms(&hit.text)
+        .map(str::to_lowercase)
+        .filter(|word| query_terms.contains(&word.as_str()))
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+fn comparison_targets<'a>(
+    query: &str,
+    words: &[String],
+    papers: &'a [ReadyBodyPaper],
+) -> Vec<&'a ReadyBodyPaper> {
+    papers
+        .iter()
+        .filter(|paper| {
+            let title: Vec<_> = terms(&paper.title).map(str::to_lowercase).collect();
+            let has_id = [&paper.doi, &paper.arxiv_id, &paper.openalex_id]
+                .into_iter()
+                .flatten()
+                .any(|id| has_identifier(query, id));
+            let prefix = paper.title.split_once(':').map(|(prefix, _)| prefix);
+            has_id
+                || contiguous(words, &title)
+                || prefix.is_some_and(|prefix| {
+                    let alias: Vec<_> = terms(prefix).map(str::to_lowercase).collect();
+                    let distinctive = alias.len() >= 2
+                        || (prefix.len() >= 4
+                            && prefix.bytes().any(|letter| letter.is_ascii_uppercase()));
+                    distinctive
+                        && contiguous(words, &alias)
+                        && !papers.iter().any(|other| {
+                            other.id != paper.id
+                                && other
+                                    .title
+                                    .split_once(':')
+                                    .is_some_and(|(other, _)| other.eq_ignore_ascii_case(prefix))
+                        })
+                })
+        })
+        .collect()
+}
+
+fn result_signals(hit: &RetrievedPassage) -> u8 {
+    let section = hit
+        .section
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let result_section = [
+        "result",
+        "evaluation",
+        "benchmark",
+        "appendix",
+        "experiment",
+        "ablation",
+        "comparison",
+    ]
+    .iter()
+    .any(|name| section.contains(name));
+    let text = hit.text.to_ascii_lowercase();
+    let measurements = text
+        .split_whitespace()
+        .filter(|word| {
+            let word = word.trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
+            word.split_once('.').is_some_and(|(a, b)| {
+                !a.is_empty()
+                    && a.bytes().all(|byte| byte.is_ascii_digit())
+                    && b.len() >= 2
+                    && b.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+        .take(8)
+        .count();
+    let table_or_figure = text.contains("table ") || text.contains("figure ");
+    u8::from(result_section)
+        + u8::from(measurements >= 3)
+        + u8::from(table_or_figure)
+        + u8::from(table_or_figure && measurements >= 8)
 }
 
 fn expand_graph(
