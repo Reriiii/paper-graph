@@ -1,11 +1,11 @@
 //! SVG viewport with pointer panning, zoom, and drag-to-pin.
 use domain::{
-    dto::{GraphNode, GraphView},
+    dto::{GraphEdge, GraphNode, GraphView},
     enums::ConnectionKind,
     ids::{ConnectionId, PaperId},
 };
 use leptos::{ev, html, prelude::*};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::icon::{Glyph, Icon};
 
@@ -68,17 +68,32 @@ impl Drag {
     }
 }
 
-fn radius(n: &GraphNode) -> f64 {
-    9. + (f64::from(n.degree).sqrt() * 3.2).min(16.)
+fn citing_papers(edges: &[GraphEdge]) -> HashMap<PaperId, HashSet<PaperId>> {
+    let mut incoming = HashMap::new();
+    for edge in edges {
+        if edge.kind == ConnectionKind::Cites && edge.from != edge.to {
+            incoming
+                .entry(edge.to)
+                .or_insert_with(HashSet::new)
+                .insert(edge.from);
+        }
+    }
+    incoming
 }
 
-fn path(from: &GraphNode, to: &GraphNode, bend: f64) -> String {
+fn radius(cited_by: usize) -> f64 {
+    // Keep uncited nodes selectable and taper growth for highly cited papers.
+    let count = cited_by as f64;
+    12. + 24. * (count / (count + 6.)).sqrt()
+}
+
+fn path(from: &GraphNode, to: &GraphNode, bend: f64, target_radius: f64) -> String {
     let dx = to.x - from.x;
     let dy = to.y - from.y;
     let len = dx.hypot(dy).max(1.);
     let cx = (from.x + to.x) * 0.5 - dy * bend / len;
     let cy = (from.y + to.y) * 0.5 + dx * bend / len;
-    let scale = (radius(to) + 3.) / (cx - to.x).hypot(cy - to.y).max(1.);
+    let scale = (target_radius + 3.) / (cx - to.x).hypot(cy - to.y).max(1.);
     let x = to.x + (cx - to.x) * scale;
     let y = to.y + (cy - to.y) * scale;
     format!("M {} {} Q {cx} {cy} {x} {y}", from.x, from.y)
@@ -140,6 +155,8 @@ pub(crate) fn GraphSvg(
             scale,
         }));
     };
+    let incoming = citing_papers(&graph.edges);
+    let cited_by = |id: PaperId| incoming.get(&id).map_or(0, HashSet::len);
     let nodes: HashMap<_, _> = graph.nodes.iter().map(|n| (n.paper_id, n)).collect();
     let edges=graph.edges.into_iter().filter_map(|edge|{
         let a=nodes.get(&edge.from)?;
@@ -149,7 +166,7 @@ pub(crate) fn GraphSvg(
             ConnectionKind::Similar=>0.,
             ConnectionKind::Manual=>-34.,
         };
-        let d=path(a,b,bend);
+        let d=path(a,b,bend,radius(cited_by(b.paper_id)));
         let label=format!("{} · {} · {}",a.title,edge.label.as_str(),b.title);
         let selection=Some(Selection::Edge(edge.id));
         Some(view!{
@@ -169,8 +186,9 @@ pub(crate) fn GraphSvg(
         let id=n.paper_id;
         let selection=Some(Selection::Paper(id));
         let (x,y)=(n.x,n.y);
-        let r=radius(&n);
-        let title=format!("{} · {} connections",n.title,n.degree);
+        let count=cited_by(id);
+        let r=radius(count);
+        let title=format!("{} · Cited by {count} · {} connections",n.title,n.degree);
         let short=move || {
             let mut label:String=n.title.chars().take(label_limits.get().0).collect();
             if label.len()<n.title.len(){label.push('…')}
@@ -188,7 +206,7 @@ pub(crate) fn GraphSvg(
                 on:keydown=move|e|if e.key()=="Enter"{selected.set(selection)}>
                 <title>{title.clone()}</title>
                 <circle r=r/>
-                <text y="4" text-anchor="middle" class="node-degree">{n.degree}</text>
+                <text y="4" text-anchor="middle" class="node-citations">{count}</text>
                 <text class="node-label" text-anchor="middle"
                     transform=move || {
                         let scale = label_scale.get();
@@ -242,4 +260,38 @@ pub(crate) fn GraphSvg(
             </svg>
         </div>
     }.into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::{enums::ConnectionOrigin, values::ConnectionLabel};
+
+    #[test]
+    fn size_counts_distinct_citing_papers_only() -> Result<(), Box<dyn std::error::Error>> {
+        let label = ConnectionLabel::new("citation")?;
+        let edge = |from, to, kind| GraphEdge {
+            id: ConnectionId::new(from),
+            kind,
+            from: PaperId::new(from),
+            to: PaperId::new(to),
+            directed: true,
+            label: label.clone(),
+            origin: ConnectionOrigin::Auto,
+        };
+        let counts = citing_papers(&[
+            edge(1, 2, ConnectionKind::Cites),
+            edge(1, 2, ConnectionKind::Cites),
+            edge(3, 2, ConnectionKind::Cites),
+            edge(2, 3, ConnectionKind::Cites),
+            edge(4, 2, ConnectionKind::Similar),
+            edge(4, 1, ConnectionKind::Manual),
+        ]);
+        assert!(!counts.contains_key(&PaperId::new(1)));
+        assert_eq!(counts.get(&PaperId::new(2)).map(HashSet::len), Some(2));
+        assert_eq!(counts.get(&PaperId::new(3)).map(HashSet::len), Some(1));
+        assert!(radius(0) > 0. && radius(0) < radius(1) && radius(1) < radius(2));
+        assert!(radius(10) < radius(100) && radius(100) < 36.);
+        Ok(())
+    }
 }

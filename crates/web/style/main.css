@@ -1121,7 +1121,7 @@ body:has(.paper-embedded) :is(.site-header, .skip-link) { display: none; }
 .chat-speaker { display: flex; align-items: center; gap: .4rem; margin-bottom: .48rem; font-size: .8125rem; font-weight: 600; }
 .chat-speaker .brand-mark { width: 1.05rem; height: 1.05rem; }
 .chat-progress { margin: .45rem 0; color: var(--muted); font-size: .82rem; }
-.topic-workspace button.cite-chip, .evidence-number {
+button.cite-chip, .evidence-number {
     scroll-margin-block: 1rem;
     display: inline-grid;
     place-items: center;
@@ -1136,7 +1136,7 @@ body:has(.paper-embedded) :is(.site-header, .skip-link) { display: none; }
     background: #2b2e33;
     color: #d5e6fa;
 }
-.topic-workspace button.cite-chip:hover { background: #434953; }
+button.cite-chip:hover { background: #434953; }
 .topic-workspace button.cite-chip[aria-pressed=true], .workspace-evidence .evidence-number { background: #efd491; color: #362b19; }
 .ask-composer {
     flex: none;
@@ -1196,11 +1196,8 @@ body:has(.paper-embedded) :is(.site-header, .skip-link) { display: none; }
 .answer-preview, .answer-text pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-preview > strong { font-size: .875rem; color: var(--muted); }
 .answer-warning { background: var(--warning-bg); color: var(--warning); padding: .5rem .65rem; border-radius: .375rem; }
-button.cite-chip { display: inline-block; min-block-size: 1.65rem; font-size: .82rem; color: var(--accent); padding: .08em .5em; border-radius: .35em; background: var(--surface-tint); font-weight: 650; }
-.citation-list { display: flex; flex-wrap: wrap; gap: .35rem; margin-block: .6rem; }
-.citation-list:empty { display: none; }
-.citation-link { min-block-size: 2rem; padding: .3rem .55rem; font-size: .8125rem; color: var(--muted); }
-.citation-link:hover { color: var(--ink); }
+.cell-citations { display: inline-flex; flex-wrap: wrap; gap: .25rem; margin-inline-start: .35rem; vertical-align: .1em; }
+.notes-page button.cite-chip { min-inline-size: 1.25rem; min-block-size: 1.25rem; }
 .citation-panel {
     inline-size: min(66rem, calc(100% - 2 * var(--gutter)));
     max-block-size: calc(100dvh - 2rem);
@@ -1287,6 +1284,7 @@ button.cite-chip { display: inline-block; min-block-size: 1.65rem; font-size: .8
 .graph-key svg { width: 1.4rem; height: .8rem; stroke: currentColor; fill: none; stroke-width: 2; }
 .graph-key.similar { color: var(--similar); }
 .graph-key.manual { color: var(--manual); }
+.graph-key.cited-by svg { fill: currentColor; stroke: none; }
 .graph-page > .graph-tools { gap: .65rem 1rem; padding-block: .45rem; border-block: 1px solid var(--border); }
 .graph-tools output { font-variant-numeric: tabular-nums; }
 .graph-tools label { margin-right: auto; }
@@ -1342,7 +1340,7 @@ button.cite-chip { display: inline-block; min-block-size: 1.65rem; font-size: .8
 .graph-node circle { fill: var(--cites); stroke: var(--surface); stroke-width: 2; }
 .graph-node.pinned circle { stroke: #c9771e; stroke-width: 3; }
 .graph-node text { pointer-events: all; font-size: 11px; font-weight: 650; }
-.graph-node .node-degree { fill: var(--canvas); }
+.graph-node .node-citations { fill: var(--canvas); font-variant-numeric: tabular-nums; }
 .graph-node .node-label { font-size: 13px; fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 3; }
 .graph-node.compact:not(:hover, :focus, .active) .node-label { display: none; }
 .graph-node:is(:hover, :focus, .active) circle { fill: var(--selected); stroke-width: 3; }
@@ -1491,7 +1489,7 @@ button.cite-chip { display: inline-block; min-block-size: 1.65rem; font-size: .8
     .graph-tools label { font-size: .8125rem; }
     .graph-viewport { block-size: 48dvh; min-height: 17rem; }
     .graph-node .node-label { font-size: 11px; }
-    .graph-node .node-degree { display: none; }
+    .graph-node .node-citations { display: none; }
     .graph-page > .graph-tools label { flex-basis: 100%; }
     .graph-tools label input[type=range] { width: min(30vw, 7rem); }
     .graph-filters { gap: .55rem; }
@@ -1530,7 +1528,7 @@ button.cite-chip { display: inline-block; min-block-size: 1.65rem; font-size: .8
     .ask-thread { flex: 1; }
 }
 @media (pointer: coarse), (max-width: 48rem) {
-    .topic-workspace button.cite-chip { min-inline-size: 1.5rem; min-block-size: 1.5rem; }
+    .site-main button.cite-chip { min-inline-size: 1.5rem; min-block-size: 1.5rem; }
     .panel-divider { width: 24px; left: calc(var(--left) - 12px); }
     .panel-divider.right { left: auto; right: calc(var(--right) - 12px); }
     .panel-divider::before { inset-inline: 11px; }
@@ -1605,6 +1603,11 @@ button.cite-chip { display: inline-block; min-block-size: 1.65rem; font-size: .8
     .workspace-chat:has(+ .workspace-tools .workspace-evidence) .ask-composer { display: none; }
     .ask-composer { width: min(var(--reading-width), 100% - 1.5rem); margin-bottom: .75rem; }
     .ask-thread { flex: 1; }
+}
+@media (max-width: 23rem) {
+    .graph-page > .graph-tools { column-gap: .6rem; }
+    .graph-key { gap: .2rem; font-size: .75rem; }
+    .graph-key svg { width: 1.1rem; }
 }
 @media (max-height: 26rem) {
     .ask-composer { max-block-size: 48dvh; overflow: auto; margin-block: .25rem .5rem; }

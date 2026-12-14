@@ -193,6 +193,10 @@ fn Explorer(
             <span class="graph-key"><svg aria-hidden="true" viewBox="0 0 24 12"><path d="M1 6h21m-5-5 5 5-5 5"/></svg>"Cites"</span>
             <span class="graph-key similar"><svg aria-hidden="true" viewBox="0 0 24 12"><path stroke-dasharray="6 4" d="M0 6h24"/></svg>"Similar"</span>
             <span class="graph-key manual"><svg aria-hidden="true" viewBox="0 0 24 12"><path d="M0 6h24"/></svg>"Manual"</span>
+            <span class="graph-key cited-by" title="Circle size and number show how many papers in this view cite each paper">
+                <svg aria-hidden="true" viewBox="0 0 24 12"><circle cx="5" cy="6" r="3"/><circle cx="17" cy="6" r="5.5"/></svg>
+                "Cited by"
+            </span>
             {move||focus.get().map(|_|view!{<button on:click=move|_|focus.set(None)>"Show all papers"</button>})}
         </div>
         <div class="graph-layout">

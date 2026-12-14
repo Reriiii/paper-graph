@@ -12,13 +12,8 @@ use domain::{
 use leptos::{ev::MouseEvent, html, prelude::*};
 
 #[component]
-pub fn CitedText(
-    text: String,
-    citations: Vec<CitationView>,
-    #[prop(optional)] inline_only: bool,
-) -> impl IntoView {
+pub fn CitedText(text: String, citations: Vec<CitationView>) -> impl IntoView {
     let reader = Reader::new();
-    let answer = NodeRef::<html::Div>::new();
     let mut marker_labels = BTreeMap::new();
     for citation in &citations {
         marker_labels
@@ -26,16 +21,14 @@ pub fn CitedText(
             .or_insert_with(|| citation_label(citation));
     }
     #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
-    let inline_citations = citations.clone();
-    #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
-    let evidence = use_context::<WorkspaceEvidence>().filter(|_| inline_only);
+    let evidence = use_context::<WorkspaceEvidence>();
 
     view! {
-        <div class="answer-text" node_ref=answer on:click=move |_event| {
+        <div class="answer-text" on:click=move |_event| {
             #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
             if let Some(button) = browser::trigger(&_event)
                 && let Some(marker) = button.get_attribute("data-marker")
-                && let Some(citation) = inline_citations.iter().find(|item| item.marker == marker)
+                && let Some(citation) = citations.iter().find(|item| item.marker == marker)
             {
                 if let Some(evidence) = evidence {
                     evidence.select(citation, button);
@@ -46,7 +39,6 @@ pub fn CitedText(
         }>
             <Markdown text marker_labels/>
         </div>
-        {(!inline_only).then(|| view! { <CitationList citations reader answer/> })}
         <CitationReader reader/>
     }
 }
@@ -176,15 +168,6 @@ pub(crate) fn EvidencePanel(evidence: WorkspaceEvidence, byline: Signal<String>)
     }
 }
 
-#[component]
-pub fn Citations(citations: Vec<CitationView>, #[prop(optional)] claim: String) -> impl IntoView {
-    let reader = Reader::new();
-    view! {
-        <CitationList citations reader claim=claim/>
-        <CitationReader reader/>
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Reader {
     dialog: NodeRef<html::Dialog>,
@@ -242,59 +225,48 @@ impl Reader {
     }
 }
 
+/// Comparison cells carry their own ordered passages, separate from the claim text.
 #[component]
-fn CitationList(
-    citations: Vec<CitationView>,
-    reader: Reader,
-    #[prop(optional)] answer: NodeRef<html::Div>,
-    #[prop(optional)] claim: String,
-) -> impl IntoView {
+pub fn Citations(citations: Vec<CitationView>, claim: String) -> impl IntoView {
+    let reader = Reader::new();
     let mut seen = std::collections::BTreeSet::new();
     let links = citations
         .into_iter()
         .filter(|citation| seen.insert(citation.marker.clone()))
-        .map(|citation| {
-            let label = citation_label(&citation);
-            let short = citation_short_label(&citation);
+        .enumerate()
+        .map(|(index, citation)| {
+            let number = index + 1;
+            let label = format!("Citation {number} · {}", citation_source(&citation));
             let title = label.clone();
             let claim = claim.clone();
             let open = move |event: MouseEvent| {
                 #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
-                {
-                    let context = answer.get_untracked()
-                        .and_then(|answer| browser::first_claim(&answer, &citation.marker))
-                        .or_else(|| (!claim.is_empty()).then(|| claim.clone()));
-                    reader.open(&citation, context, browser::trigger(&event));
-                }
+                reader.open(&citation, Some(claim.clone()), browser::trigger(&event));
                 #[cfg(not(all(target_arch = "wasm32", feature = "hydrate")))]
-                let _ = (&event, &citation, answer, &claim, reader);
+                let _ = (&event, &citation, &claim, reader);
             };
             view! {
-                <button type="button" class="citation-link" aria-label=label title=title on:click=open>{short}</button>
+                <button type="button" class="cite-chip" aria-label=label title=title on:click=open>{number}</button>
             }
         })
         .collect_view();
-    view! { <div class="citation-list">{links}</div> }
-}
-
-fn citation_short_label(citation: &CitationView) -> String {
-    if citation.passage_id.is_none() {
-        format!("{} · Saved excerpt", citation.marker)
-    } else {
-        format!("{} · p. {}", citation.marker, citation.page)
+    view! {
+        <span class="cell-citations">{links}</span>
+        <CitationReader reader/>
     }
 }
 
 fn citation_label(citation: &CitationView) -> String {
+    format!("{} · {}", citation.marker, citation_source(citation))
+}
+
+fn citation_source(citation: &CitationView) -> String {
     let removed = if citation.passage_id.is_none() {
         " · source removed"
     } else {
         ""
     };
-    format!(
-        "{} · {} · p. {}{removed}",
-        citation.marker, citation.paper_title, citation.page
-    )
+    format!("{} · p. {}{removed}", citation.paper_title, citation.page)
 }
 
 #[component]
@@ -451,13 +423,6 @@ mod browser {
         let text = block.dyn_into::<HtmlElement>().ok()?.inner_text();
         (!text.trim().is_empty()).then_some(text)
     }
-
-    pub(super) fn first_claim(answer: &Element, marker: &str) -> Option<String> {
-        let button = answer
-            .query_selector(&format!("button[data-marker='{marker}']"))
-            .ok()??;
-        claim(&button.dyn_into().ok()?)
-    }
 }
 
 #[cfg(test)]
@@ -505,7 +470,6 @@ mod tests {
             page: "1–2".into(),
             quote: "An example passage.".into(),
         };
-        assert_eq!(citation_short_label(&citation), "S4 · p. 1–2");
         assert_eq!(
             citation_label(&citation),
             "S4 · Attention Is All You Need · p. 1–2"
@@ -514,7 +478,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "ssr")]
-    fn inline_only_answers_keep_citation_buttons_without_the_link_list() {
+    fn notes_and_chat_keep_citation_buttons_without_the_link_list() {
         let citation = CitationView {
             marker: "S4".into(),
             paper_id: Some(PaperId::new(1)),
@@ -525,12 +489,34 @@ mod tests {
         };
         let html = Owner::new().with(|| {
             view! {
-                <CitedText text="Claim [S4].".to_owned() citations=vec![citation] inline_only=true/>
+                <CitedText text="Claim [S4].".to_owned() citations=vec![citation]/>
             }
             .to_html()
         });
         assert!(html.contains("data-marker=\"S4\""));
         assert!(html.contains("aria-label=\"S4 · Sample paper · p. 1\">4</button>"));
         assert!(!html.contains("citation-list"));
+    }
+
+    #[test]
+    #[cfg(feature = "ssr")]
+    fn comparison_numbers_distinct_passages_in_cell_order() {
+        let citations = [1, 9, 9, 10]
+            .map(|id| CitationView {
+                marker: format!("S{id}"),
+                paper_id: Some(PaperId::new(1)),
+                passage_id: Some(PassageId::new(id)),
+                paper_title: "Sample".into(),
+                page: id.to_string(),
+                quote: "Evidence".into(),
+            })
+            .to_vec();
+        let html = Owner::new()
+            .with(|| view! { <Citations citations claim="Finding".to_owned()/> }.to_html());
+        assert_eq!(html.matches("class=\"cite-chip\"").count(), 3);
+        for (number, page) in [(1, 1), (2, 9), (3, 10)] {
+            assert!(html.contains(&format!("Citation {number} · Sample · p. {page}")));
+            assert!(html.contains(&format!(">{number}</button>")));
+        }
     }
 }
