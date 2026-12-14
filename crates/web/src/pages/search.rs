@@ -4,10 +4,11 @@ use domain::{
     dto::{CharRange, PaperSummary, SearchHit},
     enums::PaperStatus,
     error::AppError,
-    ids::{PaperId, TopicId},
+    ids::{PaperId, PassageId, TopicId},
     search::{SearchFilter, SearchMode, SearchResponse},
 };
 use leptos::{html, prelude::*};
+use leptos_router::hooks::use_query_map;
 
 use crate::api::{
     library::{PaperFilter, list_papers},
@@ -25,6 +26,7 @@ pub(crate) fn SearchPage() -> impl IntoView {
     view! {
         <section class="search-page">
             <h2>"Search"</h2>
+            <p class="section-description">"Find passages in this topic’s papers and open them in context."</p>
             <For each=move || route_id.get() key=|id| *id let:id>
                 <TopicSearch topic_id=TopicId::new(id)/>
             </For>
@@ -68,18 +70,104 @@ fn TopicSearch(topic_id: TopicId) -> impl IntoView {
 
 #[component]
 fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
+    let keyword_only =
+        use_query_map().with_untracked(|query| query.get_str("mode") == Some("keyword"));
     let query = NodeRef::<html::Input>::new();
     let mode = NodeRef::<html::Select>::new();
     let paper = NodeRef::<html::Select>::new();
     let author = NodeRef::<html::Input>::new();
     let first_year = NodeRef::<html::Input>::new();
     let last_year = NodeRef::<html::Input>::new();
+    let filters = NodeRef::<html::Details>::new();
+    let restored = RwSignal::new(None::<SearchResponse>);
     let form_error = RwSignal::new(None::<AppError>);
     let search_action = Action::new(move |input: &(String, SearchMode, SearchFilter)| {
         let (query, mode, filter) = input.clone();
         async move { search(topic_id, query, mode, filter, RESULT_LIMIT).await }
     });
     let pending = search_action.pending();
+    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+    Effect::new(move |_| {
+        let Some(snapshot) = browser::restore(topic_id) else {
+            return;
+        };
+        let (
+            Some(query),
+            Some(mode),
+            Some(paper),
+            Some(author),
+            Some(first),
+            Some(last),
+            Some(filters),
+        ) = (
+            query.get_untracked(),
+            mode.get_untracked(),
+            paper.get_untracked(),
+            author.get_untracked(),
+            first_year.get_untracked(),
+            last_year.get_untracked(),
+            filters.get_untracked(),
+        )
+        else {
+            return;
+        };
+        query.set_value(&snapshot.query);
+        mode.set_value(&snapshot.mode);
+        paper.set_value(&snapshot.paper);
+        author.set_value(&snapshot.author);
+        first.set_value(&snapshot.first_year);
+        last.set_value(&snapshot.last_year);
+        filters.set_open(snapshot.filters_open);
+        restored.set(Some(snapshot.response));
+        browser::restore_position(snapshot.passage, snapshot.scroll_x, snapshot.scroll_y);
+    });
+    let save_result_position = Callback::new(move |_passage: PassageId| {
+        #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+        {
+            let (
+                Some(query),
+                Some(mode),
+                Some(paper),
+                Some(author),
+                Some(first),
+                Some(last),
+                Some(filters),
+            ) = (
+                query.get_untracked(),
+                mode.get_untracked(),
+                paper.get_untracked(),
+                author.get_untracked(),
+                first_year.get_untracked(),
+                last_year.get_untracked(),
+                filters.get_untracked(),
+            )
+            else {
+                return;
+            };
+            let Some(response) = search_action
+                .value()
+                .get_untracked()
+                .and_then(Result::ok)
+                .or_else(|| restored.get_untracked())
+            else {
+                return;
+            };
+            browser::save(browser::Snapshot {
+                topic: topic_id,
+                query: query.value(),
+                mode: mode.value(),
+                paper: paper.value(),
+                author: author.value(),
+                first_year: first.value(),
+                last_year: last.value(),
+                filters_open: filters.open(),
+                response,
+                passage: _passage,
+                scroll_x: window().scroll_x().unwrap_or_default(),
+                scroll_y: window().scroll_y().unwrap_or_default(),
+            });
+        }
+    });
     let options = papers
         .into_iter()
         .map(|paper| view! { <option value=paper.id.to_string()>{paper.title}</option> })
@@ -106,6 +194,7 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
                 year_range,
             };
             form_error.set(None);
+            restored.set(None);
             search_action.dispatch((
                 query.value(),
                 if mode.value() == "Keyword" { SearchMode::Keyword } else { SearchMode::Hybrid },
@@ -121,26 +210,28 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
                 <label>
                     "Mode"
                     <select node_ref=mode>
-                        <option value="Hybrid">"Hybrid"</option>
-                        <option value="Keyword">"Keyword"</option>
+                        <option value="Hybrid" selected=!keyword_only>"Keyword + semantic"</option>
+                        <option value="Keyword" selected=keyword_only>"Keyword only"</option>
                     </select>
                 </label>
                 <button type="submit" disabled=move || pending.get()>"Search"</button>
             </div>
             <p id="search-phrase-hint" class="search-location">"Use quotation marks to search for an exact phrase."</p>
-            <fieldset class="search-filters">
-                <legend>"Filters"</legend>
-                <label>
-                    "Paper"
-                    <select node_ref=paper>
-                        <option value="">"All papers"</option>
-                        {options}
-                    </select>
-                </label>
-                <label>"Author name starts with" <input type="text" node_ref=author/></label>
-                <label>"From year" <input type="number" step="1" node_ref=first_year/></label>
-                <label>"To year" <input type="number" step="1" node_ref=last_year/></label>
-            </fieldset>
+            <details class="search-options" node_ref=filters>
+                <summary>"Filters"</summary>
+                <fieldset class="search-filters" aria-label="Filter matching passages">
+                    <label>
+                        "Paper"
+                        <select node_ref=paper>
+                            <option value="">"All papers"</option>
+                            {options}
+                        </select>
+                    </label>
+                    <label>"Author name starts with" <input type="text" node_ref=author/></label>
+                    <label>"From year" <input type="number" step="1" node_ref=first_year/></label>
+                    <label>"To year" <input type="number" step="1" node_ref=last_year/></label>
+                </fieldset>
+            </details>
         </form>
         <div aria-live="polite" aria-busy=move || if pending.get() { "true" } else { "false" }>
             {move || if let Some(error) = form_error.get() {
@@ -149,9 +240,11 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
                 view! { <p role="status">"Searching…"</p> }.into_any()
             } else {
                 match search_action.value().get() {
-                    Some(Ok(response)) => view! { <SearchResults response/> }.into_any(),
+                    Some(Ok(response)) => view! { <SearchResults response on_open=save_result_position/> }.into_any(),
                     Some(Err(error)) => view! { <p role="alert">{error.to_string()}</p> }.into_any(),
-                    None => ().into_any(),
+                    None => restored.get().map(|response| view! {
+                        <SearchResults response on_open=save_result_position/>
+                    }).into_any(),
                 }
             }}
         </div>
@@ -182,13 +275,64 @@ fn parse_year_range(first: &str, last: &str) -> Result<Option<(i32, i32)>, AppEr
     Ok(Some((first, last)))
 }
 
+#[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+mod browser {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+    use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::{FocusOptions, HtmlElement};
+
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct Snapshot {
+        pub topic: TopicId,
+        pub query: String,
+        pub mode: String,
+        pub paper: String,
+        pub author: String,
+        pub first_year: String,
+        pub last_year: String,
+        pub filters_open: bool,
+        pub response: SearchResponse,
+        pub passage: PassageId,
+        pub scroll_x: f64,
+        pub scroll_y: f64,
+    }
+
+    // Use the individual history entry so Back restores results without model or server work.
+    pub(super) fn save(snapshot: Snapshot) {
+        if let (Ok(history), Ok(data)) = (window().history(), serde_json::to_string(&snapshot)) {
+            let _ = history.replace_state(&JsValue::from_str(&data), "");
+        }
+    }
+
+    pub(super) fn restore(topic: TopicId) -> Option<Snapshot> {
+        let json = window().history().ok()?.state().ok()?.as_string()?;
+        let snapshot = serde_json::from_str::<Snapshot>(&json).ok()?;
+        (snapshot.topic == topic).then_some(snapshot)
+    }
+
+    pub(super) fn restore_position(passage: PassageId, x: f64, y: f64) {
+        request_animation_frame(move || {
+            if let Some(link) = document()
+                .get_element_by_id(&format!("search-result-{passage}"))
+                .and_then(|link| link.dyn_into::<HtmlElement>().ok())
+            {
+                let options = FocusOptions::new();
+                options.set_prevent_scroll(true);
+                let _ = link.focus_with_options(&options);
+                window().scroll_to_with_x_and_y(x, y);
+            }
+        });
+    }
+}
+
 #[component]
-fn SearchResults(response: SearchResponse) -> impl IntoView {
+fn SearchResults(response: SearchResponse, on_open: Callback<PassageId>) -> impl IntoView {
     let empty = response.hits.is_empty();
     let hits = response
         .hits
         .into_iter()
-        .map(|hit| view! { <PassageResult hit/> })
+        .map(|hit| view! { <PassageResult hit on_open/> })
         .collect_view();
     view! {
         {response.degraded.then(|| view! {
@@ -203,7 +347,11 @@ fn SearchResults(response: SearchResponse) -> impl IntoView {
 }
 
 #[component]
-fn PassageResult(hit: SearchHit) -> impl IntoView {
+fn PassageResult(
+    hit: SearchHit,
+    #[prop(optional)] on_open: Option<Callback<PassageId>>,
+) -> impl IntoView {
+    let passage = hit.passage_id;
     let href = format!("/papers/{}?passage={}", hit.paper_id, hit.passage_id);
     let location = hit.section.map_or_else(
         || format!("Page {}", hit.page_start),
@@ -211,7 +359,14 @@ fn PassageResult(hit: SearchHit) -> impl IntoView {
     );
     view! {
         <li>
-            <h3><a href=href>{hit.paper_title}</a></h3>
+            <h3><a id=format!("search-result-{passage}") href=href on:click=move |event| {
+                if !event.default_prevented()
+                    && !event.alt_key() && !event.ctrl_key() && !event.meta_key() && !event.shift_key()
+                    && let Some(on_open) = on_open
+                {
+                    on_open.run(passage);
+                }
+            }>{hit.paper_title}</a></h3>
             <p class="search-location">{location}</p>
             <p class="search-snippet">{highlighted_text(&hit.snippet, hit.highlights)}</p>
         </li>

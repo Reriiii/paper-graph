@@ -66,6 +66,125 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn ask_places_the_mobile_switcher_before_the_thread_and_desktop_history_after() -> TestResult
+{
+    let app = TestApp::builder().build()?;
+    let (topic, _) = seed(&app).await?;
+    let response = app.get(&format!("/topics/{topic}/ask")).await?;
+    let html = response.text()?;
+    let (_, switcher) = html
+        .split_once("class=\"ask-switcher\"")
+        .ok_or("missing mobile conversation switcher")?;
+    let (switcher, _) = switcher
+        .split_once("class=\"ask-thread\"")
+        .ok_or("mobile switcher should precede the thread")?;
+    assert!(switcher.contains("<summary>"));
+    assert!(switcher.contains("New conversation"));
+    let (conversation, history) = html
+        .split_once("class=\"ask-history\"")
+        .ok_or("missing conversation history")?;
+    assert!(conversation.contains("<textarea"));
+    assert!(conversation.contains("Ask question"));
+    assert!(history.contains("New conversation"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ask_without_a_key_offers_drafting_keyword_search_and_setup() -> TestResult {
+    let app = TestApp::builder().openai_key_configured(false).build()?;
+    let (topic, _) = seed(&app).await?;
+    let response = app.get(&format!("/topics/{topic}/ask")).await?;
+    let page = response.text()?;
+    let (_, composer) = page
+        .split_once("<form class=\"ask-composer\"")
+        .ok_or("missing Ask composer")?;
+    let (composer, _) = composer.split_once("</form>").ok_or("missing form end")?;
+    let (_, textarea) = composer.split_once("<textarea").ok_or("missing question")?;
+    let (textarea, _) = textarea.split_once('>').ok_or("missing textarea tag end")?;
+    assert!(!textarea.contains("disabled"));
+    let (before_submit, _) = composer
+        .split_once(">Ask question</button>")
+        .ok_or("missing question submit button")?;
+    let (_, submit) = before_submit
+        .rsplit_once("<button")
+        .ok_or("missing submit tag")?;
+    assert!(submit.contains("disabled"));
+    assert!(submit.contains("aria-describedby=\"ask-key-required\""));
+    assert!(composer.contains("Add an OpenAI API key to send questions."));
+    assert!(!page.contains("OpenAI key not configured"));
+
+    let search_url = format!("/topics/{topic}/search?mode=keyword");
+    assert!(composer.contains(&format!("href=\"{search_url}\"")));
+    assert!(composer.contains("href=\"/settings#openai-setup\""));
+    let search = app.get(&search_url).await?;
+    assert!(
+        search
+            .text()?
+            .contains("<option value=\"Keyword\" selected")
+    );
+    let settings = app.get("/settings").await?;
+    let settings = settings.text()?;
+    assert!(settings.contains("id=\"openai-setup\""));
+    assert!(settings.contains("<code>OPENAI_API_KEY</code>"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ask_uses_and_meters_the_selected_model_for_one_question() -> TestResult {
+    let app = TestApp::builder()
+        .metered(true)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_stream(["Selected model [S1]"])
+                .with_stream(["Default model [S1]"]),
+        )
+        .build()?;
+    let (topic, _) = seed(&app).await?;
+
+    let page = app.get(&format!("/topics/{topic}/ask")).await?;
+    let html = page.text()?;
+    assert!(!html.contains("ask-key-required"));
+    for model in domain::settings::ASK_MODELS {
+        assert!(html.contains(model.label), "missing {}", model.label);
+    }
+
+    let invalid = events(
+        &app,
+        json!({"topic_id": topic, "question": "solar", "model": "unknown"}),
+    )
+    .await?;
+    assert!(matches!(
+        invalid.as_slice(),
+        [AnswerEvent::Failed {
+            error: AppError::Validation { .. }
+        }]
+    ));
+    assert!(app.stub_model.requests().is_empty());
+
+    for model in [Some("gpt-6.3-astra"), None] {
+        let stream = events(
+            &app,
+            json!({"topic_id": topic, "question": "solar", "model": model}),
+        )
+        .await?;
+        assert!(matches!(
+            stream.last(),
+            Some(AnswerEvent::Completed {
+                outcome: Outcome::Answered,
+                ..
+            })
+        ));
+    }
+    let calls = app.stub_model.requests();
+    let models: Vec<_> = calls
+        .iter()
+        .map(|call| call.request.context.model.as_str())
+        .collect();
+    assert_eq!(models, ["gpt-6.3-astra", "gpt-6-luna"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn scope_stream_validation_and_deleted_sources() -> TestResult {
     let app = TestApp::builder()
         .stub_model(

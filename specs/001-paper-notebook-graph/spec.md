@@ -161,6 +161,13 @@ papers, and check every cited statement against the source passages.
 
 ## Requirements *(mandatory)*
 
+### Workspace presentation
+
+- Show the saved topic name on every topic tab and provide a direct route back to the topic list.
+- Keep the library's title and status filters next to the paper list. Show how many papers match, keep add-paper controls within reach, and tuck maintenance actions behind a labeled disclosure.
+- Let users reach both topic creation and paper upload with a keyboard. Keep navigation and forms usable at phone widths and distinguish empty libraries from filters with no matches.
+- In the paper reader, put the abstract and references ahead of topic membership and provide direct links to each reading section. Name the search modes by how they match passages.
+
 ### Functional Requirements
 
 **Topics and library**
@@ -169,6 +176,7 @@ papers, and check every cited statement against the source passages.
 - **FR-002**: Users MUST be able to add papers to a topic by uploading PDF files, one at a time or several at once.
 - **FR-003**: Users MUST be able to add papers by entering a DOI or an arXiv ID. The system MUST fetch the paper's metadata from public scholarly sources, and MUST download the PDF when it is openly available (always for arXiv). When no open PDF exists, the paper MUST be added in a "metadata only" state, and the user prompted to upload the file.
 - **FR-004**: System MUST extract each paper's title, authors, publication year, abstract, and reference list automatically, and let the user correct the metadata. Metadata fetched by identifier is preferred over metadata extracted from the PDF, unless the user has edited it.
+  The upload filename is a provisional display title until processing can resolve the paper's title.
 - **FR-005**: System MUST show each paper's status (processing, ready, metadata only, failed). Failed papers MUST show a plain-language reason and a retry option. "Metadata only" papers appear in the library and the graph, but are excluded from questions, search, and analysis until a file is added.
 - **FR-006**: System MUST detect when an added paper duplicates one already in the workspace (same DOI or arXiv ID, or same file content) and offer to reuse it.
 - **FR-007**: A paper MUST be able to belong to multiple topics while being stored and processed once.
@@ -217,6 +225,7 @@ papers, and check every cited statement against the source passages.
 - **FR-032**: A paper that fails to process MUST NOT affect other papers, the topic, or the running application.
 - **FR-033**: System MUST show the owner how much language-model usage (and its estimated cost) each topic and each operation type has consumed, and MUST let the owner set a spending limit that stops paid operations when reached.
 - **FR-034**: The language model used MUST be configurable by the owner without changing the product.
+  The Ask form offers a shortlist of OpenAI models for the next question, with the configured answer model as the default.
 - **FR-035**: Uploaded papers, extracted text, and conversations MUST be stored only in the owner's workspace. Paper content MUST be sent to the external language-model service only as needed to answer, analyze, or connect papers.
 
 ### Key Entities *(include if feature involves data)*
@@ -258,6 +267,6 @@ papers, and check every cited statement against the source passages.
 - **Language-model service**: OpenAI is the external language-model provider, chosen by the owner. The owner supplies their own API key and pays for usage. The specific model is configurable (FR-034). The owner's note "comport model" is read as "a cost-efficient model, configurable", and the default is a cost-efficient model.
 - **Dependency**: Q&A, analysis, and any connection types that need language understanding depend on the external language-model service being reachable. The library, keyword search, and existing graph keep working without it.
 - **Generated outputs**: Podcast or audio overviews (a NotebookLM feature) are out of scope for this version.
-- **Interface**: Desktop web browser. Mobile layouts are not optimized in this version.
+- **Interface**: Desktop web browser, with the primary workspace flows usable at narrow browser widths.
 - **Retention**: Data is kept until the owner deletes it. Deleting a paper removes its file, text, and derived data.
 - **Answer language**: Answers are in the language of the question.

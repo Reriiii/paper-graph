@@ -83,6 +83,12 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
         <section>
             <h2>"Models and limits"</h2>
             <p>"OpenAI key "{presence(initial.openai_key_configured)}" · OpenAlex key "{presence(initial.openalex_key_configured)}</p>
+            {(!initial.openai_key_configured).then(|| view! {
+                <p id="openai-setup" tabindex="-1">
+                    "Set " <code>"OPENAI_API_KEY"</code> " in the " <code>".env"</code>
+                    " file in the folder where you start Paper Graph, then restart the app."
+                </p>
+            })}
             <p>"Embedding model "{initial.models.embedding_model}" ("{initial.models.embedding_dimensions}" dimensions)"</p>
             <button disabled=move ||check.pending().get() on:click=move |_|{check.dispatch(());}>"Check saved models"</button>
             <p role="status">{move ||check.value().get().map(|result|match result{

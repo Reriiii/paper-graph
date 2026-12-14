@@ -22,7 +22,8 @@ pub(crate) fn ComparisonView(table: ComparisonTable) -> impl IntoView {
                 .into_iter()
                 .map(|cell| match cell {
                     Cell::Cited { text, citations } => {
-                        view! { <td>{text}<Citations citations/></td> }.into_any()
+                        view! { <td>{text.clone()}<Citations citations claim=text/></td> }
+                            .into_any()
                     }
                     Cell::NotReported => {
                         view! { <td class="not-reported">"Not reported"</td> }.into_any()

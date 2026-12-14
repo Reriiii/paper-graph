@@ -49,6 +49,10 @@ similar_top_k = 5           # FR-016
 default_similarity_threshold = 0.55
 ```
 
+The built-in Ask models use the [OpenAI catalog's standard rates](https://developers.openai.com/api/docs/models)
+when a model has no entry in `[prices]`. Add an entry to override its rate. The picker applies to
+the next question and keeps the configured answer model as the default.
+
 Validation on start-up: unknown keys → warning; invalid values → refuse to start, with a message
 naming the key. A missing `OPENAI_API_KEY` doesn't stop start-up: library, keyword search and
-graph work, and Q&A shows "OpenAI key not configured".
+graph work, and the Ask composer explains how to configure the key while keeping drafts editable.

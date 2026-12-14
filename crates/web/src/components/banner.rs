@@ -2,32 +2,37 @@
 
 use crate::api::settings::{get_settings, usage_summary};
 use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
 
-/// Refresh key and budget warnings after an Ask or Notes action completes.
+/// Refresh key and budget status after an Ask or Notes action completes.
+pub(crate) fn paid_status(version: RwSignal<usize>) -> Resource<BannerStatus> {
+    Resource::new_blocking(
+        move || version.get(),
+        |_| async {
+            let (settings, usage) = futures::join!(get_settings(), usage_summary(String::new()));
+            let usage = usage.ok();
+            BannerStatus {
+                openai_key_configured: settings.ok().map(|s| s.openai_key_configured),
+                budget_limit_usd: usage.as_ref().map_or(0.0, |u| u.limit_usd),
+                budget_remaining_usd: usage.and_then(|u| u.remaining_usd),
+                ..BannerStatus::default()
+            }
+        },
+    )
+}
+
 #[component]
 pub(crate) fn PaidStatus(version: RwSignal<usize>) -> impl IntoView {
-    let status = Resource::new_blocking(
-        move || version.get(),
-        |_| async { futures::join!(get_settings(), usage_summary(String::new())) },
-    );
+    let status = paid_status(version);
     view! {
         <Suspense>
-            {move || status.get().map(|(settings, usage)| {
-                let usage = usage.ok();
-                let status = BannerStatus {
-                    openai_key_configured: settings.ok().map(|s| s.openai_key_configured),
-                    models_ok: None,
-                    budget_limit_usd: usage.as_ref().map_or(0.0, |u| u.limit_usd),
-                    budget_remaining_usd: usage.and_then(|u| u.remaining_usd),
-                };
-                view! { <StatusBanner status/> }
-            })}
+            {move || status.get().map(|status| view! { <StatusBanner status/> })}
         </Suspense>
     }
 }
 
 /// The known state of paid features, with an unknown status by default.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct BannerStatus {
     /// Whether the OpenAI API key is configured, when known.
     pub openai_key_configured: Option<bool>,

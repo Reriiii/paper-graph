@@ -87,7 +87,7 @@ impl MetadataResolver {
         }
     }
 
-    /// Use the first successful lookup, then page extraction, then the PDF dictionary.
+    /// Use the first successful lookup, then model extraction, then local PDF metadata.
     /// Missing fields such as abstracts stay absent to preserve a single provenance.
     pub async fn resolve(&self, doc: &ExtractedDocument) -> ResolvedMetadata {
         let (doi, arxiv) = find_identifiers(doc);

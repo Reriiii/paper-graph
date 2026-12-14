@@ -14,6 +14,8 @@ use leptos_router::{
     hooks::{use_location, use_params_map},
 };
 
+use crate::api::library::list_topics;
+
 /// Renders the topic heading and navigation around its selected tab.
 #[component]
 pub(crate) fn TopicPage() -> impl IntoView {
@@ -23,11 +25,43 @@ pub(crate) fn TopicPage() -> impl IntoView {
         <Show when=move || topic_id.get().is_some() fallback=|| view! {
             <MissingPage title="Topic not found"/>
         }>
-            <h1>"Topic " {move || topic_id.get()}</h1>
+            <header class="page-heading topic-heading">
+                <A href="/" exact=true attr:class="back-link">
+                    <span aria-hidden="true">"←"</span> " All topics"
+                </A>
+                <TopicHeading topic_id/>
+            </header>
             <TopicTabs topic_id/>
             <Outlet/>
         </Show>
     }
+}
+
+#[component]
+fn TopicHeading(topic_id: Memo<Option<i64>>) -> impl IntoView {
+    let fallback = move || format!("Topic {}", topic_id.get().unwrap_or_default());
+    #[cfg(feature = "ssr")]
+    if use_context::<crate::server::AppState>().is_none() {
+        return view! { <h1>{fallback}</h1> }.into_any();
+    }
+
+    let topics = Resource::new_blocking(|| (), |()| list_topics());
+    view! {
+        <Suspense fallback=move || view! { <h1>{fallback}</h1> }>
+            {move || topics.with(|result| {
+                let topic = result.as_ref()?.as_ref().ok()?.iter()
+                    .find(|topic| Some(topic.id.get()) == topic_id.get())?;
+                Some((topic.name.to_string(), topic.description.clone()))
+            }).map_or_else(
+                || view! { <h1>{fallback()}</h1> }.into_any(),
+                |(name, description)| view! {
+                    <h1>{name}</h1>
+                    {description.map(|description| view! { <p>{description}</p> })}
+                }.into_any(),
+            )}
+        </Suspense>
+    }
+    .into_any()
 }
 
 #[component]

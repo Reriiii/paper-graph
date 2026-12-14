@@ -47,6 +47,7 @@ wasm-bindgen = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = [
     "DataTransfer", "DragEvent", "File", "FileList", "FormData", "HtmlInputElement",
     "RequestInit", "Response", "Window", "DomRect", "Element", "PointerEvent",
+    "FocusOptions", "History", "HtmlDialogElement", "HtmlDetailsElement", "Storage",
 ] }
 
 [features]

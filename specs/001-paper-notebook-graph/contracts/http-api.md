@@ -58,7 +58,7 @@ Messages are plain language, never stack traces (Principle III).
 |---|---|---|
 | `list_conversations` | `topic_id` | `Vec<ConversationSummary>` |
 | `get_conversation` | `conversation_id` | `Conversation { messages, citations }` |
-| `ask` *(streaming)* | `topic_id, conversation_id?, question, scope_paper_ids?` | stream of `AnswerEvent` (below) |
+| `ask` *(streaming)* | `topic_id, conversation_id?, question, scope_paper_ids?, model?` | stream of `AnswerEvent` (below). `model` accepts a built-in Ask model ID and defaults to the configured answer model. |
 | `delete_conversation` | `conversation_id` | `()` |
 
 ```rust

@@ -7,6 +7,9 @@ use thiserror::Error;
 
 use crate::{ids::PaperId, values::ValueError};
 
+/// Persisted extraction error for a PDF that requires a password.
+pub const ENCRYPTED_PDF_MESSAGE: &str = "The PDF is encrypted. Please upload an unlocked copy.";
+
 /// The upload limit that a file exceeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
