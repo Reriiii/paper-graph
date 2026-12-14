@@ -35,6 +35,32 @@ show OK.
 
 ## Validation scenarios
 
+### Offline browser fixture for the research workflow
+
+```powershell
+cargo leptos build --frontend-only
+$env:LEPTOS_OUTPUT_NAME = 'paper-graph'
+$env:RUSTFLAGS = '--cfg erase_components'
+cargo test -p paper-graph --features ssr --test browser_workflows -- --ignored --nocapture
+```
+
+Run these commands in a dedicated shell. The environment settings match the
+server's hydration output to cargo-leptos's development build. Open the loopback
+Ask URL printed by the test. The workspace uses synthetic data
+and needs no API keys. Open **Compare shaded plots** and use its inline and listed
+citations. Check the highlighted live passage, the saved excerpt for the removed
+source, and focus on opening and closing the reader. Repeat at a narrow viewport.
+Type a draft, switch between both conversations and a new conversation, and
+check that each draft returns. Refresh Ask with a saved conversation open, then
+visit Library and come back to Ask in the same tab. Check that the conversation
+and its draft return both times.
+
+On the topic's Search tab, use **Keyword only** and search for “soil moisture”.
+Open a result near the bottom, then use browser Back. Check the results, filters,
+scroll position, and focused link. In Library, use **Add unlocked PDF** on the
+failed paper and check that it opens the uploader and focuses the file input.
+Stop the fixture server with Ctrl+C.
+
 Use 5–10 open-access papers on one subject (e.g. arXiv papers that cite each other:
 "Attention Is All You Need" `1706.03762`, BERT `1810.04805`, GPT-2/3, T5 `1910.10683`).
 
@@ -59,8 +85,9 @@ Use 5–10 open-access papers on one subject (e.g. arXiv papers that cite each o
 3. Limit the scope to one paper and ask again. Expected: all citations come from that paper.
 4. Reload the page. Expected: the conversation and citations are still there. A follow-up
    ("and how is it trained?") uses the context.
-5. Unset `OPENAI_API_KEY` and restart. Expected: Ask shows "OpenAI key not configured", while
-   the library, keyword search and graph still work.
+5. Unset `OPENAI_API_KEY` and restart. Expected: Ask keeps the question editable and disables
+   sending. The composer links to Keyword only search for the topic and to OpenAI setup in
+   Settings. The library, keyword search and graph still work.
 
 ### V3 – Graph (US3, SC-004, SC-009, SC-010)
 1. Open the graph. Expected: one node per paper, within 3 s. "Cites" arrows go from BERT/T5 to

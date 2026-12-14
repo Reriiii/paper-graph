@@ -18,6 +18,14 @@ child process; **OpenAI** (Responses API + `text-embedding-3-small`) behind trai
 offline stubs for tests; **arXiv / OpenAlex / Crossref** for metadata and references; and a
 self-written force layout rendered as SVG. Decisions and alternatives: [research.md](./research.md).
 
+The workspace redesign uses shared CSS tokens for the navigation rail, typography, forms,
+status labels, focus indicators, and responsive layouts. Leptos resolves the active topic
+heading from the existing topic summaries. At phone widths the rail becomes a top header and
+the library stacks its source controls with the paper list. Native disclosures group occasional
+actions, including paper maintenance and Ask source selection. The existing SSR library test
+also checks saved topic headings and the paper-count and upload controls. Browser validation
+covers desktop and phone layouts and keyboard navigation.
+
 ## Technical Context
 
 **Language/Version**: Rust stable (pin the exact version installed in Setup in `rust-toolchain.toml`), edition 2024. Targets: native (server) and `wasm32-unknown-unknown` (browser).
@@ -50,6 +58,12 @@ Graph fixtures use Tokio, Serde and TOML for offline repository and matching tes
 **Storage**: SQLite file `<data_dir>/paper-graph.db` (entities, FTS5, embedding BLOBs), PDFs in `<data_dir>/files/` named by content hash. See [data-model.md](./data-model.md).
 
 **Testing**: `cargo test --workspace`, offline by default: stub LLM and embedder, recorded scholarly fixtures, grounding/graph/PDF fixture sets, in-process HTTP integration tests. Live-model evals are behind `--features live-eval` (R12).
+
+Upload titles start with the filename and are replaced by resolved bibliographic metadata. When
+identifier lookup and model extraction cannot resolve the title, the PDF worker supplies the
+printed first-page title when it can identify it from the layout, with PDF metadata as a fallback.
+Ask accepts an optional model from the built-in OpenAI catalog for each request. The chosen model
+goes through existing usage metering with built-in rates and local price overrides.
 
 The notebook grounding tests use the workspace's `extract` document types, `ingest` chunker and embedding stage, and Tokio test runtime as development dependencies. This exercises the production indexing path with synthetic Markdown and an in-memory database.
 
@@ -155,6 +169,37 @@ US5 → notebook, web(notes).
 | V | ✅ | Dependency graph acyclic; no service beyond the single binary; lazy similarity descriptions avoid needless calls |
 
 **Result: PASS.** Two native dependencies are justified below. No unresolved NEEDS CLARIFICATION.
+
+### Workspace usability refinement
+
+Use shared graphite and gray tokens, keep the serif headings for topic names and papers, and use
+ruled rows for the topic index. Put paper intake above the collection in a native disclosure that
+starts open for an empty topic. Put the Ask composer before conversation history in reading order,
+with history alongside the conversation on desktop. Check populated and empty topics, keyboard
+focus, and wrapping at desktop and narrow browser widths.
+
+The changes use the existing Leptos components and stylesheet (I and V). They preserve the
+current ingestion, retrieval, and citation contracts (II and III). SSR integration tests cover
+the intake and Ask layout in addition to browser checks of the rendered flows (IV).
+
+### Research workflow follow-up
+
+Use a native citation dialog with the original answer context and the stored passage.
+Give each inline marker the same accessible source label as its listed citation.
+Render extracted pages in the embedded paper view and link to the full paper separately.
+Browser history holds the Search snapshot for its current entry, so Back can restore
+results without issuing another search. Ask saves the active conversation, unsent questions,
+and new-conversation source selection in browser session storage by topic. Restore the
+selection after hydration. Keep the selected draft editable if its conversation cannot
+load, and require the conversation to load before sending.
+On narrow screens, place a native Conversations disclosure before the Ask thread.
+Share the history data and selection actions with the desktop sidebar. After a successful
+selection, close the disclosure and move focus to the thread or new question.
+Use the existing paid-feature status to block Ask submissions when the OpenAI key
+is missing. Keep drafts editable and put the explanation next to the submit action,
+with links to the topic's keyword search mode and local setup instructions.
+Route encrypted-PDF recovery through the existing topic uploader. Verify the citation
+flow using synthetic offline conversations with live and removed passages.
 
 ## Complexity Tracking
 
