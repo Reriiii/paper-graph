@@ -57,6 +57,8 @@ Open the graph from the printed loopback topic URL. Stop the fixture with Ctrl+C
 
 The local Edge walkthrough opened direct evidence in three keyboard activations, displayed both bibliography witnesses, and hid and restored the shared relationship. It verified both comparison citations and the missing-evidence state, selected an unlinked pair, sent a fixed-scope Chat turn, and launched a fresh draft for the same pair after reload. The narrow viewport checks covered an unavailable paper and a missing provider key.
 
+For the keyboard regression, press Enter on a relationship in the paper inspector. Focus should move to the connection heading, and the next Tab should stay in the connection inspector. For the refresh regression, leave a comparison open through a polling interval, then remove one of its papers from the topic in a second tab. An unchanged interval should preserve the comparison. After removal, the graph should drop the paper, label the selected paper unavailable, and clear the comparison and Chat link without a page reload.
+
 ## Retrieval release decision
 
 Use at least 12 preselected, held-out synthetic topic questions with exact evidence anchors. Include direct factual questions, citation and comparison questions, cases with one side unsupported, misleading strong edges, hidden or removed links, out-of-scope or unready papers, and unanswerable questions. Keep the fixture independent from tuning cases.

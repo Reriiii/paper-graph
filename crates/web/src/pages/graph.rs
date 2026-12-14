@@ -3,7 +3,7 @@ use super::use_route_id;
 use crate::{
     api::{
         graph::*,
-        library::{get_paper, update_topic},
+        library::{PaperFilter, get_paper, list_papers, update_topic},
         notes::compare_papers,
     },
     components::{
@@ -100,25 +100,12 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
     let data = Resource::new_blocking(
         move || (filter.get(), change.version().get()),
         move |(filter, _)| async move {
+            let papers = list_papers(topic, PaperFilter::default()).await?;
             let graph = get_graph(topic, filter).await?;
             let hidden = suppressed_connections(topic).await?;
-            Ok::<_, AppError>((graph, hidden))
+            Ok::<_, AppError>((graph, hidden, papers))
         },
     );
-    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
-    Effect::new(move |_| {
-        if let Ok(timer) = set_interval_with_handle(
-            move || {
-                if data.with_untracked(|r|matches!(r,Some(Ok((g,_))) if g.nodes.iter().any(|n|n.status==PaperStatus::Processing))){
-                    data.refetch();
-                    candidates.refetch();
-            }
-            },
-            std::time::Duration::from_secs(4),
-        ) {
-            on_cleanup(move || timer.clear());
-        }
-    });
     let kind = NodeRef::<html::Select>::new();
     let start = NodeRef::<html::Input>::new();
     let end = NodeRef::<html::Input>::new();
@@ -156,7 +143,14 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
             {move||Suspend::new(async move{
                 match data.await {
                     Err(e)=>view!{<p role="alert">{e.to_string()}</p>}.into_any(),
-                    Ok((graph,hidden))=>view!{<Explorer topic graph hidden selected focus pair edit/>}.into_any()
+                    Ok((graph,hidden,_papers))=>{
+                        #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+                        watch_graph_papers(topic, _papers, move || {
+                            candidates.refetch();
+                            data.refetch();
+                        });
+                        view!{<Explorer topic graph hidden selected focus pair edit/>}.into_any()
+                    }
                 }
             })}
         </Suspense>
@@ -169,6 +163,34 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
             })}
         </Suspense>
     }.into_any()
+}
+
+#[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+fn watch_graph_papers(
+    topic: TopicId,
+    snapshot: Vec<domain::dto::PaperSummary>,
+    refresh: impl Fn() + Copy + Send + Sync + 'static,
+) {
+    let snapshot = StoredValue::new(snapshot);
+    let check = Action::new(move |_: &()| async move {
+        if let Ok(current) = list_papers(topic, PaperFilter::default()).await
+            && snapshot.try_with_value(|previous| *previous != current) == Some(true)
+        {
+            refresh();
+        }
+    });
+    let check_once = move || {
+        if check.pending().try_get_untracked() == Some(false) {
+            check.dispatch(());
+        }
+    };
+    Effect::new(move |_| {
+        let listener = window_event_listener(leptos::ev::focus, move |_| check_once());
+        on_cleanup(move || listener.remove());
+        if let Ok(timer) = set_interval_with_handle(check_once, std::time::Duration::from_secs(4)) {
+            on_cleanup(move || timer.clear());
+        }
+    });
 }
 
 #[component]
@@ -192,7 +214,9 @@ fn Explorer(
     let graph = StoredValue::new(graph);
     let visible = Memo::new(move |_| {
         let mut view = graph.get_value();
-        if let Some(center) = focus.get() {
+        if let Some(center) = focus.get()
+            && view.nodes.iter().any(|node| node.paper_id == center)
+        {
             view.edges.retain(|e| e.from == center || e.to == center);
             let neighbors: HashSet<_> = view.edges.iter().flat_map(|e| [e.from, e.to]).collect();
             view.nodes
@@ -378,10 +402,16 @@ fn EdgePanel(
         |expected| get_connection(expected.connection_id, Some(expected)),
     );
     let manual = edge.kind == ConnectionKind::Manual;
-    let heading = format!("{} · {}", edge.label.as_str(), edge.origin.as_str());
+    let title = format!("{} · {}", edge.label.as_str(), edge.origin.as_str());
+    let heading = NodeRef::<html::H3>::new();
+    Effect::new(move |_| {
+        if let Some(heading) = heading.get() {
+            let _ = heading.focus();
+        }
+    });
     let edge = StoredValue::new(edge);
     view! {
-        <h3>{heading}</h3>
+        <h3 node_ref=heading tabindex="-1">{title}</h3>
         <button type="button" on:click=move|_|pair.set([Some(expected.from),Some(expected.to)])>"Select both papers"</button>
         <Suspense fallback=||view!{<p>"Loading evidence…"</p>}>
             {move||Suspend::new(async move{
