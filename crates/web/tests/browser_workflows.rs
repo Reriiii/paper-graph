@@ -1,0 +1,246 @@
+//! Offline data for testing citation reading, history, and upload recovery in a browser.
+
+#![cfg(feature = "ssr")]
+
+mod support;
+
+use domain::{
+    chat::ConversationView,
+    enums::{MessageRole, MetadataSource, Outcome, PaperStatus},
+    error::ENCRYPTED_PDF_MESSAGE,
+    ids::{ConversationId, TopicId},
+    values::TopicName,
+};
+use extract::pdf::{BlockKind, ExtractedDocument, ExtractedPage, TextBlock};
+use store::{
+    conversations::{CitationParent, ConversationRepo, NewCitation},
+    papers::{NewPaper, PaperRepo},
+    passages::{NewPassage, PassageRepo},
+    topics::TopicRepo,
+};
+use support::{TestApp, TestResult, fixtures_dir};
+use tokio::{fs, net::TcpListener};
+
+const CLAIM: &str = "Shaded sampling plots retained more soil moisture.";
+const QUOTE: &str = "The shaded plots retained 18 percent more soil moisture.";
+const REMOVED_CLAIM: &str = "Earlier sampling used a different sensor.";
+const REMOVED_QUOTE: &str = "The pilot survey used a handheld sensor.";
+
+async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
+    let db = &app.state.db;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Soil moisture study")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let title = "Field measurements of soil moisture across shaded and open sampling plots";
+    let paper = papers
+        .insert(NewPaper::new(
+            title,
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, paper).await?;
+    papers.set_status(paper, PaperStatus::Ready, None).await?;
+
+    let pages: Vec<_> = (1..=16)
+        .map(|number| ExtractedPage {
+            number,
+            blocks: vec![TextBlock {
+                text: if number == 1 {
+                    QUOTE.to_owned()
+                } else {
+                    format!("Soil moisture was recorded at sampling station {number}.")
+                },
+                kind: BlockKind::Body,
+            }],
+        })
+        .collect();
+    let mut offset = 0;
+    let passages = pages
+        .iter()
+        .map(|page| {
+            let text = page
+                .blocks
+                .iter()
+                .map(|block| block.text.as_str())
+                .collect::<String>();
+            let start = offset;
+            let end = start + i64::try_from(text.chars().count())?;
+            offset = end + 2;
+            Ok(NewPassage {
+                ordinal: i64::from(page.number) - 1,
+                page_start: i64::from(page.number),
+                page_end: i64::from(page.number),
+                char_start: start,
+                char_end: end,
+                section: None,
+                text,
+                is_reference: false,
+            })
+        })
+        .collect::<Result<Vec<_>, std::num::TryFromIntError>>()?;
+    let document = ExtractedDocument {
+        info: Default::default(),
+        page_count: pages.len() as u32,
+        pages,
+        reference_start: None,
+    };
+    let extracted = app.state.data_dir.join("extracted");
+    fs::create_dir_all(&extracted).await?;
+    fs::write(
+        extracted.join(format!("{paper}.json")),
+        serde_json::to_vec(&document)?,
+    )
+    .await?;
+    let ids = PassageRepo::new(db.clone())
+        .replace_for_paper(paper, passages)
+        .await?;
+    let passage = ids
+        .first()
+        .copied()
+        .ok_or("missing citation fixture passage")?;
+
+    for (title, reason) in [
+        ("Password-protected field notes", ENCRYPTED_PDF_MESSAGE),
+        ("Interrupted survey upload", "Processing was interrupted."),
+    ] {
+        let failed = papers
+            .insert(NewPaper::new(
+                title,
+                PaperStatus::Processing,
+                MetadataSource::Pdf,
+            ))
+            .await?;
+        topics.add_paper(topic, failed).await?;
+        papers
+            .set_status(failed, PaperStatus::Failed, Some(reason.to_owned()))
+            .await?;
+    }
+
+    let conversations = ConversationRepo::new(db.clone());
+    let first = conversations
+        .create(topic, vec![paper], "Compare shaded plots".into())
+        .await?;
+    conversations
+        .append_message(
+            first,
+            MessageRole::User,
+            "What did the plots show?".into(),
+            None,
+            vec![],
+        )
+        .await?;
+    let message = conversations
+        .append_message(
+            first,
+            MessageRole::Assistant,
+            format!("{CLAIM} [S1]\n\n{REMOVED_CLAIM} [S2]"),
+            Some(Outcome::Answered),
+            vec![],
+        )
+        .await?;
+    conversations
+        .add_citations(
+            CitationParent::Message(message),
+            vec![
+                NewCitation {
+                    marker: "S1".into(),
+                    passage_id: Some(passage),
+                    snapshot_paper_title: title.into(),
+                    snapshot_page: "1".into(),
+                    snapshot_quote: QUOTE.into(),
+                },
+                NewCitation {
+                    marker: "S2".into(),
+                    passage_id: None,
+                    snapshot_paper_title: "Pilot field survey".into(),
+                    snapshot_page: "3".into(),
+                    snapshot_quote: REMOVED_QUOTE.into(),
+                },
+            ],
+        )
+        .await?;
+    conversations
+        .create(topic, vec![], "Review measurement methods".into())
+        .await?;
+    Ok((topic, first))
+}
+
+#[tokio::test]
+async fn fixture_exposes_saved_and_live_citations_and_distinct_pdf_recovery() -> TestResult {
+    let app = TestApp::builder().build()?;
+    let (topic, conversation) = seed(&app).await?;
+    let ask = app.get(&format!("/topics/{topic}/ask")).await?;
+    let html = ask.text()?;
+    assert!(html.contains("Compare shaded plots"));
+    assert!(html.contains("Review measurement methods"));
+    let saved = app
+        .post_json(
+            "/api/get_conversation",
+            &serde_json::json!({"conversation_id": conversation}),
+        )
+        .await?
+        .json::<ConversationView>()?;
+    let answer = saved.messages.last().ok_or("missing fixture answer")?;
+    assert!(answer.content.contains(CLAIM));
+    let [live, removed] = answer.citations.as_slice() else {
+        return Err("expected a live citation and a removed source".into());
+    };
+    assert_eq!(live.quote, QUOTE);
+    assert_eq!(removed.quote, REMOVED_QUOTE);
+    assert!(live.passage_id.is_some());
+    assert!(removed.passage_id.is_none());
+    let paper = live.paper_id.ok_or("missing fixture paper")?;
+    let passage = live.passage_id.ok_or("missing fixture passage")?;
+    let page = app
+        .get(&format!("/papers/{paper}?passage={passage}"))
+        .await?;
+    assert!(page.text()?.contains("id=\"selected-passage\""));
+    assert!(page.text()?.contains("On this paper"));
+    let embedded = app
+        .get(&format!("/papers/{paper}?passage={passage}&view=passage"))
+        .await?;
+    let html = embedded.text()?;
+    assert!(html.contains("class=\"paper-embedded\""));
+    assert!(html.contains("aria-label=\"Extracted paper text\""));
+    assert!(html.contains("id=\"selected-passage\""));
+    assert!(!html.contains("On this paper"));
+    let library = app.get(&format!("/topics/{topic}/library")).await?;
+    let html = library.text()?;
+    let (_, encrypted) = html
+        .split_once("Password-protected field notes")
+        .ok_or("missing encrypted paper")?;
+    let (encrypted, other) = encrypted
+        .split_once("Interrupted survey upload")
+        .ok_or("missing interrupted paper")?;
+    assert!(encrypted.contains("Add unlocked PDF"));
+    assert!(!encrypted.contains(">Retry</button>"));
+    assert!(other.contains(">Retry</button>"));
+    Ok(())
+}
+
+/// Run with the current cargo-leptos build and stop the server after browser verification.
+#[tokio::test]
+#[ignore = "serves an isolated workspace for interactive browser checks"]
+async fn serve_browser_fixture() -> TestResult {
+    let site_root = fixtures_dir().join("../target/site").canonicalize()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = TestApp::builder()
+        .settings(|settings| settings.server.port = i64::from(address.port()))
+        .site_root(site_root)
+        .openai_key_configured(false)
+        .build()?
+        .with_runner()
+        .await?;
+    let (topic, _) = seed(&app).await?;
+    println!("Offline browser fixture http://{address}/topics/{topic}/ask");
+    axum::serve(listener, app.router.clone())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}

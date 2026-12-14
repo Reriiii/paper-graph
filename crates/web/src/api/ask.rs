@@ -14,7 +14,8 @@ use leptos::{
 #[cfg(feature = "ssr")]
 use {
     super::library::state,
-    domain::{chat::MessageView, dto::CitationView},
+    domain::{chat::MessageView, dto::CitationView, settings::ASK_MODELS},
+    std::sync::Arc,
     store::{conversations::ConversationRepo, passages::PassageRepo},
     tokio::sync::mpsc,
 };
@@ -54,11 +55,21 @@ pub async fn ask(
     conversation_id: Option<ConversationId>,
     question: String,
     scope_paper_ids: Option<Vec<PaperId>>,
+    model: Option<String>,
 ) -> Result<ByteStream, ServerFnError> {
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
-        app.ask_service()
-            .await?
+        let mut service = app.ask_service().await?;
+        if let Some(model) = model {
+            if !ASK_MODELS.iter().any(|option| option.id == model) {
+                return Err(AppError::validation(
+                    "model",
+                    "Choose a model from the Ask list.",
+                ));
+            }
+            Arc::make_mut(&mut service.settings).models.answer_model = model;
+        }
+        service
             .run(
                 topic_id,
                 conversation_id,

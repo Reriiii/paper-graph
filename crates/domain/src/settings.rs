@@ -7,6 +7,54 @@ use thiserror::Error;
 
 const DEFAULT_CHAT_MODEL: &str = "gpt-6-luna";
 const DEFAULT_EMBEDDING_MODEL: &str = "text-embedding-3-small";
+const DEFAULT_CHAT_PRICE: Price = Price {
+    input: 0.10,
+    output: 0.50,
+};
+
+/// A model offered in Ask with its standard OpenAI token rates.
+pub struct AskModel {
+    /// ID sent to the Responses API.
+    pub id: &'static str,
+    /// Display name in the model picker.
+    pub label: &'static str,
+    /// Standard token rates, overridden by an explicit local price entry.
+    pub price: Price,
+}
+
+/// Current OpenAI models for Ask, from the model catalog's standard tier.
+/// <https://developers.openai.com/api/docs/models>
+pub const ASK_MODELS: [AskModel; 4] = [
+    AskModel {
+        id: DEFAULT_CHAT_MODEL,
+        label: "GPT-6 Luna",
+        price: DEFAULT_CHAT_PRICE,
+    },
+    AskModel {
+        id: "gpt-6.1-terra",
+        label: "GPT-6.1 Terra",
+        price: Price {
+            input: 1.0,
+            output: 5.0,
+        },
+    },
+    AskModel {
+        id: "gpt-6.2-sol",
+        label: "GPT-6.2 Sol",
+        price: Price {
+            input: 2.0,
+            output: 10.0,
+        },
+    },
+    AskModel {
+        id: "gpt-6.3-astra",
+        label: "GPT-6.3 Astra",
+        price: Price {
+            input: 8.0,
+            output: 40.0,
+        },
+    },
+];
 
 /// Application settings read from `paper-graph.toml`.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -38,13 +86,7 @@ impl Default for Settings {
             server: ServerSettings::default(),
             models: ModelSettings::default(),
             prices: BTreeMap::from([
-                (
-                    DEFAULT_CHAT_MODEL.to_owned(),
-                    Price {
-                        input: 0.10,
-                        output: 0.50,
-                    },
-                ),
+                (DEFAULT_CHAT_MODEL.to_owned(), DEFAULT_CHAT_PRICE),
                 (
                     DEFAULT_EMBEDDING_MODEL.to_owned(),
                     Price {

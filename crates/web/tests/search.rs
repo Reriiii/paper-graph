@@ -119,6 +119,7 @@ async fn search_without_a_key_filters_results_and_opens_their_source_passage() -
         );
     }
     assert!(!html.contains("Metadata-only paper"));
+    assert!(html.contains("<option value=\"Hybrid\" selected"));
 
     let mut request = json!({
         "topic_id": topic, "query": "\"position encoding\"", "mode": "Keyword", "filter": {}, "limit": 50,

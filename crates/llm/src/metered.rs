@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use domain::{
     enums::UsageOperation,
     ids::TopicId,
-    settings::{Price, Settings},
+    settings::{ASK_MODELS, Price, Settings},
 };
 use futures::{
     StreamExt, TryFutureExt,
@@ -62,8 +62,12 @@ pub struct Pricing {
 
 impl From<&Settings> for Pricing {
     fn from(settings: &Settings) -> Self {
+        let mut prices = settings.prices.clone();
+        for model in ASK_MODELS {
+            prices.entry(model.id.to_owned()).or_insert(model.price);
+        }
         Self {
-            prices: settings.prices.clone(),
+            prices,
             monthly_limit_usd: Arc::new(AtomicU64::new(
                 settings.budget.monthly_limit_usd.to_bits(),
             )),
