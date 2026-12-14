@@ -17,8 +17,12 @@ use crate::api::library::{get_paper, get_paper_text};
 pub(crate) fn PaperPage() -> impl IntoView {
     let paper_id = use_route_id();
     let query = use_query_map();
+    let embedded = move || {
+        query.with(|q| q.get_str("view") == Some("passage") && q.get_str("passage").is_some())
+    };
 
     view! {
+        <div class:paper-embedded=embedded>
         <Show when=move || paper_id.get().is_some() fallback=|| view! {
             <MissingPage title="Paper not found"/>
         }>
@@ -37,6 +41,9 @@ pub(crate) fn PaperPage() -> impl IntoView {
                         <p role="status">"Loading paper…"</p>
                     }>
                         {move || paper.get().map(|result| match result {
+                            Ok((_, text, _)) if embedded() => view! {
+                                <EmbeddedPassage text/>
+                            }.into_any(),
                             Ok((detail, text, passage_requested)) => {
                                 view! { <PaperView detail text passage_requested/> }.into_any()
                             }
@@ -52,6 +59,23 @@ pub(crate) fn PaperPage() -> impl IntoView {
                 }
             }
         </Show>
+        </div>
+    }
+}
+
+#[component]
+fn EmbeddedPassage(text: Result<PaperText, AppError>) -> impl IntoView {
+    view! {
+        <section aria-label="Extracted paper text" tabindex="0">
+            {match text {
+                Ok(text) if !text.pages.is_empty() => {
+                    let pages = split_pages(&text.pages, text.highlight.as_ref());
+                    render_pages(pages, true).into_any()
+                }
+                Ok(_) => view! { <p>"Extracted text is unavailable."</p> }.into_any(),
+                Err(error) => view! { <p role="alert">{error.to_string()}</p> }.into_any(),
+            }}
+        </section>
     }
 }
 
@@ -161,11 +185,7 @@ fn PaperView(
     } else if pages.is_empty() && text.is_ok() {
         view! { <p>"Extracted text is unavailable."</p> }.into_any()
     } else {
-        pages
-            .into_iter()
-            .map(|page| render_page(page, selected_page == Some(page.number)))
-            .collect_view()
-            .into_any()
+        render_pages(pages, false).into_any()
     };
 
     view! {
@@ -192,27 +212,27 @@ fn PaperView(
                 </p>
                 {has_pdf.then(|| view! {
                     <div class="paper-links">
-                        <a href=pdf_url target="_blank" rel="noopener noreferrer">"Open PDF"</a>
+                        <a class="primary-link" href=pdf_url target="_blank" rel="noopener noreferrer">"Open PDF"</a>
                         {pdf_page_link}
                     </div>
                 })}
             </header>
-            <section>
-                <h2>"Topics"</h2>
-                {if topics.is_empty() {
-                    view! { <p>"This paper is in no topics."</p> }.into_any()
-                } else {
-                    view! { <ul class="paper-topics">{topics}</ul> }.into_any()
-                }}
-            </section>
+            <nav class="paper-contents" aria-label="On this paper">
+                {summary.abstract_text.is_some().then(|| view! {
+                    <a href="#paper-abstract" target="_self">"Abstract"</a>
+                })}
+                <a href="#paper-references" target="_self">"References"</a>
+                <a href="#paper-text" target="_self">"Extracted text"</a>
+                <a href="#paper-topics" target="_self">"Topics"</a>
+            </nav>
             {summary.abstract_text.map(|abstract_text| view! {
                 <section>
-                    <h2>"Abstract"</h2>
+                    <h2 id="paper-abstract" tabindex="-1">"Abstract"</h2>
                     <p class="paper-prose">{abstract_text}</p>
                 </section>
             })}
             <section>
-                <h2>"References"</h2>
+                <h2 id="paper-references" tabindex="-1">"References"</h2>
                 {if references.is_empty() {
                     view! { <p>"No references available."</p> }.into_any()
                 } else {
@@ -220,9 +240,17 @@ fn PaperView(
                 }}
             </section>
             <section>
-                <h2>"Extracted text"</h2>
+                <h2 id="paper-text" tabindex="-1">"Extracted text"</h2>
                 {text_error}
                 {paper_text}
+            </section>
+            <section>
+                <h2 id="paper-topics" tabindex="-1">"Topics"</h2>
+                {if topics.is_empty() {
+                    view! { <p>"This paper is in no topics."</p> }.into_any()
+                } else {
+                    view! { <ul class="paper-topics">{topics}</ul> }.into_any()
+                }}
             </section>
         </article>
     }
@@ -280,7 +308,18 @@ fn split_pages<'a>(pages: &'a [PageText], highlight: Option<&CharRange>) -> Vec<
         .collect()
 }
 
-fn render_page(page: PageSegments<'_>, first_mark: bool) -> impl IntoView + use<> {
+fn render_pages(pages: Vec<PageSegments<'_>>, embedded: bool) -> impl IntoView + use<> {
+    let first_mark = pages
+        .iter()
+        .find(|page| !page.marked.is_empty())
+        .map(|page| page.number);
+    pages
+        .into_iter()
+        .map(|page| render_page(page, first_mark == Some(page.number), embedded))
+        .collect_view()
+}
+
+fn render_page(page: PageSegments<'_>, first_mark: bool, _embedded: bool) -> impl IntoView + use<> {
     let mark = (!page.marked.is_empty()).then(|| {
         let node = NodeRef::<leptos::html::Mark>::new();
         #[cfg(feature = "hydrate")]
@@ -288,7 +327,20 @@ fn render_page(page: PageSegments<'_>, first_mark: bool) -> impl IntoView + use<
             Effect::new(move |_| {
                 if let Some(mark) = node.get() {
                     request_animation_frame(move || {
-                        if mark.is_connected() {
+                        if !mark.is_connected() {
+                            return;
+                        }
+                        if _embedded {
+                            // Scroll the frame without moving the claim or close button in the parent dialog.
+                            let frame = window();
+                            let height = frame.inner_height().ok().and_then(|value| value.as_f64());
+                            let bounds = mark.get_bounding_client_rect();
+                            if let Some(height) = height
+                                && (bounds.top() < 0.0 || bounds.bottom() > height)
+                            {
+                                frame.scroll_by_with_x_and_y(0.0, bounds.top() - height / 4.0);
+                            }
+                        } else {
                             mark.scroll_into_view();
                         }
                     });
