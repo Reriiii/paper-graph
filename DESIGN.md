@@ -1,64 +1,68 @@
 ---
 name: Paper Graph
-description: A local research notebook for tracing claims back to papers.
+description: A dark research notebook for reading answers alongside their evidence.
 colors:
-  ink: "#212326"
-  muted: "#55595e"
-  canvas: "#f5f5f3"
-  surface: "#fdfdfc"
-  surface-tint: "#edeeec"
-  rail: "#1b1c1e"
+  canvas: "#121315"
+  surface: "#1c1d20"
+  surface-tint: "#2a2c30"
   rail-active: "#34373b"
   rail-quiet: "#c5c8cb"
-  link: "#292e35"
-  accent: "#464e56"
-  border: "#d9dcd9"
-  control-border: "#848a8e"
-  brand-highlight: "#e9eae7"
-  graph-grid: "#c7ccca"
-  focus: "#3a5b80"
-  focus-on-dark: "#dce9f8"
-  danger: "#932f2c"
-  danger-bg: "#faeeea"
-  warning: "#714618"
-  warning-bg: "#fbf0db"
-  cites: "#285784"
-  manual: "#964819"
-  selected: "#182737"
+  ink: "#efefed"
+  muted: "#a9adb4"
+  link: "#e9ebee"
+  border: "#34363b"
+  control-border: "#737982"
+  accent: "#c0cedd"
+  focus: "#a8ceff"
+  ready: "#9acdb4"
+  warning: "#f2ca8f"
+  warning-bg: "#392f22"
+  danger: "#ffb4aa"
+  danger-bg: "#412928"
   highlight: "#ffe6a3"
+  highlight-ink: "#382011"
+  workspace: "#111214"
+  workspace-rail: "#17181b"
+  selected-citation: "#efd491"
+  passage: "#463b26"
+  composer: "#1c1d20"
 typography:
   display:
-    fontFamily: "Georgia, \"Times New Roman\", serif"
-    fontSize: "clamp(2rem, 4vw, 3.35rem)"
+    fontFamily: "Georgia, 'Times New Roman', serif"
+    fontSize: "clamp(2rem, 4vw, 2.8rem)"
     fontWeight: 500
     lineHeight: 1.09
     letterSpacing: "-.035em"
-  headline:
-    fontSize: "1.45rem"
+  introduction:
+    fontFamily: "Georgia, 'Times New Roman', serif"
+    fontSize: "clamp(1.55rem, 2.8vw, 2rem)"
+    fontWeight: 500
     lineHeight: 1.2
-    letterSpacing: "-.025em"
-  title:
-    fontSize: "1.075rem"
-    lineHeight: 1.2
+  topic:
+    fontFamily: "system-ui, sans-serif"
+    fontSize: "1.3rem"
+    fontWeight: 600
+    lineHeight: 1.3
+    letterSpacing: "-.02em"
   body:
     fontFamily: "system-ui, sans-serif"
+    fontSize: "1rem"
     lineHeight: 1.55
-  label:
-    fontSize: ".9rem"
-    fontWeight: 600
-  button:
-    fontWeight: 650
-    lineHeight: 1.3
+  source:
+    fontFamily: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"
+    fontSize: ".8125rem"
+    fontWeight: 530
+    lineHeight: 1.4
   metadata:
-    fontSize: ".875rem"
-  status:
-    fontSize: ".84rem"
-    fontWeight: 700
+    fontFamily: "system-ui, sans-serif"
+    fontSize: ".8rem"
+    lineHeight: 1.45
 rounded:
   control: ".5rem"
-  panel: ".85rem"
-  status: "1rem"
-  marker: ".35em"
+  radius: ".85rem"
+  pane: "0"
+  composer: ".8rem"
+  marker: ".25rem"
 spacing:
   gutter: "clamp(1rem, 4vw, 3.5rem)"
   gap: "clamp(1rem, 2vw, 1.5rem)"
@@ -66,49 +70,47 @@ spacing:
 components:
   button-primary:
     backgroundColor: "{colors.link}"
-    textColor: "{colors.surface}"
-    typography: "{typography.button}"
+    textColor: "{colors.canvas}"
     rounded: "{rounded.control}"
     padding: ".5rem .75rem"
-  button-primary-hover:
-    backgroundColor: "{colors.rail}"
   button-secondary:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.link}"
-    typography: "{typography.button}"
     rounded: "{rounded.control}"
     padding: ".5rem .75rem"
+  button-secondary-hover:
+    backgroundColor: "{colors.surface-tint}"
   button-danger:
     backgroundColor: "{colors.danger-bg}"
     textColor: "{colors.danger}"
-    typography: "{typography.button}"
     rounded: "{rounded.control}"
     padding: ".5rem .75rem"
-  input:
-    backgroundColor: "{colors.surface}"
+  field:
+    backgroundColor: "{colors.canvas}"
+    textColor: "{colors.ink}"
     rounded: "{rounded.control}"
     padding: ".5rem .75rem"
-  topic-tabs:
-    textColor: "{colors.muted}"
-    padding: ".5rem .9rem"
-  status-ready:
-    backgroundColor: "{colors.surface-tint}"
+  navigation-current:
+    backgroundColor: "{colors.rail-active}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.control}"
+    padding: ".55rem .8rem"
+  tool:
     textColor: "{colors.link}"
-    rounded: "{rounded.status}"
-    typography: "{typography.status}"
-    padding: ".14rem .65rem"
-  panel:
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.panel}"
-    padding: "{spacing.panel-padding}"
-  citation-marker:
+    padding: ".35rem .5rem"
+  marker:
     backgroundColor: "{colors.surface-tint}"
+    textColor: "{colors.accent}"
     rounded: "{rounded.marker}"
-    padding: ".08em .5em"
-  citation-reader:
+    padding: ".1rem .24rem"
+  composer:
+    backgroundColor: "{colors.composer}"
+    rounded: "{rounded.composer}"
+    padding: ".55rem"
+  evidence:
     backgroundColor: "{colors.surface}"
-    width: "min(66rem, calc(100% - 2 * var(--gutter)))"
-    rounded: "{rounded.panel}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.radius}"
     padding: "{spacing.panel-padding}"
 ---
 
@@ -118,93 +120,84 @@ components:
 
 **Creative North Star: "The Lab Notebook"**
 
-Paper Graph feels practical, compact, and methodical. A researcher can scan a row for a paper, pause over a finding, and follow its marker to the passage that supports it.
+The transcript sits directly on graphite. Slate margins hold the source index and tools. The source count and selection controls stay visible beside the answer on desktop.
 
-Serif headings mark changes of subject. Thin rules keep related records together, and a dark navigation rail gives the light reading area a steady edge. The citation reader brings the selected claim and the source together so the researcher can compare them in place.
+A citation is a small annotation in the line of text. Opening it brings the claim and source forward together. The warm highlight lets the reader find the relevant passage even in a long page of extracted text.
 
-**Key Characteristics:**
+**Key Characteristics**
 
-- Graphite navigation and Slate accents on a Paper canvas.
-- Compact rows with room for long titles and author lists.
-- Inline source markers paired with a reader that keeps the cited claim visible.
+- Paper-white text on a continuous dark canvas
+- Compact source rows and six labeled tool links
+- Serif openings and a quiet sans-serif reading column
+- A highlighted passage in the tools rail and a raised PDF reader
 
 ## Colors
 
+Near-black neutrals carry the hierarchy. Color carries information.
+
 ### Primary
 
-- **Graphite** (rail, #1b1c1e) anchors navigation and deepens primary buttons on hover. The active rail item uses rail-active with surface text.
-- **Slate** (accent, #464e56) marks the current tab, quoted evidence, and similarity edges. The darker link token carries text links and primary action fills.
+Use paper white for text and a cool white for links and solid submit buttons. Blue-gray accents pick out tool icons, quotation rules and citation markers. A brighter blue outline identifies keyboard focus.
 
 ### Neutral
 
-- **Paper** (canvas, #f5f5f3) surrounds the brighter surface used for forms, results, and reading panels.
-- **Ink** carries headings and body text. Muted text carries authors, timestamps, and hints. Use border for dividers and control-border for editable fields.
+Graphite runs through the header and transcript. Slate groups related controls. The lighter tint marks questions and selections. Use the quieter gray for metadata and the stronger control border for editable fields.
 
-### States and evidence
+### Status and evidence
 
-Warnings use amber and failures use red. Pale yellow (#ffe6a3) marks matches in snippets and the selected passage in a paper. Graph citations use blue arrows, similarity uses dashed Slate strokes, and manual connections use brown. Selected nodes and edges darken to #182737.
+Ready sources have a selection box. Pair amber processing and warning text with its dark backing where space permits. Use coral for failures and destructive confirmation. Match the active citation number to its gold counterpart above the passage. Use pale text on dark amber for the quotation. The graph distinguishes citations in blue, similarity in blue-gray and manual links in ochre. Match legend strokes to their edges and hold node labels at 13 CSS pixels through zoom changes.
 
 ## Typography
 
-Georgia, Times New Roman, and the generic serif fallback give subjects a distinct voice. System UI sans-serif carries the working text. The hierarchy uses role-specific sizes.
+Georgia gives page titles and the opening chat prompt a slower cadence. System sans-serif keeps the active topic, controls and paper titles compact. Source identifiers inherit the interface face.
 
-| Role | Treatment and use |
-| --- | --- |
-| Display | Page and topic names scale from 2rem to 3.35rem at 4vw, weight 500 with 1.09 line height and −0.035em tracking. The Ask introduction uses a smaller serif heading at 1.85rem. |
-| Headline and title | Section headings use 1.45rem with −0.025em tracking. Paper and panel titles use 1.075rem. Both use 1.2 line height. |
-| Body | Browser base size with 1.55 line height. Paragraphs generally stop at 70ch. Preserve line breaks in paper text. |
-| Labels and metadata | Form labels use 0.9rem at 600. Authors and dates use 0.875rem. Topic timestamps use tabular numerals. |
+- **Display and introduction** use the two fluid serif sizes. Keep the smaller one for the opening prompt.
+- **Topic and pane titles** use semibold type. Workspace pane headings step down to .875rem.
+- **Body** paragraphs run to 70ch. Use 1.62 line height for transcript entries and 1.8 for extracted pages, whose container reaches 74ch.
+- **Sources** wrap to three lines with full titles available on hover and in the reader. Put bylines and status below the title in the metadata size.
 
 ## Layout
 
-The desktop grid gives the rail 13rem. The main column centers within 89rem, including horizontal gutters that grow from 1rem to 3.5rem. Panel padding and gaps share a 1rem to 1.5rem range.
+A horizontal header pairs the graph mark and product name with Topics and Settings. Standard pages stop at 78rem. Topics places a ruled list beside a creation form, Settings uses two equal columns and Notes gives the editor three shares of the space to the index's one.
 
-Topics places the creation form beside the list. Library places the intake disclosure above the collection. On wide screens, Ask gives history 12–17rem beside the thread. On narrow screens, a Conversations disclosure sits above the thread and shows the active conversation title.
+The full-width workspace has a 3rem header. Sources spans 15.5–19.7rem and Tools spans 16.875–21rem. Thin rules separate the independent scrolling panes. Center the transcript and composer in a column up to 42.5rem wide. Keep short exchanges together and let long threads scroll above the composer.
 
-| Maximum width | Change |
+| Maximum width | Adaptation |
 | --- | --- |
-| 62rem | The rail narrows to 10.5rem. The graph detail panel stacks below the viewport. |
-| 48rem | Navigation moves to the top. Topics, Ask, Notes, and Settings stack. Text fields and selects use 1rem type. |
-| 35rem | Topic actions, intake methods, and filters stack. Tabs share available space and can wrap. |
+| 65rem | Switch between Sources and Chat while keeping Tools visible. |
+| 62rem | Stack graph details below the viewport. |
+| 48rem | Switch among three panes. Open the cited passage underneath the chat. Stack Topics, Settings, Notes and the expanded reader columns. |
+| 35rem | Stack filters and topic actions. |
 
 ## Elevation & Depth
 
-**The Passage Rule.** Reserve the broad offset shadow for the citation reader. Keep the answer and its surrounding panels flat.
+**The Evidence Rule.** Reserve the large shadow for the citation dialog. Keep the transcript flat and separate its margins by tone.
 
-**Shadow Vocabulary** uses `-8px 0 30px #1b1c1e33` at the reader’s left edge. Elsewhere, fine borders and tinted surfaces separate groups. Small shadows inside icons draw details.
+The dialog casts `0 16px 64px #0009` above a `#050608b0` backdrop. Its width stops at 66rem and its contents scroll within the viewport. History uses a bordered menu. Thin rules divide repeated items.
 
 ## Shapes
 
-Controls use a 0.5rem radius and a one-pixel border. Panels use 0.85rem corners. Rounded status labels use a 1rem radius and a dot in the text color. Citation markers use a tighter 0.35em radius that scales with the adjacent text.
+Use small rounded corners on controls, broader curves on panels and a circular send button. The right-aligned question has a tighter lower-right corner (.3rem) and takes up to 85% of the column. The answer returns to the left margin. Tool icons use unfilled paths with round joins and 1.65-unit strokes.
 
 ## Components
 
-### Navigation
-
-The dark rail keeps Topics and Settings visible. Topic tabs use a light hover tint and a 3px bottom rule on the current page. The skip link appears on focus. Focus rings use focus-on-dark in the rail and focus elsewhere.
-
-### Buttons and inputs
-
-Submit actions use light text on a dark fill. Secondary actions use a fine border and tint on hover. Delete topic uses the danger pair. Controls have a 2.75rem minimum height and typical padding of 0.5rem by 0.75rem. Disabled fields and buttons use 65% opacity. Invalid fields use a danger border. Button color transitions last 160ms and stop with reduced motion.
-
-### Rows, panels, and disclosures
-
-Topic rows pair a linked name with a paper count, date, and quieter edit and delete actions. Paper rows keep status visible above Manage paper. Add papers starts expanded in an empty library and folds away for an existing collection. Clear filters returns focus to the search field.
-
-### Citations
-
-An inline marker such as S1 opens the same reader as its labeled citation button. Both controls announce the marker, paper title, and page. The dialog places the claim beside the source title, page, and quoted text on wide screens. At 48rem and below, the claim appears above the evidence. The page number sits below the title. Opening the reader focuses Close reader. Closing it or pressing Escape returns focus to the invoking citation. A 45vh frame shows the extracted text at the highlighted passage. A separate link opens the full paper at the passage in a new tab. A removed source retains the saved excerpt and a short explanation.
+- **Buttons** use a 2.75rem minimum height for standard actions. Submit turns white on hover, secondary buttons lighten to slate and destructive confirmation uses coral on deep red. Disabled controls retain their labels at 65% opacity.
+- **Fields** sit in dark recesses in Settings, topic forms and search. Invalid fields use a coral border. Show the reason alongside the field. Keep the 3px focus outline visible with its 3px offset.
+- **Navigation** pairs each tool icon with one short label. Workspace icons measure about 15px within 30px controls, expanding the target to 44px on touch screens.
+- **Source rows** align the checkbox beside the title and keep extra actions in the trailing disclosure. Underline the title on hover. Show processing and failure messages under the title.
+- **Composer** places the question, scope, model and send control in one row. Move scope and model underneath when the chat pane is 33rem wide or less. Explain a blocked send below the controls.
+- **Citations** use inline numbers in Chat. Show the saved quotation, title, page and source navigation alongside the answer. Open the expanded reader for PDF and extracted text. Escape returns to the passage, then to the original citation.
 
 ## Do's and Don'ts
 
 ### Do:
 
-- **Do** keep the marker beside the claim and the paper title and page in the citation list.
-- **Do** pair status color with text such as “Processing” or “Failed”.
-- **Do** preserve the 3px focus outline and its 3px offset on keyboard controls.
+- **Do** keep a citation beside the claim it supports and return focus to its trigger after inspection.
+- **Do** preserve full paper titles and visible source counts in narrow windows.
+- **Do** respect reduced motion by removing control transitions.
 
 ### Don't:
 
-- **Don't** add ornamental treatments to the reading area.
-- **Don't** give each topic row its own elevated card.
-- **Don't** truncate the title or hide the saved excerpt when a source is removed.
+- **Don't** wrap every answer or source row in a raised card.
+- **Don't** use color alone to distinguish readiness, processing and failure.
+- **Don't** hide the active source scope inside the conversation menu.

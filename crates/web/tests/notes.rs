@@ -24,6 +24,50 @@ async fn call<T: DeserializeOwned>(app: &TestApp, name: &str, args: Value) -> Te
 }
 
 #[tokio::test]
+async fn analysis_shortcuts_open_controls_without_generating() -> TestResult {
+    let app = TestApp::builder().build()?;
+    let topic: TopicId = call(&app, "create_topic", json!({"name":"Analysis"})).await?;
+    let db = app.state.db.clone();
+    let papers = PaperRepo::new(db.clone());
+    let paper = papers
+        .insert(NewPaper::new(
+            "Selected study",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    TopicRepo::new(db).add_paper(topic, paper).await?;
+    papers.set_status(paper, PaperStatus::Ready, None).await?;
+    for (tool, section) in [
+        ("summary", "summarize-paper"),
+        ("compare", "compare-papers"),
+        ("overview", "topic-overview"),
+    ] {
+        let response = app
+            .get(&format!("/topics/{topic}/notes?tool={tool}&paper={paper}"))
+            .await?;
+        let html = response.text()?;
+        let (_, control) = html
+            .split_once(&format!("id=\"{section}\""))
+            .ok_or("missing requested analysis control")?;
+        assert!(
+            control
+                .split_once('>')
+                .is_some_and(|(attributes, _)| attributes.contains("open")),
+            "{section}: {html}"
+        );
+        assert!(html.contains(&format!("value=\"{paper}\" selected")));
+        assert!(html.contains("Saved notes"));
+    }
+    let unknown = app
+        .get(&format!("/topics/{topic}/notes?tool=unknown"))
+        .await?;
+    assert!(unknown.text()?.contains("<legend>Analyze papers</legend>"));
+    assert!(app.stub_model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn generate_save_reopen_and_manage_notes_in_topic() -> TestResult {
     let model=StubLanguageModel::new().with_stream(["Problem: Text [S1].\n\nMethod: Attention [S1].\n\nData: Documents [S1].\n\nFindings: Improved accuracy [S1].\n\nLimitations: Short inputs [S1]."])
         .with_stream(["Themes: Attention [S1].\n\nGroups of papers: Text [S1].\n\nOpen questions: Longer inputs [S1]."])

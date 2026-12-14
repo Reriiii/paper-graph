@@ -20,7 +20,10 @@ use crate::{
         },
     },
     components::{
-        banner::PaidStatus, citation::CitedText, comparison_table::ComparisonView,
+        banner::PaidStatus,
+        citation::CitedText,
+        comparison_table::ComparisonView,
+        icon::{Glyph, Icon},
         markdown::Markdown,
     },
 };
@@ -177,7 +180,8 @@ fn TopicNotes(topic: TopicId) -> impl IntoView {
         <div class="notes-layout">
             <aside class="notes-list">
                 <h3>"Saved notes"</h3>
-                <button type="button" disabled=move ||pending.get() on:click=move |_|{action.dispatch(Command::Write);}>"New note"</button>
+                <button type="button" class="icon-button" aria-label="New note" title="New note"
+                    disabled=move ||pending.get() on:click=move |_|{action.dispatch(Command::Write);}><Icon glyph=Glyph::Add/></button>
                 <Suspense fallback=||view!{<p>"Loading notes…"</p>}>
                     {move || Suspend::new(async move{
                         match notes.await {
@@ -202,15 +206,6 @@ fn TopicNotes(topic: TopicId) -> impl IntoView {
                 </Suspense>
             </aside>
             <div class="notes-workspace">
-                <Suspense fallback=||view!{<p>"Loading papers…"</p>}>
-                    {move ||Suspend::new(async move{
-                        match papers.await {
-                            Ok(rows) if rows.is_empty()=>view!{<p>"Add a paper to your library to start an analysis."</p>}.into_any(),
-                            Ok(rows)=>view!{<AnalysisControls papers=rows action/>}.into_any(),
-                            Err(error)=>view!{<p role="alert">{error.to_string()}</p>}.into_any(),
-                        }
-                    })}
-                </Suspense>
                 <div aria-live="polite">
                     {move ||if pending.get(){
                         let message=status.get();
@@ -222,6 +217,14 @@ fn TopicNotes(topic: TopicId) -> impl IntoView {
                     }}
                 </div>
                 {move || current.get().map(|entry| view! { <NoteEditor entry action/> }.into_any())}
+                <Suspense fallback=||view!{<p>"Loading papers…"</p>}>
+                    {move ||Suspend::new(async move{
+                        match papers.await {
+                            Ok(rows)=>view!{<AnalysisControls papers=rows action/>}.into_any(),
+                            Err(error)=>view!{<p role="alert">{error.to_string()}</p>}.into_any(),
+                        }
+                    })}
+                </Suspense>
             </div>
         </div>
     }.into_any()
@@ -282,17 +285,27 @@ async fn analyze(
 #[component]
 fn AnalysisControls(papers: Vec<PaperSummary>, action: NoteAction) -> impl IntoView {
     let query = use_query_map();
-    let requested = query
-        .with_untracked(|params| params.get_str("paper")?.parse::<i64>().ok())
-        .map(PaperId::new);
+    let requested = Memo::new(move |_| {
+        query
+            .with(|params| params.get_str("paper")?.parse::<i64>().ok())
+            .map(PaperId::new)
+    });
+    let tool = move || {
+        query.with(|params| match params.get_str("tool") {
+            Some("summary") => Some("summary"),
+            Some("compare") => Some("compare"),
+            Some("overview") => Some("overview"),
+            _ => None,
+        })
+    };
     let paper = NodeRef::<html::Select>::new();
     let aspects = NodeRef::<html::Input>::new();
     let selected = RwSignal::new(Vec::<PaperId>::new());
     let pending = action.pending();
     let options = papers.iter().map(|item| {
-        let is_requested = Some(item.id) == requested;
+        let id = item.id;
         view! {
-            <option value=item.id.to_string() selected=is_requested>{item.title.clone()}</option>
+            <option value=id.to_string() selected=move || Some(id) == requested.get()>{item.title.clone()}</option>
         }
     }).collect_view();
     let choices = papers
@@ -311,6 +324,16 @@ fn AnalysisControls(papers: Vec<PaperSummary>, action: NoteAction) -> impl IntoV
         })
         .collect_view();
     let can_compare = papers.len() >= 2;
+    let empty = papers.is_empty();
+    let initial_paper = papers.first().map(|paper| paper.id);
+    let available = papers.iter().map(|paper| paper.id).collect::<Vec<_>>();
+    let paper_value = move || {
+        requested
+            .get()
+            .filter(|id| available.contains(id))
+            .or(initial_paper)
+            .map(|id| id.to_string())
+    };
     let summarize = move |_| {
         let Some(id) = paper
             .get_untracked()
@@ -325,13 +348,16 @@ fn AnalysisControls(papers: Vec<PaperSummary>, action: NoteAction) -> impl IntoV
     view! {
         <fieldset class="notes-analysis" disabled=move ||pending.get()>
             <legend>"Analyze papers"</legend>
-            <div class="note-actions">
-                <select aria-label="Paper to summarize" node_ref=paper>{options}</select>
-                <button type="button" on:click=summarize>"Summarize paper"</button>
-                <button type="button" on:click=move |_|{action.dispatch(Command::Analyze(None));}>"Topic overview"</button>
-            </div>
-            <details>
-                <summary>"Compare papers"</summary>
+            {empty.then(|| view! { <p>"Add a ready source to start an analysis."</p> })}
+            <details id="summarize-paper" open=move || tool()==Some("summary") || (tool().is_none() && requested.get().is_some())>
+                <summary><Icon glyph=Glyph::File/>"Summarize paper"<Icon glyph=Glyph::Chevron/></summary>
+                <div class="note-actions">
+                    <select aria-label="Paper to summarize" node_ref=paper prop:value=paper_value disabled=empty>{options}</select>
+                    <button type="button" disabled=empty on:click=summarize>"Summarize paper"</button>
+                </div>
+            </details>
+            <details id="compare-papers" open=move || tool() == Some("compare")>
+                <summary><Icon glyph=Glyph::Library/>"Compare papers"<Icon glyph=Glyph::Chevron/></summary>
                 {if can_compare{
                     view!{
                         <p>"Select 2 to 8 papers."</p>
@@ -348,6 +374,11 @@ fn AnalysisControls(papers: Vec<PaperSummary>, action: NoteAction) -> impl IntoV
                     }.into_any()
                 }else{view!{<p>"Comparisons need at least two ready papers."</p>}.into_any()}}
             </details>
+            <details id="topic-overview" open=move || tool()==Some("overview")>
+                <summary><Icon glyph=Glyph::Tools/>"Topic overview"<Icon glyph=Glyph::Chevron/></summary>
+                <p>"Review themes across the topic’s ready sources."</p>
+                <button type="button" disabled=empty on:click=move |_|{action.dispatch(Command::Analyze(None));}>"Generate topic overview"</button>
+            </details>
         </fieldset>
     }
 }
@@ -355,6 +386,9 @@ fn AnalysisControls(papers: Vec<PaperSummary>, action: NoteAction) -> impl IntoV
 #[component]
 fn NoteEditor(entry: Entry, action: NoteAction) -> impl IntoView {
     let title = NodeRef::<html::Input>::new();
+    title.on_load(|input| {
+        let _ = input.focus();
+    });
     let body = NodeRef::<html::Textarea>::new();
     let confirming = RwSignal::new(false);
     let pending = action.pending();

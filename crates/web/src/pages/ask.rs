@@ -1,61 +1,116 @@
-//! A conversation keeps its paper selection for the life of the thread.
+//! Grounded conversation, source scope, and browser-tab draft recovery.
+
 use std::collections::BTreeMap;
 
-use super::use_route_id;
+use super::{
+    library::{LibraryContent, ScopeControls, TopicSources},
+    workspace::{PanelToggle, Panels, SidePane, Workspace, workspace_layout},
+};
 use crate::{
     api::{
-        ask::{ask, delete_conversation, get_conversation, list_conversations, read_stream},
-        library::{PaperFilter, list_papers},
+        ask::{
+            ask, delete_conversation, get_conversation, list_conversations, read_stream,
+            set_conversation_scope,
+        },
         notes::save_note,
     },
     components::{
-        banner::{BannerStatus, StatusBanner, paid_status},
-        citation::CitedText,
+        banner::paid_status,
+        citation::{CitedText, WorkspaceEvidence},
+        icon::{BrandMark, Glyph, Icon},
     },
 };
 use domain::{
-    chat::{ConversationSummary, ConversationView, MessageView},
+    chat::{ConversationScope, ConversationSummary, ConversationView, MessageView},
     dto::AnswerEvent,
-    enums::{AnswerFlag, MessageRole, NoteKind, Outcome, PaperStatus},
+    enums::{AnswerFlag, MessageRole, NoteKind, Outcome},
     error::AppError,
-    ids::{ConversationId, PaperId, TopicId},
+    ids::{ConversationId, MessageId, PaperId, TopicId},
     settings::ASK_MODELS,
 };
 use leptos::{html, prelude::*};
 use leptos_router::hooks::use_query_map;
 use serde::{Deserialize, Serialize};
 
-#[component]
-pub(crate) fn AskPage() -> impl IntoView {
-    let route = use_route_id();
-    view! {
-        <h2>"Ask"</h2>
-        <For each=move ||route.get() key=|id|*id let:id>
-            <TopicAsk topic=TopicId::new(id)/>
-        </For>
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Command {
     Open(ConversationId),
     Restore(ConversationId),
     Delete(ConversationId),
+    SetSources(SourceChoice),
+    Recover,
     Send,
+}
+
+#[derive(Clone, Copy)]
+enum SourceChoice {
+    AllReady,
+    Paper(PaperId, bool),
+}
+
+impl SourceChoice {
+    fn apply(self, mut selected: Vec<PaperId>) -> Option<Vec<PaperId>> {
+        match self {
+            Self::AllReady => None,
+            Self::Paper(paper, checked) => {
+                selected.retain(|id| *id != paper);
+                if checked {
+                    selected.push(paper);
+                }
+                Some(selected)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Receipt {
+    origin: Option<ConversationId>,
+    submitted: String,
+    conversation: ConversationId,
+    message: MessageId,
+}
+
+impl Receipt {
+    fn outcome(&self, saved: &ConversationView, topic: TopicId) -> Option<Outcome> {
+        if saved.summary.topic_id != topic || saved.summary.id != self.conversation {
+            return None;
+        }
+        saved
+            .messages
+            .iter()
+            .find(|message| message.id == self.message && message.role == MessageRole::Assistant)?
+            .outcome
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Drafts {
     selected: Option<ConversationId>,
+    model: String,
     new_question: String,
     new_scope: Vec<PaperId>,
+    new_scope_mode: Option<ConversationScope>,
+    paper_bookmark: Option<String>,
     questions: BTreeMap<ConversationId, String>,
+    receipt: Option<Receipt>,
 }
 
 impl Drafts {
+    fn selected_model(&self) -> &'static str {
+        ASK_MODELS
+            .iter()
+            .find(|option| option.id == self.model)
+            .map_or("", |option| option.id)
+    }
+
     fn question(&self) -> &str {
-        match self.selected {
+        self.question_for(self.selected)
+    }
+
+    fn question_for(&self, slot: Option<ConversationId>) -> &str {
+        match slot {
             Some(id) => self.questions.get(&id).map_or("", String::as_str),
             None => &self.new_question,
         }
@@ -72,181 +127,379 @@ impl Drafts {
             None => self.new_question = text,
         }
     }
+
+    fn clear_submitted(&mut self, receipt: &Receipt) {
+        if self.question_for(receipt.origin) == receipt.submitted {
+            match receipt.origin {
+                Some(id) => {
+                    self.questions.remove(&id);
+                }
+                None => self.new_question.clear(),
+            }
+        }
+    }
+
+    fn scope_mode(&self) -> ConversationScope {
+        self.new_scope_mode.unwrap_or(if self.new_scope.is_empty() {
+            ConversationScope::AllReady
+        } else {
+            ConversationScope::Fixed
+        })
+    }
+
+    fn apply_paper_bookmark(&mut self, paper: Option<String>) -> bool {
+        if self.paper_bookmark == paper {
+            return false;
+        }
+        self.paper_bookmark = paper;
+        let Some(paper) = self.paper_bookmark.as_deref() else {
+            return false;
+        };
+        self.selected = None;
+        self.new_scope_mode = Some(ConversationScope::Fixed);
+        self.new_scope = paper
+            .parse::<i64>()
+            .ok()
+            .map(PaperId::new)
+            .into_iter()
+            .collect();
+        true
+    }
+}
+
+async fn load_thread(topic: TopicId, id: ConversationId) -> Result<ConversationView, String> {
+    let saved = get_conversation(id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if saved.summary.topic_id != topic || saved.summary.id != id {
+        return Err("This conversation is unavailable in this topic.".into());
+    }
+    Ok(saved)
+}
+
+// Wait for Leptos to render the new turn before reading the transcript's height.
+fn scroll_to_latest(transcript: NodeRef<html::Section>) {
+    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+    if let Some(section) = transcript.try_get_untracked().flatten() {
+        request_animation_frame(move || section.set_scroll_top(section.scroll_height()));
+    }
+    #[cfg(not(all(feature = "hydrate", target_arch = "wasm32")))]
+    let _ = transcript;
 }
 
 #[component]
-fn TopicAsk(topic: TopicId) -> impl IntoView {
-    #[cfg(feature = "ssr")]
-    if use_context::<crate::server::AppState>().is_none() {
-        return ().into_any();
-    }
-    let initial = use_query_map()
-        .with_untracked(|p| p.get_str("paper")?.parse::<i64>().ok())
-        .map(PaperId::new);
-    let papers = Resource::new_blocking(
-        || (),
-        move |()| {
-            list_papers(
-                topic,
-                PaperFilter {
-                    status: Some(PaperStatus::Ready),
-                    ..Default::default()
-                },
-            )
-        },
-    );
+pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView {
+    let evidence = WorkspaceEvidence::new();
+    provide_context(evidence);
+    let pane = RwSignal::new(SidePane::Chat);
+    let panels = Panels::new(evidence);
+    let workspace = Workspace {
+        evidence,
+        pane,
+        panels,
+        sources,
+    };
+    let query = use_query_map();
+    let paper_query = move || query.with(|p| p.get_str("paper").map(str::to_owned));
+    let mut initial = Drafts::default();
+    initial.apply_paper_bookmark(untrack(paper_query));
+
+    let ready = sources.ready();
     let history = Resource::new_blocking(|| (), move |()| list_conversations(topic));
     let thread = RwSignal::new(None::<ConversationView>);
-    let drafts = RwSignal::new(Drafts {
-        new_scope: initial.into_iter().collect(),
-        ..Drafts::default()
-    });
+    let drafts = RwSignal::new(initial);
     let storage_unavailable = RwSignal::new(false);
     let persist = move || {
         #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
-        storage_unavailable.set(!drafts.with_untracked(|drafts| browser::save(topic, drafts)));
+        if let Some(saved) = drafts.try_with_untracked(|drafts| browser::save(topic, drafts)) {
+            storage_unavailable.try_set(!saved);
+        }
     };
-    let model = RwSignal::new(String::new());
+    let model = Memo::new(move |_| drafts.with(Drafts::selected_model));
     let preview = RwSignal::new(String::new());
     let progress = RwSignal::new(String::new());
+    let pending_turn = RwSignal::new(None::<String>);
     let error = RwSignal::new(String::new());
+    let source_error = RwSignal::new(String::new());
+    let saving_sources = RwSignal::new(false);
     let confirm = RwSignal::new(false);
     let conversation = NodeRef::<html::Section>::new();
     let question_field = NodeRef::<html::Textarea>::new();
-    let submit_button = NodeRef::<html::Button>::new();
     let switcher = NodeRef::<html::Details>::new();
     let active = Memo::new(move |_| thread.with(|t| t.as_ref().map(|c| c.summary.id)));
-    let can_send = Memo::new(move |_| active.get() == drafts.with(|state| state.selected));
-    let scope = Signal::derive(move || {
+    let messages = Memo::new(move |_| {
         thread.with(|thread| {
-            thread.as_ref().map_or_else(
-                || drafts.with(|state| state.new_scope.clone()),
-                |saved| saved.scope_paper_ids.clone(),
-            )
+            thread
+                .as_ref()
+                .map_or_else(Vec::new, |saved| saved.messages.clone())
+        })
+    });
+    let selected = Memo::new(move |_| drafts.with(|state| state.selected));
+    Effect::new(move |_| {
+        messages.track();
+        evidence.clear(false);
+    });
+    let awaiting_read = Memo::new(move |_| drafts.with(|state| state.receipt.is_some()));
+    let scope_mode = Memo::new(move |_| {
+        thread.with(|thread| match thread {
+            Some(saved) => saved.scope_mode,
+            None => Some(drafts.with(Drafts::scope_mode)),
+        })
+    });
+    let scope = Memo::new(move |_| {
+        ready.with(|ready| match scope_mode.get() {
+            Some(ConversationScope::AllReady) => ready.clone(),
+            Some(ConversationScope::Fixed) => thread.with(|thread| {
+                let eligible = |ids: &[PaperId]| {
+                    ids.iter()
+                        .copied()
+                        .filter(|id| ready.contains(id))
+                        .collect()
+                };
+                match thread {
+                    Some(saved) => eligible(&saved.scope_paper_ids),
+                    None => drafts.with(|state| eligible(&state.new_scope)),
+                }
+            }),
+            None => Vec::new(),
         })
     });
     let question = Memo::new(move |_| drafts.with(|state| state.question().to_owned()));
-    let reset = move || {
-        thread.set(None);
-        drafts.update(|state| state.selected = None);
+    let edit = Callback::new(move |text: String| {
+        drafts.update(|state| state.set_question(text));
         persist();
-        error.set(String::new());
-        confirm.set(false);
+    });
+    let reset = move || {
+        thread.try_set(None);
+        drafts.try_update(|state| state.selected = None);
+        persist();
+        error.try_set(String::new());
+        confirm.try_set(false);
     };
+
+    let recover = move |receipt: Receipt| async move {
+        progress.try_set("Checking the saved conversation…".into());
+        let saved = load_thread(topic, receipt.conversation)
+            .await
+            .map_err(|error| {
+                format!("Couldn’t check the saved conversation. Your draft is still here. {error}")
+            })?;
+        let Some(outcome) = receipt.outcome(&saved, topic) else {
+            if selected.try_get_untracked().flatten() == Some(receipt.conversation) {
+                thread.try_set(Some(saved));
+            }
+            return Err(
+                "The saved reply is still incomplete. Check for it again before sending."
+                    .to_owned(),
+            );
+        };
+        let answered = matches!(outcome, Outcome::Answered | Outcome::NotFound);
+        let show_saved = drafts
+            .try_update(|state| {
+                if state.receipt.as_ref() != Some(&receipt) {
+                    return false;
+                }
+                state.receipt = None;
+                if answered {
+                    let clear_new_scope =
+                        receipt.origin.is_none() && state.new_question == receipt.submitted;
+                    state.clear_submitted(&receipt);
+                    if clear_new_scope {
+                        state.new_scope.clear();
+                        state.new_scope_mode = None;
+                    }
+                    if state.selected == receipt.origin {
+                        state.selected = Some(receipt.conversation);
+                    }
+                }
+                state.selected == Some(receipt.conversation)
+            })
+            .unwrap_or(false);
+        if show_saved {
+            thread.try_set(Some(saved));
+        }
+        persist();
+        Ok(answered)
+    };
+
     let action = Action::new(move |command: &Command| {
-        let cmd = *command;
+        let command = *command;
         async move {
-            confirm.set(false);
-            error.set(String::new());
-            let previous = active.get_untracked();
+            if let Command::SetSources(choice) = command {
+                source_error.try_set(String::new());
+                let current = thread.with_untracked(|thread| {
+                    thread
+                        .as_ref()
+                        .map(|saved| (saved.summary.id, saved.scope_paper_ids.clone()))
+                });
+                if let Some((id, selected_ids)) = current {
+                    let selection = choice.apply(selected_ids);
+                    saving_sources.try_set(true);
+                    let result = set_conversation_scope(topic, id, selection.clone()).await;
+                    saving_sources.try_set(false);
+                    match result {
+                        Ok(()) => {
+                            thread.try_update(|thread| {
+                                if let Some(saved) =
+                                    thread.as_mut().filter(|saved| saved.summary.id == id)
+                                {
+                                    saved.scope_mode = Some(if selection.is_some() {
+                                        ConversationScope::Fixed
+                                    } else {
+                                        ConversationScope::AllReady
+                                    });
+                                    saved.scope_paper_ids = selection.unwrap_or_default();
+                                }
+                            });
+                        }
+                        Err(error) => {
+                            source_error.try_set(format!("Couldn’t update sources. {error}"));
+                        }
+                    }
+                }
+                return;
+            }
+            source_error.try_set(String::new());
+            confirm.try_set(false);
+            error.try_set(String::new());
             let result = async {
-                let id = match cmd {
+                match command {
                     Command::Delete(id) => {
-                        delete_conversation(id).await.map_err(|e| e.to_string())?;
-                        drafts.update(|state| {
+                        delete_conversation(id).await.map_err(|error| error.to_string())?;
+                        drafts.try_update(|state| {
                             state.questions.remove(&id);
+                            if state.receipt.as_ref().is_some_and(|receipt| receipt.conversation == id) {
+                                state.receipt = None;
+                            }
                         });
                         reset();
-                        return Ok::<_, String>(());
                     }
-                    Command::Open(id) | Command::Restore(id) => id,
+                    Command::Open(id) | Command::Restore(id) => {
+                        progress.try_set("Opening conversation…".into());
+                        let saved = load_thread(topic, id).await?;
+                        drafts.try_update(|state| state.selected = Some(id));
+                        thread.try_set(Some(saved));
+                        persist();
+                        if matches!(command, Command::Open(_)) {
+                            if let Some(details) = switcher.get_untracked() {
+                                details.set_open(false);
+                            }
+                            if let Some(section) = conversation.get_untracked() {
+                                let _ = section.focus();
+                            }
+                        }
+                    }
+                    Command::Recover => {
+                        if let Some(receipt) = drafts.with_untracked(|state| state.receipt.clone())
+                            && !recover(receipt).await? {
+                            return Err("The saved reply did not complete. Your draft is available to edit and send again.".into());
+                        }
+                    }
+                    Command::SetSources(_) => {}
                     Command::Send => {
-                        if !can_send.get_untracked() {
+                        let origin = active.get_untracked();
+                        let text = question.get_untracked();
+                        let ids = scope.get_untracked();
+                        if origin != selected.get_untracked() || text.trim().is_empty() || ids.is_empty() || awaiting_read.get_untracked() {
                             return Ok(());
                         }
+                        let selection = (origin.is_none() && scope_mode.get_untracked() == Some(ConversationScope::Fixed)).then_some(ids);
+                        let model = model.get_untracked();
+                        pending_turn.set(Some(text.clone()));
                         progress.set("Finding passages…".into());
-                        let selection = previous.is_none()
-                            .then(|| drafts.with_untracked(|state| state.new_scope.clone()));
-                        let selected = model.get_untracked();
-                        let stream = ask(
-                            topic,
-                            previous,
-                            question.get_untracked(),
-                            selection,
-                            (!selected.is_empty()).then_some(selected),
-                        )
-                        .await
-                        .map_err(|e| e.to_string())?;
-                        let (id, _) = read_stream(stream, move |event| match event {
-                            AnswerEvent::Sources { sources } => {
-                                progress.set(format!("Checking {} passages…", sources.len()))
-                            }
-                            AnswerEvent::Delta { text } => preview.update(|s| s.push_str(&text)),
-                            _ => {}
-                        })
-                        .await?;
-                        id
-                    }
-                };
-                let saved = get_conversation(id).await.map_err(|error| {
-                    if matches!(cmd, Command::Restore(_)) {
-                        "Couldn’t reopen this conversation. Try again or copy your draft before starting a new conversation.".to_owned()
-                    } else {
-                        error.to_string()
-                    }
-                })?;
-                if saved.summary.topic_id != topic {
-                    return Err("This conversation belongs to another topic. You can copy your draft and choose a conversation in this topic.".to_owned());
-                }
-                drafts.update(|state| {
-                    if matches!(cmd, Command::Send) {
-                        state.set_question(String::new());
-                        if previous.is_none() {
-                            state.new_scope.clear();
+                        scroll_to_latest(conversation);
+                        let streamed = match ask(topic, origin, text.clone(), selection, (!model.is_empty()).then(|| model.to_owned())).await {
+                            Ok(stream) => read_stream(stream, move |event| match event {
+                                AnswerEvent::Started { conversation_id, message_id } => {
+                                    drafts.try_update(|state| state.receipt = Some(Receipt {
+                                        origin, submitted: text.clone(), conversation: conversation_id, message: message_id,
+                                    }));
+                                    persist();
+                                }
+                                AnswerEvent::Sources { sources } => { progress.try_set(format!("Checking {} passages…", sources.len())); }
+                                AnswerEvent::Delta { text } => { preview.try_update(|value| value.push_str(&text)); }
+                                _ => {}
+                            }).await.map(|_| ()),
+                            Err(error) => Err(error.to_string()),
+                        };
+                        let receipt = drafts.try_with_untracked(|state| state.receipt.clone()).flatten();
+                        if let Some(receipt) = receipt && recover(receipt).await? {
+                            return Ok(());
                         }
-                    }
-                    state.selected = Some(id);
-                });
-                if !matches!(cmd, Command::Restore(_)) {
-                    persist();
-                }
-                thread.set(Some(saved));
-                if matches!(cmd, Command::Open(_)) {
-                    if let Some(details) = switcher.get_untracked() {
-                        details.set_open(false);
-                    }
-                    if let Some(section) = conversation.get_untracked() {
-                        let _ = section.focus();
+                        streamed?;
                     }
                 }
-                Ok(())
-            }
-            .await;
+                Ok::<_, String>(())
+            }.await;
             if let Err(message) = result {
-                error.set(message)
+                error.try_set(message);
             }
-            preview.set(String::new());
-            progress.set(String::new());
-            if matches!(cmd, Command::Send | Command::Delete(_)) {
+            pending_turn.try_set(None);
+            preview.try_set(String::new());
+            progress.try_set(String::new());
+            if matches!(command, Command::Send | Command::Recover) {
+                scroll_to_latest(conversation);
+            }
+            if !drafts.is_disposed()
+                && matches!(
+                    command,
+                    Command::Send | Command::Delete(_) | Command::Recover
+                )
+            {
                 history.refetch();
             }
         }
     });
+
     #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
-    Effect::new(move |_| {
-        if let Some(mut saved) = browser::load(topic) {
-            if let Some(paper) = initial {
-                saved.selected = None;
-                saved.new_scope = vec![paper];
-            }
-            let selected = saved.selected;
+    Effect::new(move |previous: Option<()>| {
+        let paper = paper_query();
+        if previous.is_none()
+            && let Some(saved) = browser::load(topic)
+        {
             drafts.set(saved);
-            if let Some(id) = selected {
-                progress.set("Reopening conversation…".into());
+        }
+        if drafts.try_update(|state| state.apply_paper_bookmark(paper)) == Some(true) {
+            thread.set(None);
+        }
+        persist();
+        if previous.is_none() {
+            let (recover, selected) =
+                drafts.with_untracked(|state| (state.receipt.is_some(), state.selected));
+            if recover {
+                action.dispatch(Command::Recover);
+            } else if let Some(id) = selected {
                 action.dispatch(Command::Restore(id));
             }
         }
     });
     #[cfg(not(all(feature = "hydrate", target_arch = "wasm32")))]
     let _ = Command::Restore;
+
     let busy = action.pending();
     let paid = paid_status(action.version());
-    let key_missing = move || {
+    let blocked = move || {
         paid.with(|status| {
-            status
-                .as_ref()
-                .is_some_and(|status| status.openai_key_configured == Some(false))
+            status.as_ref().and_then(|status| {
+                if status.openai_key_configured == Some(false) {
+                    Some("Add an OpenAI API key to send messages. You can still edit your draft.")
+                } else if status.budget_remaining_usd.is_some_and(|usd| usd <= 0.0)
+                    && status.budget_limit_usd > 0.0
+                {
+                    Some("The monthly spending limit is reached. Your draft is still available.")
+                } else {
+                    None
+                }
+            })
         })
+    };
+    let can_send = move || {
+        !busy.get()
+            && active.get() == selected.get()
+            && !awaiting_read.get()
+            && !scope.with(Vec::is_empty)
+            && blocked().is_none()
+            && question.with(|text| !text.trim().is_empty())
     };
     let open = Callback::new(move |id| {
         if !busy.get_untracked() {
@@ -265,136 +518,223 @@ fn TopicAsk(topic: TopicId) -> impl IntoView {
             let _ = field.focus();
         }
     });
-    view!{
-        <Suspense>
-            {move || paid.get().map(|status| view! {
-                <StatusBanner status=BannerStatus { openai_key_configured: None, ..status }/>
-            })}
-        </Suspense>
-        <div class="ask-grid">
+    let sources_locked =
+        Signal::derive(move || busy.get() || active.get() != selected.get() || awaiting_read.get());
+    let choose_sources = move |choice| {
+        if sources_locked.get_untracked() {
+            return;
+        }
+        if active.get_untracked().is_some() {
+            action.dispatch(Command::SetSources(choice));
+        } else {
+            drafts.update(|state| {
+                let scope = choice.apply(std::mem::take(&mut state.new_scope));
+                state.new_scope_mode = Some(if scope.is_some() {
+                    ConversationScope::Fixed
+                } else {
+                    ConversationScope::AllReady
+                });
+                state.new_scope = scope.unwrap_or_default();
+            });
+            persist();
+        }
+    };
+    let scope_controls = ScopeControls {
+        cited: Signal::derive(move || {
+            evidence
+                .selected
+                .with(|item| item.as_ref().and_then(|c| c.paper_id))
+        }),
+        selected: Signal::derive(move || {
+            if scope_mode.get() == Some(ConversationScope::AllReady) {
+                Vec::new()
+            } else {
+                scope.get()
+            }
+        }),
+        all_ready: Signal::derive(move || scope_mode.get() == Some(ConversationScope::AllReady)),
+        locked: sources_locked,
+        saving: saving_sources.into(),
+        error: source_error.into(),
+        select: Callback::new(move |(id, checked)| {
+            if ready.with_untracked(|ready| ready.contains(&id)) {
+                choose_sources(SourceChoice::Paper(id, checked));
+            }
+        }),
+        select_all: Callback::new(move |()| choose_sources(SourceChoice::AllReady)),
+    };
+    let sources_view = view! { <LibraryContent sources scope=Some(scope_controls)/> };
+    let chat = view! {
+        <div class="chat-header">
+            <PanelToggle panel=panels.sources evidence/>
+            <h2 id="workspace-chat-title">"Chat"</h2>
+            <div class="chat-toolbar">
+            <button type="button" class="icon-button" aria-label="New conversation" title="New conversation"
+                disabled=move || busy.get() on:click=move |_| start.run(())><Icon glyph=Glyph::Edit/></button>
             <details class="ask-switcher" node_ref=switcher>
-                <summary>
-                    <span>"Conversations"</span>
-                    {move || thread.with(|thread| thread.as_ref().map(|saved| saved.summary.title.clone()))
-                        .map(|title| view! { <span class="ask-switcher-title">{title}</span> })}
-                    <span class="disclosure-chevron" aria-hidden="true"></span>
+                <summary class="icon-button" aria-label="Conversation history" title="Conversation history">
+                    <Icon glyph=Glyph::History/>
                 </summary>
-                <ConversationChoices history active busy start open/>
+                <div class="history-menu">
+                <ConversationChoices history active busy open/>
+            {move || active.get().map(|id| view! {
+                <div class="conversation-actions" role="group" aria-label="Active conversation">
+                    <button type="button" class:icon-button=move || !confirm.get()
+                        disabled=move || busy.get() aria-label="Delete conversation" title="Delete conversation"
+                        on:click=move |_| {
+                            if confirm.get_untracked() { action.dispatch(Command::Delete(id)); } else { confirm.set(true); }
+                        }>
+                        <Show when=move || confirm.get() fallback=|| view! { <Icon glyph=Glyph::Trash/> }>
+                            "Delete conversation"
+                        </Show>
+                    </button>
+                    <Show when=move || confirm.get()>
+                        <button type="button" class="icon-button" aria-label="Cancel deletion" title="Cancel deletion"
+                            on:click=move |_| confirm.set(false)><Icon glyph=Glyph::Close/></button>
+                    </Show>
+                </div>
+            })}
+                </div>
             </details>
-            <section class="ask-thread" aria-label="Conversation" node_ref=conversation tabindex="-1">
-                <Show when=move || active.get().is_none() && can_send.get() && !busy.get()>
-                    <div class="ask-intro">
-                        <h3>"Ask about your papers"</h3>
-                        <p>"Ask about methods, findings, or disagreements. Open a citation to check the passage."</p>
+            <PanelToggle panel=panels.tools evidence/>
+            </div>
+        </div>
+        <section class="ask-thread" aria-label="Conversation" node_ref=conversation tabindex="-1">
+
+            <Show when=move || selected.get().is_none() && !busy.get() && !awaiting_read.get()>
+                <div class="ask-intro">
+                    <h3>"Ask your sources"</h3>
+                    <div class="chat-starters" hidden=move || !question.with(String::is_empty)>
+                        {["What are the main findings?", "How did the authors collect their data?", "Where do these sources disagree?"]
+                            .map(|prompt| view! {
+                                <button type="button" on:click=move |_| {
+                                    edit.run(prompt.to_owned());
+                                    if let Some(field) = question_field.get_untracked() {
+                                        let _ = field.focus();
+                                    }
+                                }>{prompt}</button>
+                            }).collect_view()}
+                    </div>
+                </div>
+            </Show>
+            {move || messages.get().into_iter().map(|message| view! { <Turn topic message/> }).collect_view()}
+            {move || pending_turn.get().map(|text| view! { <p class="ask-question"><strong>"You"</strong>{text}</p> })}
+            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty)>{move || progress.get()}</p>
+            <div class="answer-preview" hidden=move || preview.with(String::is_empty)>
+                <strong>"Assistant · Draft response"</strong>
+                <p>{move || preview.get()}</p>
+            </div>
+            <p role="alert" hidden=move || error.with(String::is_empty)>{move || error.get()}</p>
+            <Show when=move || !busy.get() && awaiting_read.get()>
+                <div class="conversation-actions">
+                    <button type="button" on:click=move |_| { action.dispatch(Command::Recover); }>"Check for saved reply"</button>
+                    <button type="button" on:click=move |_| {
+                        drafts.update(|state| state.receipt = None);
+                        persist();
+                        error.set(String::new());
+                    }>"Keep draft and stop checking"</button>
+                </div>
+            </Show>
+            <Show when=move || !busy.get() && active.get() != selected.get()>
+                <button type="button" on:click=move |_| {
+                    if let Some(id) = selected.get_untracked() { action.dispatch(Command::Restore(id)); }
+                }>"Retry opening conversation"</button>
+            </Show>
+        </section>
+        <form class="ask-composer" on:submit=move |event| {
+            event.prevent_default();
+            if untrack(can_send) { action.dispatch(Command::Send); }
+        }>
+            <div class="ask-input-row">
+                <label>
+                    <span class="sr-only">"Message"</span>
+                    <textarea node_ref=question_field rows=1 maxlength=8000 required
+                        disabled=move || pending_turn.with(Option::is_some)
+                        placeholder=move || if active.get().is_some() { "Ask a follow-up…" } else { "Ask a question…" }
+                        prop:value=move || question.get()
+                        on:input=move |event| edit.run(event_target_value(&event))></textarea>
+                </label>
+                <Transition>
+                    <button type="submit" class="ask-send" disabled=move || !can_send()
+                        aria-describedby=move || blocked().map(|_| "chat-send-reason") title="Send message">
+                        <span class="sr-only">"Send message"</span>
+                        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+                    </button>
+                </Transition>
+            </div>
+            <Transition>
+                <div class="ask-controls">
+                    <button type="button" class="chat-scope" aria-controls="workspace-sources"
+                        on:click=move |_| {
+                            evidence.clear(false);
+                            panels.sources.set_hidden(false);
+                            pane.set(SidePane::Sources);
+                            #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+                            request_animation_frame(move || {
+                                use wasm_bindgen::JsCast;
+                                if let Some(node) = document().get_element_by_id("workspace-sources")
+                                    && let Ok(node) = node.dyn_into::<web_sys::HtmlElement>()
+                                {
+                                    let _ = node.focus();
+                                }
+                            });
+                        }
+                        title=move || match scope_mode.get() {
+                        Some(ConversationScope::AllReady) => format!("All ready sources · {}", scope.with(Vec::len)),
+                        Some(ConversationScope::Fixed) => scope.with(|ids| match ids.as_slice() {
+                            [] => "No selected sources are ready".to_owned(),
+                            [id] => sources.title(*id).map_or_else(|| "1 selected source".to_owned(), |title| format!("1 selected source · {title}")),
+                            ids => format!("{} selected sources", ids.len()),
+                        }),
+                        None => "Source scope unavailable. Reopen this conversation.".to_owned(),
+                    }>
+                        <Icon glyph=Glyph::Library/>
+                        <span aria-live="polite">{move || match (scope_mode.get(), scope.with(Vec::len)) {
+                            (None, _) => "Scope unavailable".to_owned(),
+                            (_, 0) => "No sources".to_owned(),
+                            (Some(ConversationScope::AllReady), count) => format!("All sources · {count}"),
+                            (_, 1) => "1 source".to_owned(),
+                            (_, count) => format!("{count} sources"),
+                        }}</span>
+                    </button>
+                    <label><span class="sr-only">"Model"</span>
+                        <select disabled=move || busy.get() || blocked().is_some()
+                            on:change=move |event| {
+                                drafts.update(|state| state.model = event_target_value(&event));
+                                persist();
+                            }>
+                            <option value="" prop:selected=move || model.get().is_empty()>"Default model"</option>
+                            {ASK_MODELS.map(|option| view! {
+                                <option value=option.id prop:selected=move || model.get()==option.id>{option.label}</option>
+                            }).collect_view()}
+                        </select>
+                    </label>
+                </div>
+                <Show when=move || storage_unavailable.get()>
+                    <p role="status">"This browser couldn’t save your draft. Copy it before leaving or refreshing."</p>
+                </Show>
+                <Show when=move || blocked().is_some() || (!busy.get() && !error.with(String::is_empty)) || scope.with(Vec::is_empty)>
+                    <div class="ask-unavailable">
+                        {move || blocked().map(|reason| view! { <p id="chat-send-reason" role="status">{reason}</p> })}
+                        {move || (blocked().is_none() && scope.with(Vec::is_empty) && scope_mode.get().is_some())
+                            .then_some("Add a ready source or change your selection in Sources.")}
+                        <div class="ask-recovery-links">
+                            <a href=format!("/topics/{topic}/search?mode=keyword")>"Search by keyword"</a>
+                            {move || blocked().map(|_| view! {
+                                <a href="/settings#openai-setup" target="_self">"Settings & usage"</a>
+                            })}
+                        </div>
                     </div>
                 </Show>
-                {move ||thread.get().map(|t|t.messages.into_iter().map(|message|view!{<Turn topic message/>}).collect_view())}
-                <div role="status">{move ||progress.get()}</div>
-                <div class="answer-preview" hidden=move || preview.with(String::is_empty)>
-                    {move || preview.get()}
-                </div>
-                <p role="alert">{move ||error.get()}</p>
-                <form class="ask-composer" on:submit=move |ev|{
-                    ev.prevent_default();
-                    if !busy.get_untracked()
-                        && can_send.get_untracked()
-                        && submit_button.get_untracked().is_some_and(|button| !button.disabled())
-                    {
-                        action.dispatch(Command::Send);
-                    }
-                }>
-                    <label>"Question"<textarea node_ref=question_field rows=3 maxlength=8000 required disabled=move ||busy.get()
-                        placeholder="How do these papers measure uncertainty?"
-                        prop:value=move || question.get()
-                        on:input=move |ev| {
-                            drafts.update(|state| state.set_question(event_target_value(&ev)));
-                            persist();
-                        }></textarea></label>
-                    <Show when=move || storage_unavailable.get()>
-                        <p role="status">"This browser couldn’t save your draft. Copy it before leaving or refreshing."</p>
-                    </Show>
-                    {move || (!busy.get() && !can_send.get()).then(|| {
-                        view! {
-                            <button type="button" on:click=move |_| {
-                                if let Some(id) = drafts.with_untracked(|state| state.selected) {
-                                    action.dispatch(Command::Restore(id));
-                                }
-                            }>"Retry opening conversation"</button>
-                        }
-                    })}
-                    <details class="ask-sources" hidden=move || !can_send.get()>
-                        <summary>{move || scope.with(|selection| match selection.len() {
-                            0 => "Sources · All ready papers".to_owned(),
-                            1 => "Sources · 1 selected paper".to_owned(),
-                            count => format!("Sources · {count} selected papers"),
-                        })}</summary>
-                        <fieldset aria-label="Select source papers" disabled=move ||busy.get() || !can_send.get() || active.get().is_some()>
-                            <p>{move ||if active.get().is_some(){"Start a new conversation to change sources."}else{"Leave all boxes unchecked to search every ready paper."}}</p>
-                            <Suspense>{move ||papers.get().map(|result|match result{
-                                Err(e)=>view!{<p role="alert">{e.to_string()}</p>}.into_any(),
-                                Ok(items) if items.is_empty()=>view!{<p>"Add a paper to the library to get started."</p>}.into_any(),
-                                Ok(items)=>items.into_iter().map(|p|{
-                                    let id=p.id;
-                                    view!{<label><input type="checkbox" prop:checked=move ||scope.with(|s|s.contains(&id))
-                                        on:change=move |ev| {
-                                            drafts.update(|state| {
-                                                state.new_scope.retain(|paper| *paper != id);
-                                                if event_target_checked(&ev) {
-                                                    state.new_scope.push(id);
-                                                }
-                                            });
-                                            persist();
-                                        }/>{p.title}</label>}
-                                }).collect_view().into_any()
-                            })}</Suspense>
-                        </fieldset>
-                    </details>
-                    <Suspense>
-                        <div class="ask-controls">
-                            <label>"Model"
-                                <select disabled=move || busy.get() || key_missing()
-                                    prop:value=move || model.get()
-                                    on:change=move |ev| model.set(event_target_value(&ev))>
-                                    <option value="">"Use Settings default"</option>
-                                    {ASK_MODELS.into_iter().map(|option| view! {
-                                        <option value=option.id>{option.label}</option>
-                                    }).collect_view()}
-                                </select>
-                            </label>
-                            <button type="submit" node_ref=submit_button
-                                aria-describedby=move || key_missing().then_some("ask-key-required")
-                                disabled=move || busy.get() || !can_send.get() || key_missing() || question.with(|q| q.trim().is_empty())>
-                                "Ask question"
-                            </button>
-                        </div>
-                        <Show when=key_missing>
-                            <div class="ask-unavailable">
-                                <p id="ask-key-required" role="status">"Add an OpenAI API key to send questions. You can still edit your draft."</p>
-                                <div class="ask-recovery-links">
-                                    <a href=format!("/topics/{topic}/search?mode=keyword")>"Search by keyword"</a>
-                                    <a href="/settings#openai-setup" target="_self">"OpenAI setup"</a>
-                                </div>
-                            </div>
-                        </Show>
-                    </Suspense>
-                    {move ||active.get().map(|id|view!{
-                        <div class="conversation-actions">
-                            <button type="button" disabled=move ||busy.get() on:click=move |_|{
-                                if confirm.get_untracked(){action.dispatch(Command::Delete(id));}else{confirm.set(true)}
-                            }>{move ||if confirm.get(){"Confirm deletion"}else{"Delete conversation"}}</button>
-                            <Show when=move ||confirm.get()>
-                                <button type="button" on:click=move |_|confirm.set(false)>"Cancel"</button>
-                            </Show>
-                        </div>
-                    })}
-                </form>
-            </section>
-            <aside class="ask-history" aria-labelledby="ask-history-heading">
-                <h3 id="ask-history-heading">"Conversations"</h3>
-                <ConversationChoices history active busy start open/>
-            </aside>
-        </div>
-    }.into_any()
+            </Transition>
+        </form>
+    };
+    workspace_layout(
+        topic,
+        sources_view.into_any(),
+        chat.into_any(),
+        Some(workspace),
+    )
 }
 
 #[component]
@@ -402,13 +742,10 @@ fn ConversationChoices(
     history: Resource<Result<Vec<ConversationSummary>, AppError>>,
     active: Memo<Option<ConversationId>>,
     #[prop(into)] busy: Signal<bool>,
-    start: Callback<()>,
     open: Callback<ConversationId>,
 ) -> impl IntoView {
     view! {
         <div class="ask-history-actions">
-            <button type="button" disabled=move || busy.get()
-                on:click=move |_| start.run(())>"New conversation"</button>
             <Suspense fallback=|| view! { <p role="status">"Loading conversations…"</p> }>
                 {move || history.get().map(|result| match result {
                     Err(error) => view! { <p role="alert">{error.to_string()}</p> }.into_any(),
@@ -460,6 +797,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_draft_retains_exact_text_and_fixed_scope() -> serde_json::Result<()> {
+        let state: Drafts = serde_json::from_value(serde_json::json!({
+            "new_question": "  First line\nSecond line 🌱 ", "new_scope": [3]
+        }))?;
+        assert_eq!(state.question(), "  First line\nSecond line 🌱 ");
+        assert_eq!(state.selected_model(), "");
+        assert_eq!(state.scope_mode(), ConversationScope::Fixed);
+        assert!(state.receipt.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn model_survives_draft_restore_and_rejects_stale_options() -> serde_json::Result<()> {
+        let mut state = Drafts {
+            model: ASK_MODELS[1].id.to_owned(),
+            ..Drafts::default()
+        };
+        state.set_question("Follow up".into());
+        state.selected = Some(ConversationId::new(1));
+        let mut restored: Drafts = serde_json::from_str(&serde_json::to_string(&state)?)?;
+        assert_eq!(restored.selected_model(), ASK_MODELS[1].id);
+        restored.model = "retired".into();
+        assert_eq!(restored.selected_model(), "");
+        Ok(())
+    }
+
+    #[test]
+    fn paper_bookmark_applies_once_and_preserves_its_resumed_thread() {
+        let mut drafts = Drafts::default();
+        assert!(drafts.apply_paper_bookmark(Some("3".into())));
+        assert_eq!(drafts.new_scope, [PaperId::new(3)]);
+        let id = ConversationId::new(7);
+        drafts.selected = Some(id);
+        drafts.set_question("Pick up here".into());
+        assert!(!drafts.apply_paper_bookmark(Some("3".into())));
+        assert_eq!(drafts.selected, Some(id));
+        assert_eq!(drafts.question(), "Pick up here");
+        assert!(drafts.apply_paper_bookmark(Some("invalid".into())));
+        assert_eq!(drafts.selected, None);
+        assert!(drafts.new_scope.is_empty());
+        assert_eq!(drafts.scope_mode(), ConversationScope::Fixed);
+    }
+
+    #[test]
+    fn recovery_only_clears_the_original_draft_for_the_matching_completed_reply() {
+        let topic = TopicId::new(7);
+        let id = ConversationId::new(3);
+        let message = MessageId::new(9);
+        let receipt = Receipt {
+            origin: None,
+            submitted: " First\nSecond ".into(),
+            conversation: id,
+            message,
+        };
+        let mut drafts = Drafts {
+            new_question: receipt.submitted.clone(),
+            receipt: Some(receipt.clone()),
+            ..Drafts::default()
+        };
+        let mut saved = ConversationView {
+            summary: ConversationSummary {
+                topic_id: TopicId::new(8),
+                id,
+                title: "Thread".into(),
+            },
+            scope_mode: Some(ConversationScope::AllReady),
+            scope_paper_ids: vec![],
+            messages: vec![],
+        };
+        assert_eq!(receipt.outcome(&saved, topic), None);
+        saved.summary.topic_id = topic;
+        saved.messages.push(MessageView {
+            id: MessageId::new(8),
+            role: MessageRole::Assistant,
+            content: "Other answer".into(),
+            outcome: Some(Outcome::Answered),
+            flags: vec![],
+            citations: vec![],
+        });
+        assert_eq!(receipt.outcome(&saved, topic), None);
+        saved.messages[0].id = message;
+        saved.messages[0].outcome = None;
+        assert_eq!(receipt.outcome(&saved, topic), None);
+        assert_eq!(drafts.question(), " First\nSecond ");
+        saved.messages[0].outcome = Some(Outcome::Error);
+        assert_eq!(receipt.outcome(&saved, topic), Some(Outcome::Error));
+        assert_eq!(drafts.question(), receipt.submitted);
+        saved.messages[0].outcome = Some(Outcome::NotFound);
+        assert_eq!(receipt.outcome(&saved, topic), Some(Outcome::NotFound));
+        drafts.new_question.push_str("edited");
+        drafts.clear_submitted(&receipt);
+        assert!(drafts.question().ends_with("edited"));
+        drafts.new_question.clone_from(&receipt.submitted);
+        drafts.clear_submitted(&receipt);
+        assert!(drafts.question().is_empty());
+    }
+
+    #[test]
     fn saved_ask_state_restores_threads_and_new_conversation_drafts() -> serde_json::Result<()> {
         let first = ConversationId::new(1);
         let second = ConversationId::new(2);
@@ -506,14 +941,16 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
     };
     view!{
         <article>
+            <p class="chat-speaker"><BrandMark/>"Paper Graph"</p>
             <CitedText text citations=message.citations/>
             {message.flags.into_iter().map(|flag|view!{<p class="answer-warning">{match flag{
                 AnswerFlag::InvalidCitationsRemoved=>"Invalid citations were removed.",
                 AnswerFlag::HasUncitedParagraphs=>"Some paragraphs have no supporting citation."
             }}</p>}).collect_view()}
             {(message.outcome==Some(Outcome::Answered)).then(||view!{
-                <button type="button" disabled=move ||save.pending().get() ||save.value().with(|v|matches!(v,Some(Ok(_))))
-                    on:click=move |_|{save.dispatch(title.clone());}>"Save as note"</button>
+                <button type="button" class="icon-button" aria-label="Save as note" title="Save as note"
+                    disabled=move ||save.pending().get() ||save.value().with(|v|matches!(v,Some(Ok(_))))
+                    on:click=move |_|{save.dispatch(title.clone());}><Icon glyph=Glyph::Bookmark/></button>
                 <span role="status">{move ||save.value().get().map(|r|match r{Ok(_)=>"Saved in Notes.".into(),Err(e)=>e.to_string()})}</span>
             })}
         </article>

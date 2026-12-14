@@ -212,13 +212,13 @@ impl AskService {
             if !scope.is_empty() && scope != saved.scope_paper_ids {
                 return Err(AppError::validation(
                     "scope",
-                    "Start a new conversation to change the paper selection.",
+                    "Update the conversation’s source selection before sending.",
                 ));
             }
-            if saved.scope_paper_ids.is_empty() && repo.was_scoped(id).await? {
+            if saved.scope_paper_ids.is_empty() && saved.scope_is_fixed {
                 return Err(AppError::validation(
                     "scope",
-                    "The selected papers were removed. Start a new conversation.",
+                    "Select ready papers or use all ready sources before sending.",
                 ));
             }
             let skip = saved.messages.len().saturating_sub(12);

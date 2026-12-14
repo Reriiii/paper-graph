@@ -1,19 +1,25 @@
 //! Serves the original PDFs for stored papers.
 
-use std::fmt::Write;
+use std::{fmt::Write, time::Duration};
 
 use axum::{
     Router,
-    extract::{Request, State},
+    extract::{Path, Request, State},
     http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::get,
 };
-use domain::{enums::PaperStatus, ids::PaperId};
+use domain::{
+    enums::PaperStatus,
+    ids::{PaperId, PassageId},
+};
+use extract::{pdf::Limits, subprocess::preview_isolated};
 use store::{
     db::StoreError,
     files::{FileStore, sanitize_display_name},
+    passages::PassageRepo,
 };
+use tokio::sync::Semaphore;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -22,15 +28,73 @@ use crate::server::AppState;
 type FileError = (StatusCode, &'static str);
 const PDF_NOT_FOUND: FileError = (StatusCode::NOT_FOUND, "PDF not found");
 const PDF_UNAVAILABLE: FileError = (StatusCode::INTERNAL_SERVER_ERROR, "Could not read PDF");
+static PDF_PREVIEWS: Semaphore = Semaphore::const_new(2);
 
 /// Routes for inline PDF responses.
 pub fn router() -> Router<AppState> {
     Router::new().nest(
         "/files/",
         Router::new()
+            .route("/preview/{paper}/{passage}", get(serve_citation_pdf))
             .route("/{file}", get(serve_pdf))
             .fallback(|| async { PDF_NOT_FOUND }),
     )
+}
+
+async fn serve_citation_pdf(
+    State(state): State<AppState>,
+    Path((paper, passage)): Path<(PaperId, PassageId)>,
+) -> Result<Response, FileError> {
+    let saved = PassageRepo::new(state.db.clone())
+        .get(passage)
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFound { .. } => PDF_NOT_FOUND,
+            other => pdf_store_error(other),
+        })?;
+    if saved.paper_id != paper {
+        return Err(PDF_NOT_FOUND);
+    }
+    let fallback = || {
+        Redirect::to(&format!(
+            "/papers/{paper}?passage={passage}&view=passage&pdf=unavailable"
+        ))
+        .into_response()
+    };
+    let Some(path) = FileStore::new(state.db.clone(), state.data_dir.join("files"))
+        .path_for(paper)
+        .await
+        .map_err(pdf_store_error)?
+    else {
+        return Ok(fallback());
+    };
+    let Ok(page) = usize::try_from(saved.page_start) else {
+        return Ok(fallback());
+    };
+    let Ok(_permit) = PDF_PREVIEWS.try_acquire() else {
+        return Ok(fallback());
+    };
+    let limits = Limits::from_settings(&state.settings.ingest);
+    let timeout = Duration::from_secs(
+        state
+            .settings
+            .ingest
+            .extract_timeout_secs
+            .unsigned_abs()
+            .min(10),
+    );
+    match preview_isolated(&path, page, &saved.text, &limits, timeout).await {
+        Ok(Some(bytes)) => {
+            let mut response = bytes.into_response();
+            inline_pdf_headers(
+                response.headers_mut(),
+                "Citation preview.pdf",
+                "private, no-store",
+            );
+            Ok(response)
+        }
+        Ok(None) | Err(_) => Ok(fallback()),
+    }
 }
 
 fn paper_id(path: &str) -> Option<PaperId> {
@@ -86,30 +150,27 @@ async fn serve_pdf(State(state): State<AppState>, request: Request) -> Result<Re
         _ => return Ok(response.into_response()),
     }
 
-    let headers = response.headers_mut();
+    inline_pdf_headers(response.headers_mut(), &original_name, "private, max-age=0");
+    Ok(response.into_response())
+}
+
+fn inline_pdf_headers(headers: &mut axum::http::HeaderMap, filename: &str, cache: &'static str) {
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/pdf"),
     );
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        inline_disposition(&original_name),
-    );
+    headers.insert(header::CONTENT_DISPOSITION, inline_disposition(filename));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=0"),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     // CSP sandbox can interfere with native PDF viewers. Permit the same-origin PDF embed
     // while denying scripts and other resource types.
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; object-src 'self'"),
     );
-    Ok(response.into_response())
 }
 
 fn pdf_store_error(error: StoreError) -> FileError {

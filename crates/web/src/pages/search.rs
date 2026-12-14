@@ -10,9 +10,12 @@ use domain::{
 use leptos::{html, prelude::*};
 use leptos_router::hooks::use_query_map;
 
-use crate::api::{
-    library::{PaperFilter, list_papers},
-    search::search,
+use crate::{
+    api::{
+        library::{PaperFilter, list_papers},
+        search::search,
+    },
+    components::icon::{Glyph, Icon},
 };
 
 use super::use_route_id;
@@ -26,7 +29,6 @@ pub(crate) fn SearchPage() -> impl IntoView {
     view! {
         <section class="search-page">
             <h2>"Search"</h2>
-            <p class="section-description">"Find passages in this topic’s papers and open them in context."</p>
             <For each=move || route_id.get() key=|id| *id let:id>
                 <TopicSearch topic_id=TopicId::new(id)/>
             </For>
@@ -203,22 +205,23 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
         }>
             <div class="search-query">
                 <label>
-                    "Search terms"
-                    <input type="search" node_ref=query maxlength="1000" required
+                    <span class="sr-only">"Search terms"</span>
+                    <input type="search" node_ref=query maxlength="1000" required placeholder="Search passages in this topic…"
                            aria-describedby="search-phrase-hint"/>
                 </label>
                 <label>
-                    "Mode"
+                    <span class="sr-only">"Mode"</span>
                     <select node_ref=mode>
                         <option value="Hybrid" selected=!keyword_only>"Keyword + semantic"</option>
                         <option value="Keyword" selected=keyword_only>"Keyword only"</option>
                     </select>
                 </label>
-                <button type="submit" disabled=move || pending.get()>"Search"</button>
+                <button type="submit" class="icon-button" aria-label="Search" title="Search"
+                    disabled=move || pending.get()><Icon glyph=Glyph::Search/></button>
             </div>
-            <p id="search-phrase-hint" class="search-location">"Use quotation marks to search for an exact phrase."</p>
+            <p id="search-phrase-hint" class="search-location">"Use quotes for an exact phrase."</p>
             <details class="search-options" node_ref=filters>
-                <summary>"Filters"</summary>
+                <summary class="filter-summary"><Icon glyph=Glyph::Filter/>"Filters"</summary>
                 <fieldset class="search-filters" aria-label="Filter matching passages">
                     <label>
                         "Paper"

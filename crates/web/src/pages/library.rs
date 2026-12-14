@@ -10,12 +10,15 @@ use domain::{
 };
 use leptos::{html, prelude::*};
 
-use crate::api::library::{
-    PaperFilter, add_paper_to_topic, delete_paper, import_identifier, list_papers,
-    remove_paper_from_topic, reprocess_paper, retry_paper, update_paper_metadata,
+use crate::{
+    api::library::{
+        PaperFilter, add_paper_to_topic, delete_paper, get_paper_text, import_identifier,
+        list_papers, remove_paper_from_topic, reprocess_paper, retry_paper, update_paper_metadata,
+    },
+    components::icon::{Glyph, Icon},
 };
 
-use super::use_route_id;
+use super::{paper::ExtractedPages, use_route_id};
 
 type Papers = BTreeMap<PaperId, Arc<PaperSummary>>;
 
@@ -33,7 +36,7 @@ const STATUSES: [PaperStatus; 4] = [
     PaperStatus::Failed,
 ];
 
-/// Shows the topic library at both the topic index and Library tab routes.
+/// Shows the full-page topic library.
 #[component]
 pub(crate) fn LibraryPage() -> impl IntoView {
     let route_id = use_route_id();
@@ -55,23 +58,16 @@ fn TopicLibrary(topic_id: TopicId) -> impl IntoView {
         return view! { <p role="alert">"The library is unavailable."</p> }.into_any();
     }
 
-    let initial = Resource::new_blocking(
-        || (),
-        move |()| list_papers(topic_id, PaperFilter::default()),
-    );
+    let initial = load_topic_sources(topic_id);
     view! {
         <Suspense fallback=|| view! { <p role="status">"Loading papers…"</p> }>
             {move || Suspend::new(async move {
-                match initial.await {
-                    Ok(papers) => view! { <LibraryContent topic_id initial_papers=papers/> }.into_any(),
-                    Err(error) => view! {
-                        <p role="alert">{error.to_string()}</p>
-                        <button type="button" on:click=move |_| initial.refetch()>"Reload papers"</button>
-                    }.into_any(),
-                }
+                let sources = TopicSources::new(topic_id, initial.await);
+                view! { <LibraryContent sources/> }
             })}
         </Suspense>
-    }.into_any()
+    }
+    .into_any()
 }
 
 fn index_papers(papers: Vec<PaperSummary>) -> Papers {
@@ -81,9 +77,142 @@ fn index_papers(papers: Vec<PaperSummary>) -> Papers {
         .collect()
 }
 
+pub(super) fn load_topic_sources(
+    topic_id: TopicId,
+) -> Resource<Result<Vec<PaperSummary>, AppError>> {
+    Resource::new_blocking(
+        || (),
+        move |()| list_papers(topic_id, PaperFilter::default()),
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TopicSources {
+    reuse: TopicReuse,
+    error: RwSignal<Option<String>>,
+}
+
+impl TopicSources {
+    pub(super) fn new(topic_id: TopicId, initial: Result<Vec<PaperSummary>, AppError>) -> Self {
+        let (initial, error) = match initial {
+            Ok(initial) => (initial, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let papers = RwSignal::new(index_papers(initial));
+        let refresh_error = RwSignal::new(error);
+        // Serialize refreshes and discard snapshots overtaken by a mutation or live update.
+        let revision = RwSignal::new(0_u64);
+        let reload = Action::new(move |_: &()| async move {
+            while let Some(start) = revision.try_get_untracked() {
+                let result = list_papers(topic_id, PaperFilter::default()).await;
+                match revision.try_get_untracked() {
+                    None => break,
+                    Some(current) if current != start => continue,
+                    Some(_) => {}
+                }
+                match result {
+                    Ok(list) => {
+                        papers.set(index_papers(list));
+                        refresh_error.set(None);
+                    }
+                    Err(error) => refresh_error.set(Some(error.to_string())),
+                }
+                break;
+            }
+        });
+        let refresh = Callback::new(move |()| {
+            revision.update(|value| *value = value.wrapping_add(1));
+            if !reload.pending().get_untracked() {
+                reload.dispatch(());
+            }
+        });
+
+        #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+        browser::watch_status(topic_id, papers, refresh, revision, reload.pending());
+
+        Self {
+            reuse: TopicReuse {
+                topic_id,
+                papers,
+                refresh,
+            },
+            error: refresh_error,
+        }
+    }
+
+    pub(super) fn ready(self) -> Memo<Vec<PaperId>> {
+        Memo::new(move |_| {
+            self.reuse.papers.with(|papers| {
+                papers
+                    .values()
+                    .filter(|paper| paper.status == PaperStatus::Ready)
+                    .map(|paper| paper.id)
+                    .collect()
+            })
+        })
+    }
+
+    pub(super) fn title(self, id: PaperId) -> Option<String> {
+        self.reuse
+            .papers
+            .with(|papers| papers.get(&id).map(|paper| paper.title.clone()))
+    }
+
+    pub(super) fn count(self) -> usize {
+        self.reuse.papers.with(BTreeMap::len)
+    }
+
+    pub(super) fn byline(self, id: PaperId) -> String {
+        self.reuse.papers.with(|papers| {
+            let Some(paper) = papers.get(&id) else {
+                return String::new();
+            };
+            let author = first_author(paper);
+            let year = paper.year.map(|year| year.to_string());
+            [author, year]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+    }
+}
+
+fn first_author(paper: &PaperSummary) -> Option<String> {
+    match paper.authors.as_slice() {
+        [] => None,
+        [author] => Some(author.clone()),
+        [author, ..] => Some(format!("{author} et al.")),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ScopeControls {
+    pub cited: Signal<Option<PaperId>>,
+    pub selected: Signal<Vec<PaperId>>,
+    pub all_ready: Signal<bool>,
+    pub locked: Signal<bool>,
+    pub saving: Signal<bool>,
+    pub error: Signal<String>,
+    pub select: Callback<(PaperId, bool)>,
+    pub select_all: Callback<()>,
+}
+
+type SourcePreview = RwSignal<Option<(PaperId, NodeRef<html::Button>)>>;
+
 #[component]
-fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl IntoView {
-    let open_intake = initial_papers.is_empty();
+pub(super) fn LibraryContent(
+    sources: TopicSources,
+    #[prop(optional_no_strip)] scope: Option<ScopeControls>,
+) -> impl IntoView {
+    let TopicReuse {
+        topic_id,
+        papers,
+        refresh,
+    } = sources.reuse;
+    let refresh_error = sources.error;
+    let open_intake =
+        papers.with_untracked(BTreeMap::is_empty) && refresh_error.with_untracked(Option::is_none);
     let intake = NodeRef::<html::Details>::new();
     let upload_field = NodeRef::<html::Input>::new();
     let open_uploader = Callback::new(move |()| {
@@ -94,46 +223,27 @@ fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl 
             let _ = field.focus();
         }
     });
-    let papers = RwSignal::new(index_papers(initial_papers));
-    let refresh_error = RwSignal::new(None::<String>);
-    // Serialize refreshes and discard snapshots overtaken by a mutation or live update.
-    let revision = RwSignal::new(0_u64);
-    let reload = Action::new(move |_: &()| async move {
-        while let Some(start) = revision.try_get_untracked() {
-            let result = list_papers(topic_id, PaperFilter::default()).await;
-            match revision.try_get_untracked() {
-                None => break,
-                Some(current) if current != start => continue,
-                Some(_) => {}
-            }
-            match result {
-                Ok(list) => {
-                    papers.set(index_papers(list));
-                    refresh_error.set(None);
+    let reuse = sources.reuse;
+    let preview: SourcePreview = RwSignal::new(None);
+    let close_preview = Callback::new(move |()| {
+        let current = preview.get_untracked();
+        preview.set(None);
+        #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+        if let Some((_, trigger)) = current {
+            request_animation_frame(move || {
+                if let Some(button) = trigger.try_get_untracked().flatten() {
+                    let _ = button.focus();
                 }
-                Err(error) => refresh_error.set(Some(error.to_string())),
-            }
-            break;
+            });
         }
+        #[cfg(not(all(feature = "hydrate", target_arch = "wasm32")))]
+        let _ = current;
     });
-    let refresh = Callback::new(move |()| {
-        revision.update(|value| *value = value.wrapping_add(1));
-        if !reload.pending().get_untracked() {
-            reload.dispatch(());
-        }
-    });
-
-    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
-    browser::watch_status(topic_id, papers, refresh, revision, reload.pending());
-
-    let reuse = TopicReuse {
-        topic_id,
-        papers,
-        refresh,
-    };
     view! {
+        <div hidden=move || preview.with(Option::is_some)>
         <details class="library-intake" open=open_intake node_ref=intake>
-            <summary>
+            <summary title="Add papers">
+                <Icon glyph=Glyph::Add/>
                 <span>"Add papers"</span>
                 <span class="library-methods">"PDF, DOI, or arXiv ID"</span>
                 <span class="disclosure-chevron" aria-hidden="true"></span>
@@ -151,8 +261,64 @@ fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl 
             })}
         </div>
         <div class="library-collection">
-            <PaperList topic_id papers refresh open_uploader/>
+            {scope.map(|scope| view! {
+                <div class="source-scope">
+                    <button type="button" class="icon-button" aria-pressed=move || scope.all_ready.get().to_string()
+                        disabled=move || scope.locked.get()
+                        aria-label="All ready sources" title="Use all ready sources"
+                        on:click=move |_| scope.select_all.run(())><Icon glyph=Glyph::SelectAll/></button>
+                    <p role="status" class:sr-only=move || !scope.saving.get()>{move || {
+                        if scope.saving.get() { "Updating sources…" }
+                        else if scope.all_ready.get() { "Check papers to narrow the scope." }
+                        else { "Using checked papers." }
+                    }}</p>
+                    <p role="alert" hidden=move || scope.error.with(String::is_empty)>{move || scope.error.get()}</p>
+                </div>
+            })}
+            <PaperList topic_id papers refresh open_uploader scope preview=scope.map(|_| preview)/>
         </div>
+        </div>
+        <For each=move || preview.get().map(|(paper, _)| paper) key=|id| *id let:id>
+            <SourceReader paper=id title=Signal::derive(move || sources.title(id)) close_preview/>
+        </For>
+    }
+}
+
+#[component]
+fn SourceReader(
+    paper: PaperId,
+    title: Signal<Option<String>>,
+    close_preview: Callback<()>,
+) -> impl IntoView {
+    let back = NodeRef::<html::Button>::new();
+    let text = Resource::new(|| (), move |()| get_paper_text(paper, None));
+    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+    Effect::new(move |_| {
+        if let Some(button) = back.get() {
+            let _ = button.focus();
+        }
+    });
+
+    view! {
+        <section class="source-reader" aria-label="Extracted paper text" on:keydown=move |event| {
+            if event.key() == "Escape" {
+                event.prevent_default();
+                close_preview.run(());
+            }
+        }>
+            <header class="source-reader-header">
+                <button type="button" class="icon-button" node_ref=back
+                    aria-label="Back to sources" title="Back to sources"
+                    on:click=move |_| close_preview.run(())><Icon glyph=Glyph::Back/></button>
+                <h3>{move || title.get().unwrap_or_else(|| "Paper".to_owned())}</h3>
+                <a class="icon-button" href=paper_href(paper) aria-label="Paper details" title="Paper details">
+                    <Icon glyph=Glyph::File/>
+                </a>
+            </header>
+            <Suspense fallback=|| view! { <p role="status">"Loading extracted text…"</p> }>
+                {move || text.get().map(|text| view! { <ExtractedPages text/> })}
+            </Suspense>
+        </section>
     }
 }
 
@@ -287,6 +453,8 @@ fn PaperList(
     papers: RwSignal<Papers>,
     refresh: Callback<()>,
     open_uploader: Callback<()>,
+    scope: Option<ScopeControls>,
+    preview: Option<SourcePreview>,
 ) -> impl IntoView {
     let status = RwSignal::new(None::<PaperStatus>);
     let search = RwSignal::new(String::new());
@@ -303,7 +471,12 @@ fn PaperList(
         })
     });
     view! {
-        <div class="library-filters" hidden=move || papers.with(BTreeMap::is_empty)>
+        <details class="source-filters" hidden=move || papers.with(BTreeMap::is_empty)>
+            <summary class="icon-button" aria-label="Filter sources" title="Filter sources">
+                <Icon glyph=Glyph::Filter/>
+                {scope.is_none().then(|| view! { <span>{move || if status.get().is_some() || search.with(|s| !s.trim().is_empty()) { "Filters applied" } else { "Filters" }}</span> })}
+            </summary>
+            <div class="library-filters">
             <label>
                 "Filter by title or author"
                 <input type="search" node_ref=search_field prop:value=move || search.get()
@@ -320,7 +493,9 @@ fn PaperList(
                 </select>
             </label>
         </div>
-        <p class="library-count" role="status" hidden=move || papers.with(BTreeMap::is_empty)>
+        </details>
+        <p class="library-count" role="status" class:sr-only=move || scope.is_some() && visible.with(Vec::len) == papers.with(BTreeMap::len)
+            hidden=move || papers.with(BTreeMap::is_empty)>
             {move || {
                 let total = papers.with(BTreeMap::len);
                 let matched = visible.with(Vec::len);
@@ -354,7 +529,7 @@ fn PaperList(
         </Show>
         <ul class="library-papers">
             <For each=move || visible.get() key=|id| *id let:id>
-                <PaperRow topic_id id paper=Memo::new(move |_| papers.with(|list| list.get(&id).cloned())) refresh open_uploader/>
+                <PaperRow topic_id id paper=Memo::new(move |_| papers.with(|list| list.get(&id).cloned())) refresh open_uploader scope preview/>
             </For>
         </ul>
     }
@@ -397,6 +572,8 @@ fn PaperRow(
     paper: Memo<Option<Arc<PaperSummary>>>,
     refresh: Callback<()>,
     open_uploader: Callback<()>,
+    scope: Option<ScopeControls>,
+    preview: Option<SourcePreview>,
 ) -> impl IntoView {
     let editing = RwSignal::new(false);
     let confirmation = RwSignal::new(None::<Removal>);
@@ -442,6 +619,8 @@ fn PaperRow(
     let uploading = RwSignal::new(false);
     let busy = Signal::derive(move || pending.get() || uploading.get());
     let status = Memo::new(move |_| paper.with(|paper| paper.as_ref().map(|paper| paper.status)));
+    let title = move || paper.with(|paper| paper.as_ref().map(|paper| paper.title.clone()));
+    let choice_field = NodeRef::<html::Input>::new();
     let encrypted = move || {
         paper.with(|paper| {
             paper
@@ -450,16 +629,74 @@ fn PaperRow(
         })
     };
     view! {
-        <li class="library-paper">
-            <h3><a href=paper_href(id)>
-                {move || paper.with(|paper| paper.as_ref().map(|paper| paper.title.clone()))}
-            </a></h3>
-            <p class="library-byline">
-                {move || paper.with(|paper| paper.as_ref().filter(|paper| !paper.authors.is_empty())
-                    .map(|paper| paper.authors.join(", ")))}
-                {move || paper.with(|paper| paper.as_ref().and_then(|paper| paper.year)
-                    .map(|year| view! { <span>{year}</span> }))}
-            </p>
+        <li class="library-paper" class:is-cited=move || scope.is_some_and(|controls| controls.cited.get() == Some(id))>
+            <h3>
+                {if let Some(preview) = preview {
+                    let trigger = NodeRef::<html::Button>::new();
+                    view! {
+                        <button class="source-title" type="button" node_ref=trigger title=title
+                            on:click=move |_| preview.set(Some((id, trigger)))>
+                            <svg class="paper-sheet" viewBox="0 0 27 36" aria-hidden="true">
+                                <rect width="27" height="36" rx="1.5" fill="currentColor"/>
+                                <path stroke="#35373a" stroke-width="1.3" d="M5 5h17M8 8h11"/>
+                                <path stroke="#707478" stroke-width=".65" d="M6 12h15m-15 2h15m-15 2h12M4 20h9m2 0h8M4 22h9m2 0h8M4 24h7m4 0h8M4 26h9m2 0h6M4 28h9m2 0h8M4 30h6m5 0h8"/>
+                            </svg>
+                            <span>{title}</span>
+                        </button>
+                    }.into_any()
+                } else {
+                    view! { <a href=paper_href(id)><Icon glyph=Glyph::File/>{title}</a> }.into_any()
+                }}
+            </h3>
+            {scope.map(|scope| view! {
+                <Show when=move || status.get() == Some(PaperStatus::Ready)>
+                    <label class="source-choice">
+                        <input type="checkbox" node_ref=choice_field
+                            aria-label=move || paper.with(|paper| paper.as_ref().map(|paper| format!("Use {} in chat", paper.title)))
+                            disabled=move || scope.locked.get()
+                            prop:checked=move || scope.selected.with(|ids| ids.contains(&id))
+                            on:change=move |event| {
+                                let checked = event_target_checked(&event);
+                                if let Some(field) = choice_field.get_untracked() {
+                                    field.set_checked(scope.selected.with_untracked(|ids| ids.contains(&id)));
+                                }
+                                scope.select.run((id, checked));
+                            }/>
+                        <span>"Use in chat"</span>
+                    </label>
+                </Show>
+            })}
+            {move || paper.with(|paper| {
+                let paper = paper.as_ref()?;
+                let author = first_author(paper);
+                let year = paper.year;
+                if author.is_none() && year.is_none() {
+                    return None;
+                }
+
+                let multiple_authors = paper.authors.len() > 1;
+                let byline = view! {
+                    {author.map(|author| {
+                        let tooltip = author.clone();
+                        view! { <span class="library-byline-name" title=tooltip>{author}</span> }
+                    })}
+                    {year.map(|year| view! { <span class="library-byline-year">{year}</span> })}
+                };
+                Some(if multiple_authors {
+                    view! {
+                        <details class="library-byline">
+                            <summary>
+                                {byline}
+                                <span class="sr-only">"View more authors"</span>
+                                <span class="library-byline-toggle"><Icon glyph=Glyph::Chevron/></span>
+                            </summary>
+                            <p class="library-byline-full">{paper.authors.join(", ")}</p>
+                        </details>
+                    }.into_any()
+                } else {
+                    view! { <p class="library-byline">{byline}</p> }.into_any()
+                })
+            })}
             <div class="library-status" aria-live="polite">
                 {move || paper.with(|paper| paper.as_ref().map(|paper| view! {
                     <span class="library-badge" data-status=paper.status.as_str()>
@@ -489,7 +726,7 @@ fn PaperRow(
             <details class="paper-actions">
                 <summary aria-label=move || paper.with(|paper| paper.as_ref()
                     .map(|paper| format!("Manage paper {}", paper.title)))>
-                    "Manage paper"
+                    <Icon glyph=Glyph::More/><span class="sr-only">"Manage paper"</span>
                 </summary>
                 <div class="library-actions">
                     <button type="button" disabled=move || busy.get() || editing.get()
@@ -1010,7 +1247,7 @@ mod tests {
     fn render(papers: Vec<PaperSummary>) -> String {
         Owner::new().with(|| {
             view! {
-                <LibraryContent topic_id=TopicId::new(1) initial_papers=papers/>
+                <LibraryContent sources=TopicSources::new(TopicId::new(1), Ok(papers))/>
             }
             .to_html()
         })
@@ -1046,7 +1283,7 @@ mod tests {
             "href=\"/papers/1\"",
             "A Graph of Papers &lt;draft",
             "Ada Lovelace, Grace Hopper",
-            "<span>2024</span>",
+            "<span class=\"library-byline-year\">2024</span>",
             "data-status=\"processing\"",
             "Extracting text",
             "data-status=\"ready\"",

@@ -3,13 +3,24 @@
 use domain::{dto::TopicSummary, error::AppError, ids::TopicId};
 use leptos::{html, prelude::*};
 
-use crate::api::library::{create_topic, delete_topic, list_topics, update_topic};
+use crate::{
+    api::library::{create_topic, delete_topic, list_topics, update_topic},
+    components::icon::{Glyph, Icon},
+};
 
 /// Lists the research topics in the workspace.
 #[component]
 pub(crate) fn TopicsPage() -> impl IntoView {
     let topics = Resource::new_blocking(|| (), |()| list_topics());
     let notice = RwSignal::new("");
+    let creating = RwSignal::new(false);
+    let trigger = NodeRef::<html::Button>::new();
+    let dismiss = Callback::new(move |()| {
+        creating.set(false);
+        if let Some(button) = trigger.get_untracked() {
+            let _ = button.focus();
+        }
+    });
     let changed = Callback::new(move |message| {
         notice.set(message);
         topics.refetch();
@@ -17,25 +28,29 @@ pub(crate) fn TopicsPage() -> impl IntoView {
 
     view! {
         <header class="page-heading workspace-heading">
-            <div>
-                <h1>"Topics"</h1>
-                <p>"Build a reading list around a research question or literature review."</p>
-            </div>
-            <a class="topic-create-link text-action" href="#topic-create-name" target="_self">
-                "Create a topic"
-            </a>
+            <h1>"Topics"</h1>
+            <button type="button" class="topic-create-link topics-primary" node_ref=trigger
+                aria-controls="new-topic" aria-expanded=move || creating.get().to_string()
+                on:click=move |_| creating.update(|value| *value = !*value)>
+                <Icon glyph=Glyph::Add/>"New topic"
+            </button>
         </header>
         <div class="topics-page">
+            <section class="topic-create" id="new-topic" aria-labelledby="topic-create-heading"
+                hidden=move || !creating.get()
+                on:keydown=move |event| if event.key()=="Escape" { dismiss.run(()); }>
+                <h2 id="topic-create-heading">"Create a topic"</h2>
+                <TopicForm creating on_cancel=dismiss on_save=Callback::new(move |()| {
+                    dismiss.run(());
+                    changed.run("Topic created.");
+                })/>
+            </section>
             <section aria-labelledby="topic-list-heading">
-                <h2 id="topic-list-heading">"Your topics"</h2>
+                <h2 class="sr-only" id="topic-list-heading">"Your topics"</h2>
                 <p class="topics-notice" aria-live="polite">{move || notice.get()}</p>
                 <Transition fallback=|| view! { <p role="status">"Loading topics…"</p> }>
                     <TopicList topics=Signal::derive(move || topics.get()) on_change=changed/>
                 </Transition>
-            </section>
-            <section class="topic-create" aria-labelledby="topic-create-heading">
-                <h2 id="topic-create-heading">"Create a topic"</h2>
-                <TopicForm on_save=Callback::new(move |()| changed.run("Topic created."))/>
             </section>
         </div>
     }
@@ -121,7 +136,7 @@ fn TopicRow(topic: TopicSummary, on_change: Callback<&'static str>) -> impl Into
         <li class="topics-card">
             <div class="topic-row-main">
                 <h3><a href=format!("/topics/{id}") node_ref=topic_link>
-                    {name}<span class="disclosure-chevron" aria-hidden="true"></span>
+                    <Icon glyph=Glyph::Folder/>{name}
                 </a></h3>
                 {(!description.trim().is_empty()).then(|| view! { <p class="topics-description">{description}</p> })}
                 <p class="topics-meta">
@@ -133,11 +148,13 @@ fn TopicRow(topic: TopicSummary, on_change: Callback<&'static str>) -> impl Into
             </div>
             <Show when=move || panel.get().is_none()>
                 <div class="topics-actions">
-                    <button type="button" aria-label=edit_label.clone() on:click=move |_| panel.set(Some(TopicPanel::Edit))>
-                        "Edit"
+                    <button type="button" class="icon-button" aria-label=edit_label.clone() title=edit_label.clone()
+                        on:click=move |_| panel.set(Some(TopicPanel::Edit))>
+                        <Icon glyph=Glyph::Edit/>
                     </button>
-                    <button type="button" aria-label=delete_label.clone() on:click=move |_| panel.set(Some(TopicPanel::Delete))>
-                        "Delete"
+                    <button type="button" class="icon-button" aria-label=delete_label.clone() title=delete_label.clone()
+                        on:click=move |_| panel.set(Some(TopicPanel::Delete))>
+                        <Icon glyph=Glyph::Trash/>
                     </button>
                 </div>
             </Show>
@@ -159,6 +176,7 @@ fn TopicRow(topic: TopicSummary, on_change: Callback<&'static str>) -> impl Into
 
 #[component]
 fn TopicForm(
+    #[prop(optional)] creating: Option<RwSignal<bool>>,
     #[prop(optional)] id: Option<TopicId>,
     #[prop(optional)] initial_name: String,
     #[prop(optional)] initial_description: String,
@@ -167,6 +185,15 @@ fn TopicForm(
 ) -> impl IntoView {
     let name = NodeRef::<html::Input>::new();
     let description = NodeRef::<html::Textarea>::new();
+    if let Some(creating) = creating {
+        Effect::new(move |_| {
+            if creating.get()
+                && let Some(input) = name.get()
+            {
+                let _ = input.focus();
+            }
+        });
+    }
     if id.is_some() {
         name.on_load(|input| {
             let _ = input.focus();

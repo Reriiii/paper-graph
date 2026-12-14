@@ -301,9 +301,16 @@ pub enum ExtractError {
 /// [`ExtractError::NoText`] for insufficient text. Resource violations return
 /// [`ExtractError::TooLarge`], [`ExtractError::TooManyPages`] or [`ExtractError::TextTooLarge`].
 pub fn extract_pdf(path: &Path, limits: &Limits) -> Result<ExtractedDocument, ExtractError> {
+    let bytes = read_pdf(path, limits.max_file_bytes)?;
+    catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits))).map_err(|_| {
+        tracing::debug!("PDF parser panicked");
+        ExtractError::Malformed
+    })?
+}
+
+pub(crate) fn read_pdf(path: &Path, limit: u64) -> Result<Vec<u8>, ExtractError> {
     let file = File::open(path).map_err(|_| ExtractError::Io)?;
     let size = file.metadata().map_err(|_| ExtractError::Io)?.len();
-    let limit = limits.max_file_bytes;
     check_file_size(size, limit)?;
     // Also bound the read if the file grows after the metadata check.
     let mut bytes = Vec::new();
@@ -312,10 +319,7 @@ pub fn extract_pdf(path: &Path, limits: &Limits) -> Result<ExtractedDocument, Ex
         .map_err(|_| ExtractError::Io)?;
     check_file_size(bytes.len() as u64, limit)?;
 
-    catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits))).map_err(|_| {
-        tracing::debug!("PDF parser panicked");
-        ExtractError::Malformed
-    })?
+    Ok(bytes)
 }
 
 fn check_file_size(bytes: u64, limit: u64) -> Result<(), ExtractError> {

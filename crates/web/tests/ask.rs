@@ -66,8 +66,7 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
-async fn ask_places_the_mobile_switcher_before_the_thread_and_desktop_history_after() -> TestResult
-{
+async fn chat_places_one_conversation_switcher_before_the_thread_and_composer() -> TestResult {
     let app = TestApp::builder().build()?;
     let (topic, _) = seed(&app).await?;
     let response = app.get(&format!("/topics/{topic}/ask")).await?;
@@ -78,14 +77,14 @@ async fn ask_places_the_mobile_switcher_before_the_thread_and_desktop_history_af
     let (switcher, _) = switcher
         .split_once("class=\"ask-thread\"")
         .ok_or("mobile switcher should precede the thread")?;
-    assert!(switcher.contains("<summary>"));
-    assert!(switcher.contains("New conversation"));
-    let (conversation, history) = html
-        .split_once("class=\"ask-history\"")
-        .ok_or("missing conversation history")?;
-    assert!(conversation.contains("<textarea"));
-    assert!(conversation.contains("Ask question"));
-    assert!(history.contains("New conversation"));
+    assert!(switcher.contains("aria-label=\"Conversation history\""));
+    let (header, _) = html
+        .split_once("class=\"ask-thread\"")
+        .ok_or("missing thread")?;
+    assert!(header.contains("aria-label=\"New conversation\""));
+    assert_eq!(html.matches("aria-label=\"New conversation\"").count(), 1);
+    assert!(html.contains("<textarea"));
+    assert!(html.contains("Send message"));
     Ok(())
 }
 
@@ -102,20 +101,20 @@ async fn ask_without_a_key_offers_drafting_keyword_search_and_setup() -> TestRes
     let (_, textarea) = composer.split_once("<textarea").ok_or("missing question")?;
     let (textarea, _) = textarea.split_once('>').ok_or("missing textarea tag end")?;
     assert!(!textarea.contains("disabled"));
-    let (before_submit, _) = composer
-        .split_once(">Ask question</button>")
+    let (before_submit, _) = page
+        .split_once("Send message")
         .ok_or("missing question submit button")?;
     let (_, submit) = before_submit
         .rsplit_once("<button")
         .ok_or("missing submit tag")?;
     assert!(submit.contains("disabled"));
-    assert!(submit.contains("aria-describedby=\"ask-key-required\""));
-    assert!(composer.contains("Add an OpenAI API key to send questions."));
+    assert!(submit.contains("aria-describedby=\"chat-send-reason\""));
+    assert!(page.contains("Add an OpenAI API key to send messages."));
     assert!(!page.contains("OpenAI key not configured"));
 
     let search_url = format!("/topics/{topic}/search?mode=keyword");
-    assert!(composer.contains(&format!("href=\"{search_url}\"")));
-    assert!(composer.contains("href=\"/settings#openai-setup\""));
+    assert!(page.contains(&format!("href=\"{search_url}\"")));
+    assert!(page.contains("href=\"/settings#openai-setup\""));
     let search = app.get(&search_url).await?;
     assert!(
         search
@@ -143,7 +142,7 @@ async fn ask_uses_and_meters_the_selected_model_for_one_question() -> TestResult
 
     let page = app.get(&format!("/topics/{topic}/ask")).await?;
     let html = page.text()?;
-    assert!(!html.contains("ask-key-required"));
+    assert!(!html.contains("chat-send-reason"));
     for model in domain::settings::ASK_MODELS {
         assert!(html.contains(model.label), "missing {}", model.label);
     }
@@ -226,6 +225,8 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
         .await?
         .json::<Value>()?;
     assert_eq!(saved["messages"][1]["id"], json!(message_id));
+    assert_eq!(saved["scope_mode"], "fixed");
+    assert_eq!(saved["scope_paper_ids"], json!([paper]));
     assert_eq!(saved["messages"][1]["content"], "Result [S1]");
     let next = events(
         &app,
@@ -240,6 +241,8 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
         .await?
         .json::<Value>()?;
     let citation = &history["messages"][1]["citations"][0];
+    assert_eq!(history["scope_mode"], "fixed");
+    assert_eq!(history["scope_paper_ids"], json!([]));
     assert!(citation["passage_id"].is_null());
     assert_eq!(citation["paper_title"], "Solar flare");
     let removed = events(
@@ -335,6 +338,77 @@ async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() ->
         outcome: Outcome::NotFound, citations, ..
     }) if citations.is_empty()));
     assert_eq!(app.stub_model.requests().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn existing_chat_can_expand_its_source_selection() -> TestResult {
+    let app = TestApp::builder()
+        .stub_model(
+            StubLanguageModel::new()
+                .with_stream(["Solar activity [S1]."])
+                .with_stream(["More solar activity [S1]."]),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let first = events(
+        &app,
+        json!({"topic_id":topic, "question":"solar", "scope_paper_ids":[paper]}),
+    )
+    .await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = first.first()
+    else {
+        return Err("Missing initial turn".into());
+    };
+    let id = json!({"conversation_id":conversation_id});
+    let read = || app.post_json("/api/get_conversation", &id);
+    let original: Value = read().await?.json()?;
+    assert_eq!(original["scope_paper_ids"], json!([paper]));
+    let update = async |ids: Value| {
+        app.post_json(
+            "/api/set_conversation_scope",
+            &json!({"topic_id":topic,"conversation_id":conversation_id,"scope_paper_ids":ids}),
+        )
+        .await
+    };
+    let outsider = PaperRepo::new(app.state.db.clone())
+        .insert(NewPaper::new(
+            "Outside topic",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    let refused = update(json!([paper, outsider])).await?;
+    assert!(!refused.status.is_success());
+    assert_eq!(read().await?.json::<Value>()?, original);
+
+    assert!(update(json!([])).await?.status.is_success());
+    let empty: Value = read().await?.json()?;
+    assert_eq!(empty["scope_mode"], "fixed");
+    assert_eq!(empty["scope_paper_ids"], json!([]));
+    assert!(update(Value::Null).await?.status.is_success());
+    let next = events(&app, json!({"topic_id":topic,"conversation_id":conversation_id,"question":"What else about solar activity?"})).await?;
+    let Some(AnswerEvent::Sources { sources }) = next
+        .iter()
+        .find(|event| matches!(event, AnswerEvent::Sources { .. }))
+    else {
+        return Err("Missing expanded source results".into());
+    };
+    assert!(sources.iter().any(|source| source.paper_id == paper));
+    assert!(
+        sources
+            .iter()
+            .any(|source| source.paper_title == "Solar wind")
+    );
+    let saved: Value = read().await?.json()?;
+    assert_eq!(saved["scope_mode"], "all_ready");
+    assert_eq!(saved["messages"][1], original["messages"][1]);
+    assert_eq!(
+        saved["messages"][2]["content"],
+        "What else about solar activity?"
+    );
     Ok(())
 }
 

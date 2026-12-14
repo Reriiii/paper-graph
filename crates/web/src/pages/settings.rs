@@ -8,7 +8,7 @@ use leptos::prelude::*;
 
 #[component]
 pub(crate) fn SettingsPage() -> impl IntoView {
-    view! {<h1>"Settings & Usage"</h1><SettingsContent/>}
+    view! {<section class="settings-page"><h1>"Settings & Usage"</h1><SettingsContent/></section>}
 }
 
 #[component]
@@ -26,7 +26,7 @@ fn SettingsContent() -> impl IntoView {
                 Ok(initial)=>view!{<SettingsForm initial saved=Callback::new(move |()|usage.refetch())/>}.into_any(),
                 Err(e)=>view!{<p role="alert">{e.to_string()}</p>}.into_any()
             })}</Suspense>
-            <section>
+            <section class="usage">
                 <h2>"Estimated usage"</h2>
                 <label>"Month (UTC)"<input type="month" on:change=move |ev|month.set(event_target_value(&ev))/></label>
                 <p>{move ||month.with(|m|if m.is_empty(){"Showing the current month.".to_owned()}else{format!("Showing {m}.")})}</p>
@@ -80,9 +80,12 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
     });
     let presence = |set| if set { "configured" } else { "missing" };
     view! {
-        <section>
+        <section class="model-settings">
             <h2>"Models and limits"</h2>
-            <p>"OpenAI key "{presence(initial.openai_key_configured)}" · OpenAlex key "{presence(initial.openalex_key_configured)}</p>
+            <p class="providers">
+                <span class:available=initial.openai_key_configured>"OpenAI key "{presence(initial.openai_key_configured)}</span>
+                <span class:available=initial.openalex_key_configured>"OpenAlex key "{presence(initial.openalex_key_configured)}</span>
+            </p>
             {(!initial.openai_key_configured).then(|| view! {
                 <p id="openai-setup" tabindex="-1">
                     "Set " <code>"OPENAI_API_KEY"</code> " in the " <code>".env"</code>
@@ -102,7 +105,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                 <label>"Monthly limit in USD (0 for unlimited)"<input required type="number" min=0 step="any" prop:value=move ||limit.get() on:input=move |ev|limit.set(event_target_value(&ev))/></label>
                 <label>"Similar neighbors per paper"<input required type="number" min=1 step=1 prop:value=move ||neighbors.get() on:input=move |ev|neighbors.set(event_target_value(&ev))/></label>
                 <label>"Similarity threshold for new topics"<input required type="number" min=0 max=1 step="any" prop:value=move ||threshold.get() on:input=move |ev|threshold.set(event_target_value(&ev))/></label>
-                <button disabled=move ||save.pending().get()>"Save settings"</button>
+                <button type="submit" disabled=move ||save.pending().get()>"Save settings"</button>
                 <p role="status">{move ||save.value().get().map(|value|match value{Ok(message)=>message.to_owned(),Err(e)=>e})}</p>
             </form>
         </section>
@@ -146,7 +149,11 @@ fn Usage(data: UsageSummary) -> impl IntoView {
         })
         .collect_view();
     view! {
-        <p><strong>{format!("${:.5} spent",data.total_usd)}</strong><br/>{remaining}</p>
+        <p class="spending"><strong>{format!("${:.5} spent",data.total_usd)}</strong><br/>{remaining}</p>
+        {data.remaining_usd.filter(|_| data.limit_usd > 0.).map(|_| view! {
+            <meter min="0" max=data.limit_usd value=data.total_usd.min(data.limit_usd)
+                aria-label="Monthly spending" aria-valuetext=format!("${:.5} spent of ${:.4}",data.total_usd,data.limit_usd)/>
+        })}
         <table><thead><tr><th>"Topic"</th><th>"Input tokens"</th><th>"Output tokens"</th><th>"Cost"</th></tr></thead><tbody>{topics}</tbody></table>
         <table><thead><tr><th>"Operation"</th><th>"Input tokens"</th><th>"Output tokens"</th><th>"Cost"</th></tr></thead><tbody>{operations}</tbody></table>
     }

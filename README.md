@@ -1,16 +1,10 @@
 # Paper Graph
 
-Paper Graph is a local research notebook for reading papers and checking claims against their
-sources. Organize PDFs into topics, search the extracted text, and open a citation to compare the
-claim with the highlighted passage.
+Paper Graph is a local research notebook for papers. Organize PDFs into topics, search their text, ask follow-up questions grounded in your sources, and open citations in a highlighted PDF preview.
 
 ## Run locally
 
-Install Rust with [rustup](https://rustup.rs/). The repository pins Rust and the WebAssembly
-target in [rust-toolchain.toml](rust-toolchain.toml). On Windows, install Visual Studio Build
-Tools with the **Desktop development with C++** workload.
-
-Clone the repository and start the development server. Install `cargo-leptos` once per toolchain.
+Install Rust with [rustup](https://rustup.rs/). The repository pins the toolchain and WebAssembly target in [rust-toolchain.toml](rust-toolchain.toml). Windows builds require Visual Studio Build Tools with the **Desktop development with C++** workload.
 
 ```powershell
 git clone https://github.com/Reriiii/paper-graph.git
@@ -19,56 +13,48 @@ cargo install cargo-leptos --locked
 cargo leptos watch
 ```
 
-Open [Paper Graph on localhost](http://127.0.0.1:7878), create a topic, and add a PDF.
+Open [localhost:7878](http://127.0.0.1:7878), create a topic, and add a paper.
 
-## Work through a topic
+## Research workflow
 
-1. **Library** accepts PDF uploads and DOI or arXiv imports. A **Metadata only** entry needs a PDF
-   before its passages can be searched. For an encrypted PDF, choose **Add unlocked PDF** and
-   supply an unlocked copy.
-2. **Search** finds passages by keyword or by a combination of keyword and meaning. Filter by
-   paper, author, or year. Open a passage and use browser Back to resume the same results.
-3. **Ask** answers from the topic or selected papers. Open a citation to see the claim and its
-   evidence together. The active conversation and unsent drafts return when you revisit Ask or
-   refresh in the same browser tab.
-4. **Graph** shows paper references and similarity links. **Notes** stores answers, summaries,
-   comparisons, and topic overviews for later review.
+- **Sources** accepts PDF uploads and DOI or arXiv imports. Attach a PDF to a metadata-only entry to make its text searchable. For an encrypted paper, choose **Add unlocked PDF** and supply an unlocked copy.
+- **Chat** supports follow-ups over all ready papers or a selected subset. Click an inline citation to read the passage beside the claim or open its highlighted PDF. The active conversation, draft, and model choice return when you refresh or revisit the topic in the same tab.
+- **Tools** opens Search, Graph, and Notes. Find passages by keyword or semantic similarity, explore paper relationships, or save an answer, summary, overview, or comparison. Graph circles grow with the number of papers in the current view that cite them.
 
-## Configure model access
+On desktop, use the panel icons to hide or show Sources and Tools. Drag either divider to resize it, or focus it and use the arrow keys. Double-click to restore the default width. On a phone, use the pane buttons above Chat.
 
-The Library, PDF reader, keyword search, and existing graph work without an OpenAI key. Ask
-keeps the question editable and offers keyword search while answer generation is unavailable.
+## Architecture
 
-Set the keys you need in the environment or copy [`.env.example`](.env.example) to `.env`
-in the folder where you start Paper Graph. Environment variables take precedence.
+The interactive Archify report explains the components, data flows, and source evidence. Download the HTML and open it in a browser to use the interactive diagram. The report records the architecture at revision `9aa7e02`. [Open the architecture report](docs/architecture.html)
+
+| Component | Responsibility |
+| --- | --- |
+| [Web](crates/web) | Axum serves the loopback app and its API. Leptos renders the pages and hydrates the interface through WebAssembly. |
+| [Ingest](crates/ingest), [Extract](crates/extract), and [Scholar](crates/scholar) | A durable job queue drives PDF extraction in a child process, scholarly metadata lookup, passage chunking, optional embeddings, and graph refresh. |
+| [Search](crates/search) and [Notebook](crates/notebook) | FTS5 keyword search works locally. Hybrid retrieval combines keyword and vector results when embeddings are available. Chat retrieves within the selected scope, streams an answer, and validates its citations before saving. |
+| [Graph](crates/graph) | Matches bibliography entries to papers in the topic and derives similarity links from available vectors. Rebuilds preserve manual links and user overrides. |
+| [Store](crates/store) | SQLite holds papers, passages, embeddings, the FTS5 index, ingestion jobs, graph data, conversations, notes, citations, and usage. |
+| [LLM](crates/llm) | Wraps OpenAI generation and embeddings and records usage in the local workspace. |
+
+## Configuration and local data
+
+PDF reading, keyword search, and the existing graph work without an OpenAI key. Copy [`.env.example`](.env.example) to `.env` in the directory where you start the app, or set the variables in your environment. Environment variables take precedence.
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENAI_API_KEY` | Cited answers, generated analyses, semantic search, and new similarity links |
+| `OPENAI_API_KEY` | Chat, generated analyses, semantic search, and new similarity links |
 | `OPENALEX_API_KEY` | Optional scholarly metadata, reference lookup, and open-access PDF discovery |
-| `PAPER_GRAPH_DATA_DIR` | Override the workspace location through the environment |
+| `PAPER_GRAPH_DATA_DIR` | Override the local workspace path |
 
-Restart Paper Graph after configuring keys. In **Settings**, use **Check saved models** to
-verify availability and review model defaults, estimated usage, and the monthly spending limit.
+On Windows the default data directory is `%APPDATA%\paper-graph\`. It holds `paper-graph.db`, `paper-graph.toml`, original PDFs, and extracted text. The binary's `--data-dir <path>` flag overrides the environment variable.
 
-## Data and network access
-
-Paper Graph listens on `127.0.0.1` and serves one local workspace. On Windows, the default data
-directory is `%APPDATA%\paper-graph\`. It contains `paper-graph.db`, `paper-graph.toml`, original PDFs
-in `files/`, and extracted text in `extracted/`. The compiled binary accepts
-`--data-dir <path>`, which takes precedence over `PAPER_GRAPH_DATA_DIR`.
-
-When OpenAI features are enabled, the app sends the text needed for the requested operation to
-OpenAI. DOI and arXiv imports contact scholarly services to look up records and download available
-PDFs. Keep `.env` and workspace data out of version control.
+OpenAI receives the text needed for enabled model operations. DOI and arXiv imports contact scholarly services and download available PDFs from their resolved hosts. Use **Settings** to check model availability and review usage and the monthly spending limit.
 
 ## Development
 
-The Cargo workspace uses Rust, Leptos, Axum, and SQLite. To generate test fixtures and run
-formatting, Clippy, and offline tests, including checks for the server and WebAssembly client, run
-`cargo xtask check`. Run `cargo xtask perf` to measure search and graph layout on synthetic data.
+Run `cargo xtask check` for fixture generation, formatting, Clippy, workspace tests, and server and WebAssembly checks. Use `cargo xtask perf` for synthetic search and graph benchmarks.
 
 - [Configuration reference](specs/001-paper-notebook-graph/contracts/config.md)
-- [Validation guide and offline browser fixture](specs/001-paper-notebook-graph/quickstart.md)
-- [Feature specification](specs/001-paper-notebook-graph/spec.md)
+- [Notebook validation guide](specs/001-paper-notebook-graph/quickstart.md)
+- [Chat workspace validation guide](specs/002-chat-workspace/quickstart.md)
 - [Lab Notebook design system](DESIGN.md)

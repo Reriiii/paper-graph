@@ -37,7 +37,9 @@ pub struct ConversationSummary {
 pub struct Conversation {
     /// The conversation's metadata.
     pub summary: ConversationSummary,
-    /// The selected papers still in the topic. An empty scope selects the whole topic.
+    /// True even if all members of an originally fixed scope have been removed.
+    pub scope_is_fixed: bool,
+    /// The selected papers still in the topic.
     pub scope_paper_ids: Vec<PaperId>,
     /// Messages in ascending ordinal order.
     pub messages: Vec<Message>,
@@ -128,11 +130,7 @@ impl ConversationRepo {
         scope: Vec<PaperId>,
         title: String,
     ) -> Result<ConversationId, StoreError> {
-        // Paper IDs render as JSON integers. SQLite can validate the entire list at once.
-        let scope = (!scope.is_empty()).then(|| {
-            let ids: Vec<_> = scope.iter().map(ToString::to_string).collect();
-            format!("[{}]", ids.join(","))
-        });
+        let scope = (!scope.is_empty()).then(|| encode_scope(&scope));
         self.db
             .call(move |db| {
                 let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -142,20 +140,7 @@ impl ConversationRepo {
                 {
                     return Err(StoreError::NotFound { entity: "topic" });
                 }
-                if transaction
-                    .prepare(
-                        "SELECT 1 FROM json_each(?1) AS scoped
-                         WHERE NOT EXISTS (
-                             SELECT 1 FROM topic_paper
-                             WHERE topic_id = ?2 AND paper_id = scoped.value
-                         )",
-                    )?
-                    .exists(params![scope, topic.get()])?
-                {
-                    return Err(StoreError::NotFound {
-                        entity: "paper in topic",
-                    });
-                }
+                check_scope(&transaction, topic, scope.as_deref())?;
                 let now = timestamp::encode(OffsetDateTime::now_utc())?;
                 let id = transaction
                     .prepare(
@@ -165,6 +150,33 @@ impl ConversationRepo {
                     .insert(params![topic.get(), scope, title, now])?;
                 transaction.commit()?;
                 Ok(ConversationId::new(id))
+            })
+            .await
+    }
+
+    /// Updates the source selection for future replies. An absent list uses all ready papers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a not-found error if the conversation or a selected paper is outside the topic.
+    pub async fn set_scope(
+        &self,
+        id: ConversationId,
+        topic: TopicId,
+        scope: Option<Vec<PaperId>>,
+    ) -> Result<(), StoreError> {
+        let scope = scope.as_deref().map(encode_scope);
+        self.db
+            .call(move |db| {
+                let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                check_scope(&transaction, topic, scope.as_deref())?;
+                let changed = transaction.execute(
+                    "UPDATE conversation SET scope_paper_ids = ?3 WHERE id = ?1 AND topic_id = ?2",
+                    params![id.get(), topic.get(), scope],
+                )?;
+                require_conversation_change(changed)?;
+                transaction.commit()?;
+                Ok(())
             })
             .await
     }
@@ -214,11 +226,13 @@ impl ConversationRepo {
                         .transpose()?
                         .ok_or(CONVERSATION_NOT_FOUND)?
                 };
+                let scope_is_fixed = scope_is_fixed(&transaction, id)?;
                 let scope_paper_ids = read_scope(&transaction, id)?;
                 let messages = read_messages(&transaction, id)?;
                 transaction.commit()?;
                 Ok(Conversation {
                     summary,
+                    scope_is_fixed,
                     scope_paper_ids,
                     messages,
                 })
@@ -336,15 +350,7 @@ impl ConversationRepo {
 
     /// A scope whose papers were all removed must never expand to the entire topic.
     pub async fn was_scoped(&self, id: ConversationId) -> Result<bool, StoreError> {
-        self.db
-            .call(move |db| {
-                Ok(db.query_row(
-                    "SELECT scope_paper_ids IS NOT NULL FROM conversation WHERE id=?1",
-                    [id.get()],
-                    |row| row.get(0),
-                )?)
-            })
-            .await
+        self.db.call(move |db| scope_is_fixed(db, id)).await
     }
 
     /// Inserts a batch of citations for one parent and returns their IDs in input order.
@@ -421,6 +427,29 @@ fn require_conversation_change(changed: usize) -> Result<(), StoreError> {
     Ok(())
 }
 
+fn encode_scope(scope: &[PaperId]) -> String {
+    let ids: Vec<_> = scope.iter().map(ToString::to_string).collect();
+    format!("[{}]", ids.join(","))
+}
+
+fn check_scope(db: &Connection, topic: TopicId, scope: Option<&str>) -> Result<(), StoreError> {
+    // Paper IDs render as JSON integers. SQLite validates the entire list in one query.
+    let missing = db
+        .prepare(
+            "SELECT 1 FROM json_each(?1) AS scoped
+         WHERE NOT EXISTS (
+             SELECT 1 FROM topic_paper WHERE topic_id = ?2 AND paper_id = scoped.value
+         )",
+        )?
+        .exists(params![scope, topic.get()])?;
+    if missing {
+        return Err(StoreError::NotFound {
+            entity: "paper in topic",
+        });
+    }
+    Ok(())
+}
+
 fn read_summary(row: &Row<'_>) -> Result<ConversationSummary, StoreError> {
     Ok(ConversationSummary {
         id: ConversationId::new(column(row, "id")?),
@@ -428,6 +457,14 @@ fn read_summary(row: &Row<'_>) -> Result<ConversationSummary, StoreError> {
         title: column(row, "title")?,
         created_at: timestamp::decode(&column::<String>(row, "created_at")?)?,
     })
+}
+
+fn scope_is_fixed(db: &Connection, id: ConversationId) -> Result<bool, StoreError> {
+    Ok(db.query_row(
+        "SELECT scope_paper_ids IS NOT NULL FROM conversation WHERE id = ?1",
+        [id.get()],
+        |row| row.get(0),
+    )?)
 }
 
 fn read_scope(db: &Connection, id: ConversationId) -> Result<Vec<PaperId>, StoreError> {
@@ -680,6 +717,7 @@ mod tests {
             }
         );
         assert!(renamed.scope_paper_ids.is_empty());
+        assert!(!renamed.scope_is_fixed);
 
         repo.delete(first).await?;
         assert!(matches!(
@@ -746,6 +784,7 @@ mod tests {
             .create(selected_topic, vec![second, first], "Scoped".into())
             .await?;
         assert_eq!(repo.get(id).await?.scope_paper_ids, [second, first]);
+        assert!(repo.get(id).await?.scope_is_fixed);
         TopicRepo::new(db)
             .remove_paper(selected_topic, second)
             .await?;
@@ -1023,6 +1062,7 @@ mod tests {
             }]
         );
         assert!(repo.get(single).await?.scope_paper_ids.is_empty());
+        assert!(repo.get(single).await?.scope_is_fixed);
         let stored_single_scope: Option<String> = db
             .call(move |db| {
                 Ok(db.query_row(

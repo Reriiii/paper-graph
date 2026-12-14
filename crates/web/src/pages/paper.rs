@@ -11,6 +11,7 @@ use leptos_router::hooks::use_query_map;
 
 use super::{MissingPage, use_route_id};
 use crate::api::library::{get_paper, get_paper_text};
+use crate::components::icon::{Glyph, Icon};
 
 /// Shows a paper's details and opens the passage selected in the URL.
 #[component]
@@ -20,6 +21,7 @@ pub(crate) fn PaperPage() -> impl IntoView {
     let embedded = move || {
         query.with(|q| q.get_str("view") == Some("passage") && q.get_str("passage").is_some())
     };
+    let pdf_unavailable = move || query.with(|q| q.get_str("pdf") == Some("unavailable"));
 
     view! {
         <div class:paper-embedded=embedded>
@@ -41,8 +43,9 @@ pub(crate) fn PaperPage() -> impl IntoView {
                         <p role="status">"Loading paper…"</p>
                     }>
                         {move || paper.get().map(|result| match result {
-                            Ok((_, text, _)) if embedded() => view! {
-                                <EmbeddedPassage text/>
+                            Ok((detail, text, _)) if embedded() => view! {
+                                <EmbeddedPassage text paper=detail.summary.id has_pdf=detail.has_pdf
+                                    pdf_unavailable=pdf_unavailable()/>
                             }.into_any(),
                             Ok((detail, text, passage_requested)) => {
                                 view! { <PaperView detail text passage_requested/> }.into_any()
@@ -64,18 +67,47 @@ pub(crate) fn PaperPage() -> impl IntoView {
 }
 
 #[component]
-fn EmbeddedPassage(text: Result<PaperText, AppError>) -> impl IntoView {
+fn EmbeddedPassage(
+    text: Result<PaperText, AppError>,
+    paper: PaperId,
+    has_pdf: bool,
+    pdf_unavailable: bool,
+) -> impl IntoView {
+    let cited_page = text.as_ref().ok().and_then(|text| {
+        split_pages(&text.pages, text.highlight.as_ref())
+            .into_iter()
+            .find(|page| !page.marked.is_empty())
+            .map(|page| page.number)
+    });
+    let original = match cited_page {
+        Some(page) => format!("/files/{paper}.pdf#page={page}"),
+        None => format!("/files/{paper}.pdf"),
+    };
     view! {
         <section aria-label="Extracted paper text" tabindex="0">
-            {match text {
-                Ok(text) if !text.pages.is_empty() => {
-                    let pages = split_pages(&text.pages, text.highlight.as_ref());
-                    render_pages(pages, true).into_any()
-                }
-                Ok(_) => view! { <p>"Extracted text is unavailable."</p> }.into_any(),
-                Err(error) => view! { <p role="alert">{error.to_string()}</p> }.into_any(),
-            }}
+            {pdf_unavailable.then(|| view! {
+                <p class="citation-preview-notice" role="status">
+                    {if has_pdf { "The PDF highlight is unavailable. The cited text is shown below." }
+                        else { "The original PDF is unavailable. The cited text is shown below." }}
+                    {has_pdf.then(|| view! {
+                        " " <a href=original target="_blank" rel="noopener noreferrer">"Open original PDF"</a>
+                    })}
+                </p>
+            })}
+            <ExtractedPages text/>
         </section>
+    }
+}
+
+#[component]
+pub(super) fn ExtractedPages(text: Result<PaperText, AppError>) -> impl IntoView {
+    match text {
+        Ok(text) if !text.pages.is_empty() => {
+            let pages = split_pages(&text.pages, text.highlight.as_ref());
+            render_pages(pages, true).into_any()
+        }
+        Ok(_) => view! { <p>"Extracted text is unavailable."</p> }.into_any(),
+        Err(error) => view! { <p role="alert">{error.to_string()}</p> }.into_any(),
     }
 }
 
@@ -212,7 +244,7 @@ fn PaperView(
                 </p>
                 {has_pdf.then(|| view! {
                     <div class="paper-links">
-                        <a class="primary-link" href=pdf_url target="_blank" rel="noopener noreferrer">"Open PDF"</a>
+                        <a class="primary-link" href=pdf_url target="_blank" rel="noopener noreferrer">"Open PDF"<Icon glyph=Glyph::External/></a>
                         {pdf_page_link}
                     </div>
                 })}
@@ -236,7 +268,7 @@ fn PaperView(
                 {if references.is_empty() {
                     view! { <p>"No references available."</p> }.into_any()
                 } else {
-                    view! { <ol class="paper-references">{references}</ol> }.into_any()
+                    view! { <ol class="paper-references" role="list">{references}</ol> }.into_any()
                 }}
             </section>
             <section>
