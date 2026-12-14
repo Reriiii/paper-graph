@@ -18,7 +18,10 @@ mod startup {
     };
 
     use domain::settings::Settings;
-    use extract::{pdf::Limits, subprocess::run_extract_child};
+    use extract::{
+        pdf::Limits,
+        subprocess::{run_extract_child, run_preview_child},
+    };
     use ingest::import::Importer;
     use leptos::config::get_configuration;
     use llm::{
@@ -48,6 +51,7 @@ mod startup {
         Help,
         Version,
         Extract(PathBuf, Limits),
+        PreviewPdf(PathBuf, usize, Limits),
     }
 
     fn positive(value: &OsString) -> Option<u64> {
@@ -62,6 +66,18 @@ mod startup {
         let is_path =
             |value: &OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
         let args = match args {
+            [cmd, file, page, bytes, pages] if cmd == "preview-pdf" && is_path(file) => {
+                let limits = Limits {
+                    max_file_bytes: positive(bytes)?,
+                    max_pages: positive(pages)?.try_into().ok()?,
+                    ..Limits::default()
+                };
+                return Some(Command::PreviewPdf(
+                    file.into(),
+                    positive(page)?.try_into().ok()?,
+                    limits,
+                ));
+            }
             [cmd, file, rest @ ..] if cmd == "extract" && is_path(file) => {
                 let limits = match rest {
                     [] => Limits::default(),
@@ -107,6 +123,15 @@ mod startup {
             }
             Some(Command::Extract(path, limits)) => {
                 return run_extract_child(&path, &limits, &mut std::io::stdout().lock());
+            }
+            Some(Command::PreviewPdf(path, page, limits)) => {
+                return run_preview_child(
+                    &path,
+                    page,
+                    &limits,
+                    std::io::stdin().lock(),
+                    std::io::stdout().lock(),
+                );
             }
             None => {
                 eprintln!("{USAGE}");

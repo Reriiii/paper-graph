@@ -8,9 +8,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::{io::AsyncReadExt, process::Command, time};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    time,
+};
 
 use crate::pdf::{ExtractError, ExtractedDocument, Limits, extract_pdf};
+use crate::preview::MAX_QUOTE_CHARS;
+pub use crate::preview::run_preview_child;
+
+fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear().kill_on_drop(true);
+    // Windows needs its system directory to load runtime libraries.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    command
+}
 
 // Serde's Result representation already provides the Ok/Err envelope.
 type ChildOutput = Result<ExtractedDocument, ExtractError>;
@@ -52,7 +69,7 @@ pub async fn extract_isolated(
     timeout: Duration,
 ) -> ChildOutput {
     let start = Instant::now();
-    let mut command = Command::new(cmd.program);
+    let mut command = isolated_command(cmd.program);
     command
         .args(cmd.leading_args)
         .arg(path)
@@ -62,16 +79,9 @@ pub async fn extract_isolated(
         .arg(limits.max_pages.to_string())
         .arg("--max-text-bytes")
         .arg(limits.max_text_bytes.to_string())
-        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    // Windows may need its system directory to load runtime libraries.
-    #[cfg(windows)]
-    if let Some(root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", root);
-    }
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|_| ExtractError::Io)?;
     let stdout = child.stdout.take().ok_or(ExtractError::Crashed)?;
     let stderr = child.stderr.take().ok_or(ExtractError::Crashed)?;
@@ -132,6 +142,69 @@ pub async fn extract_isolated(
     tokio::task::spawn_blocking(move || decode_response(&bytes, &limits))
         .await
         .map_err(|_| ExtractError::Crashed)?
+}
+
+/// Pass a saved excerpt to the worker over stdin. Empty output means no unique match.
+pub async fn preview_isolated(
+    path: &Path,
+    page: usize,
+    passage: &str,
+    limits: &Limits,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, ExtractError> {
+    let quote: String = passage.chars().take(MAX_QUOTE_CHARS).collect();
+    let mut child = isolated_command(std::env::current_exe().map_err(|_| ExtractError::Io)?)
+        .arg("preview-pdf")
+        .arg(path)
+        .arg(page.to_string())
+        .arg(limits.max_file_bytes.to_string())
+        .arg(limits.max_pages.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ExtractError::Io)?;
+    let mut stdin = child.stdin.take().ok_or(ExtractError::Crashed)?;
+    let stdout = child.stdout.take().ok_or(ExtractError::Crashed)?;
+    let cap = limits.max_file_bytes.saturating_add(1024 * 1024);
+    let collect = async {
+        let send = async {
+            stdin
+                .write_all(quote.as_bytes())
+                .await
+                .map_err(|_| ExtractError::Crashed)?;
+            drop(stdin);
+            Ok(())
+        };
+        let read = async {
+            let mut bytes = Vec::new();
+            stdout
+                .take(cap.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| ExtractError::Crashed)?;
+            if bytes.len() as u64 > cap {
+                return Err(ExtractError::Malformed);
+            }
+            Ok(bytes)
+        };
+        let wait = async { child.wait().await.map_err(|_| ExtractError::Crashed) };
+        tokio::try_join!(send, read, wait)
+    };
+    match time::timeout(timeout, collect).await {
+        Ok(Ok(((), bytes, status))) if status.success() => Ok((!bytes.is_empty()).then_some(bytes)),
+        outcome => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            match outcome {
+                Err(_) => Err(ExtractError::Timeout {
+                    secs: timeout.as_secs(),
+                }),
+                Ok(Err(error)) => Err(error),
+                Ok(Ok(_)) => Err(ExtractError::Crashed),
+            }
+        }
+    }
 }
 
 fn decode_response(bytes: &[u8], limits: &Limits) -> ChildOutput {

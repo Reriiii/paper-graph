@@ -5,5 +5,6 @@
 #![forbid(unsafe_code)]
 
 pub mod pdf;
+mod preview;
 pub mod references;
 pub mod subprocess;
