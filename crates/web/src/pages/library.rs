@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use domain::{
     dto::{ImportResult, PaperSummary, UploadResult},
     enums::{JobStage, PaperStatus},
-    error::AppError,
+    error::{AppError, ENCRYPTED_PDF_MESSAGE},
     ids::{PaperId, TopicId},
 };
 use leptos::{html, prelude::*};
@@ -38,8 +38,8 @@ const STATUSES: [PaperStatus; 4] = [
 pub(crate) fn LibraryPage() -> impl IntoView {
     let route_id = use_route_id();
     view! {
-        <section class="library-page">
-            <h2>"Library"</h2>
+        <section class="library-page" aria-labelledby="library-heading">
+            <h2 id="library-heading">"Library"</h2>
             <For each=move || route_id.get() key=|id| *id let:id>
                 <TopicLibrary topic_id=TopicId::new(id)/>
             </For>
@@ -83,6 +83,17 @@ fn index_papers(papers: Vec<PaperSummary>) -> Papers {
 
 #[component]
 fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl IntoView {
+    let open_intake = initial_papers.is_empty();
+    let intake = NodeRef::<html::Details>::new();
+    let upload_field = NodeRef::<html::Input>::new();
+    let open_uploader = Callback::new(move |()| {
+        if let Some(intake) = intake.get_untracked() {
+            intake.set_open(true);
+        }
+        if let Some(field) = upload_field.get_untracked() {
+            let _ = field.focus();
+        }
+    });
     let papers = RwSignal::new(index_papers(initial_papers));
     let refresh_error = RwSignal::new(None::<String>);
     // Serialize refreshes and discard snapshots overtaken by a mutation or live update.
@@ -121,18 +132,27 @@ fn LibraryContent(topic_id: TopicId, initial_papers: Vec<PaperSummary>) -> impl 
         refresh,
     };
     view! {
-        <div class="library-add">
-            <PdfUpload target=UploadTarget::Topic(topic_id) refresh reuse
-                enabled=Signal::derive(|| true) pending=RwSignal::new(false)/>
-            <IdentifierImport reuse/>
-        </div>
+        <details class="library-intake" open=open_intake node_ref=intake>
+            <summary>
+                <span>"Add papers"</span>
+                <span class="library-methods">"PDF, DOI, or arXiv ID"</span>
+                <span class="disclosure-chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="library-intake-body">
+                <PdfUpload target=UploadTarget::Topic(topic_id) refresh reuse upload_field
+                    enabled=Signal::derive(|| true) pending=RwSignal::new(false)/>
+                <IdentifierImport reuse/>
+            </div>
+        </details>
         <div aria-live="polite">
             {move || refresh_error.get().map(|error| view! {
                 <p>{error}</p>
                 <button type="button" on:click=move |_| refresh.run(())>"Reload papers"</button>
             })}
         </div>
-        <PaperList topic_id papers refresh/>
+        <div class="library-collection">
+            <PaperList topic_id papers refresh open_uploader/>
+        </div>
     }
 }
 
@@ -159,8 +179,11 @@ fn IdentifierImport(reuse: TopicReuse) -> impl IntoView {
         }>
             <label for="library-identifier">"Import DOI or arXiv ID"</label>
             <div class="library-actions">
-                <input id="library-identifier" type="text" node_ref=identifier required/>
-                <button type="submit" disabled=move || pending.get()>"Import"</button>
+                <input id="library-identifier" type="text" node_ref=identifier required
+                    placeholder="10.1234/example" spellcheck="false"/>
+                <button type="submit" disabled=move || pending.get()>
+                    {move || if pending.get() { "Importing…" } else { "Import" }}
+                </button>
             </div>
             <div class="library-notice" aria-live="polite">
                 {move || if pending.get() {
@@ -259,9 +282,15 @@ fn matches_filter(paper: &PaperSummary, status: Option<PaperStatus>, search: &st
 }
 
 #[component]
-fn PaperList(topic_id: TopicId, papers: RwSignal<Papers>, refresh: Callback<()>) -> impl IntoView {
+fn PaperList(
+    topic_id: TopicId,
+    papers: RwSignal<Papers>,
+    refresh: Callback<()>,
+    open_uploader: Callback<()>,
+) -> impl IntoView {
     let status = RwSignal::new(None::<PaperStatus>);
     let search = RwSignal::new(String::new());
+    let search_field = NodeRef::<html::Input>::new();
     let visible = Memo::new(move |_| {
         let status = status.get();
         let search = search.with(|value| value.trim().to_lowercase());
@@ -274,14 +303,16 @@ fn PaperList(topic_id: TopicId, papers: RwSignal<Papers>, refresh: Callback<()>)
         })
     });
     view! {
-        <div class="library-filters">
+        <div class="library-filters" hidden=move || papers.with(BTreeMap::is_empty)>
             <label>
                 "Filter by title or author"
-                <input type="search" on:input=move |event| search.set(event_target_value(&event))/>
+                <input type="search" node_ref=search_field prop:value=move || search.get()
+                    on:input=move |event| search.set(event_target_value(&event))/>
             </label>
             <label>
                 "Filter by status"
-                <select on:change=move |event| status.set(event_target_value(&event).parse().ok())>
+                <select prop:value=move || status.get().map_or("", |status| status.as_str())
+                    on:change=move |event| status.set(event_target_value(&event).parse().ok())>
                     <option value="">"All statuses"</option>
                     {STATUSES.map(|status| view! {
                         <option value=status.as_str()>{status_label(status)}</option>
@@ -289,20 +320,41 @@ fn PaperList(topic_id: TopicId, papers: RwSignal<Papers>, refresh: Callback<()>)
                 </select>
             </label>
         </div>
-        <p class="library-empty" aria-live="polite">
+        <p class="library-count" role="status" hidden=move || papers.with(BTreeMap::is_empty)>
             {move || {
-                if papers.with(BTreeMap::is_empty) {
-                    Some("This topic has no papers yet.")
-                } else if visible.with(Vec::is_empty) {
-                    Some("No papers match these filters.")
+                let total = papers.with(BTreeMap::len);
+                let matched = visible.with(Vec::len);
+                if matched != total {
+                    format!("{matched} of {total} {}", if total == 1 { "paper" } else { "papers" })
+                } else if total == 1 {
+                    "1 paper".to_owned()
                 } else {
-                    None
+                    format!("{total} papers")
                 }
             }}
         </p>
+        <Show when=move || papers.with(BTreeMap::is_empty)>
+            <div class="library-empty">
+                <span class="document-mark" aria-hidden="true"></span>
+                <h3>"This topic has no papers yet."</h3>
+                <p>"Uploaded and imported papers will appear here."</p>
+            </div>
+        </Show>
+        <Show when=move || !papers.with(BTreeMap::is_empty) && visible.with(Vec::is_empty)>
+            <div class="library-empty">
+                <p>"No papers match these filters."</p>
+                <button type="button" on:click=move |_| {
+                    search.set(String::new());
+                    status.set(None);
+                    if let Some(field) = search_field.get_untracked() {
+                        let _ = field.focus();
+                    }
+                }>"Clear filters"</button>
+            </div>
+        </Show>
         <ul class="library-papers">
             <For each=move || visible.get() key=|id| *id let:id>
-                <PaperRow topic_id id paper=Memo::new(move |_| papers.with(|list| list.get(&id).cloned())) refresh/>
+                <PaperRow topic_id id paper=Memo::new(move |_| papers.with(|list| list.get(&id).cloned())) refresh open_uploader/>
             </For>
         </ul>
     }
@@ -344,6 +396,7 @@ fn PaperRow(
     id: PaperId,
     paper: Memo<Option<Arc<PaperSummary>>>,
     refresh: Callback<()>,
+    open_uploader: Callback<()>,
 ) -> impl IntoView {
     let editing = RwSignal::new(false);
     let confirmation = RwSignal::new(None::<Removal>);
@@ -389,6 +442,13 @@ fn PaperRow(
     let uploading = RwSignal::new(false);
     let busy = Signal::derive(move || pending.get() || uploading.get());
     let status = Memo::new(move |_| paper.with(|paper| paper.as_ref().map(|paper| paper.status)));
+    let encrypted = move || {
+        paper.with(|paper| {
+            paper
+                .as_ref()
+                .is_some_and(|paper| paper.failure_reason.as_deref() == Some(ENCRYPTED_PDF_MESSAGE))
+        })
+    };
     view! {
         <li class="library-paper">
             <h3><a href=paper_href(id)>
@@ -413,41 +473,58 @@ fn PaperRow(
                     }}
                 }))}
             </div>
-            <div class="library-actions">
-                <Show when=move || status.get() == Some(PaperStatus::Failed)>
-                    <button type="button" disabled=move || busy.get()
-                        on:click=move |_| { mutate.dispatch(PaperMutation::Retry); }>"Retry"</button>
-                </Show>
-                <Show when=move || status.get() == Some(PaperStatus::Ready)>
-                    <button type="button" disabled=move || busy.get()
-                        on:click=move |_| { mutate.dispatch(PaperMutation::Reprocess); }>"Reprocess"</button>
-                </Show>
-                <button type="button" disabled=move || busy.get() || editing.get()
-                    on:click=move |_| editing.set(true)>"Edit metadata"</button>
-                { [Removal::Topic, Removal::Library].map(|kind| view! {
-                    <button type="button" disabled=move || busy.get()
-                        on:click=move |_| confirmation.set(Some(kind))>{kind.label()}</button>
-                }).collect_view() }
-            </div>
-            {move || confirmation.get().map(|kind| view! {
-                <div class="library-confirm">
-                    <p role="alert">{kind.prompt()}</p>
-                    <div class="library-actions">
+            <Show when=move || status.get() == Some(PaperStatus::Failed)>
+                {move || if encrypted() {
+                    view! {
                         <button type="button" disabled=move || busy.get()
-                            on:click=move |_| { mutate.dispatch(PaperMutation::Remove(kind)); }>
-                            {match kind { Removal::Topic => "Confirm removal", Removal::Library => "Confirm deletion" }}
-                        </button>
-                        <button type="button" disabled=move || pending.get()
-                            on:click=move |_| confirmation.set(None)>"Cancel"</button>
-                    </div>
-                </div>
-            })}
-            <Show when=move || editing.get()>
-                {move || paper.get_untracked().map(|initial| view! {
-                    <MetadataForm initial mutate busy
-                        on_cancel=Callback::new(move |()| editing.set(false))/>
-                })}
+                            on:click=move |_| open_uploader.run(())>"Add unlocked PDF"</button>
+                    }.into_any()
+                } else {
+                    view! {
+                        <button type="button" disabled=move || busy.get()
+                            on:click=move |_| { mutate.dispatch(PaperMutation::Retry); }>"Retry"</button>
+                    }.into_any()
+                }}
             </Show>
+            <details class="paper-actions">
+                <summary aria-label=move || paper.with(|paper| paper.as_ref()
+                    .map(|paper| format!("Manage paper {}", paper.title)))>
+                    "Manage paper"
+                </summary>
+                <div class="library-actions">
+                    <button type="button" disabled=move || busy.get() || editing.get()
+                        on:click=move |_| editing.set(true)>
+                        "Edit metadata"
+                    </button>
+                    <Show when=move || status.get() == Some(PaperStatus::Ready)>
+                        <button type="button" disabled=move || busy.get()
+                            on:click=move |_| { mutate.dispatch(PaperMutation::Reprocess); }>"Reprocess"</button>
+                    </Show>
+                    { [Removal::Topic, Removal::Library].map(|kind| view! {
+                        <button type="button" disabled=move || busy.get()
+                            on:click=move |_| confirmation.set(Some(kind))>{kind.label()}</button>
+                    }).collect_view() }
+                </div>
+                {move || confirmation.get().map(|kind| view! {
+                    <div class="library-confirm">
+                        <p role="alert">{kind.prompt()}</p>
+                        <div class="library-actions">
+                            <button type="button" disabled=move || busy.get()
+                                on:click=move |_| { mutate.dispatch(PaperMutation::Remove(kind)); }>
+                                {match kind { Removal::Topic => "Confirm removal", Removal::Library => "Confirm deletion" }}
+                            </button>
+                            <button type="button" disabled=move || pending.get()
+                                on:click=move |_| confirmation.set(None)>"Cancel"</button>
+                        </div>
+                    </div>
+                })}
+                <Show when=move || editing.get()>
+                    {move || paper.get_untracked().map(|initial| view! {
+                        <MetadataForm initial mutate busy
+                            on_cancel=Callback::new(move |()| editing.set(false))/>
+                    })}
+                </Show>
+            </details>
             <PdfUpload target=UploadTarget::Paper(id) refresh pending=uploading blocked=pending.into()
                 enabled=Signal::derive(move || status.get() == Some(PaperStatus::MetadataOnly))/>
             <div class="library-notice" aria-live="polite">
@@ -584,6 +661,7 @@ fn PdfUpload(
     pending: RwSignal<bool>,
     #[prop(default = Signal::derive(|| false))] blocked: Signal<bool>,
     #[prop(optional)] reuse: Option<TopicReuse>,
+    #[prop(optional)] upload_field: NodeRef<html::Input>,
 ) -> impl IntoView {
     let bulk = matches!(target, UploadTarget::Topic(_));
     let results = RwSignal::new(Vec::<(String, UploadResult)>::new());
@@ -607,10 +685,11 @@ fn PdfUpload(
                             }
                         }
                     }>
+                    {bulk.then(|| view! { <span class="document-mark" aria-hidden="true"></span> })}
                     <label for=label_for.clone()>
                         {if bulk { "Drop PDF files here or choose files" } else { "Upload PDF" }}
                     </label>
-                    <input id=input_id.clone() type="file" accept="application/pdf" multiple=bulk
+                    <input id=input_id.clone() type="file" accept="application/pdf" multiple=bulk node_ref=upload_field
                         disabled=move || pending.get() || blocked.get()
                         on:change=move |_event| {
                             #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]

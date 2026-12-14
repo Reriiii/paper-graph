@@ -46,6 +46,28 @@ async fn library_routes_render_the_selected_topics_papers() -> TestResult {
         let response = app.get(&path).await?;
         assert_eq!(response.status, StatusCode::OK);
         let html = response.text()?;
+        assert!(html.contains("<h1>Ecology</h1>"), "{path}: {html}");
+        assert!(html.contains("1 paper"));
+        let (_, after_intake_start) = html.split_once("<details ").ok_or("missing paper intake")?;
+        let (attributes, intake) = after_intake_start
+            .split_once('>')
+            .ok_or("unclosed intake tag")?;
+        assert!(
+            attributes.contains("class=\"library-intake\""),
+            "{attributes}"
+        );
+        assert!(
+            !attributes
+                .split_whitespace()
+                .any(|attribute| attribute == "open" || attribute.starts_with("open=")),
+            "{attributes}"
+        );
+        let (intake, collection) = intake
+            .split_once("class=\"library-collection\"")
+            .ok_or("paper collection should follow intake")?;
+        assert!(intake.contains("Add papers") && intake.contains("Import DOI or arXiv ID"));
+        assert!(collection.contains("Ecology study"));
+        assert!(html.contains("Manage paper"));
         assert!(html.contains("Ecology study"), "{path}: {html}");
         assert!(html.contains(&format!("href=\"/papers/{selected}\"")));
         assert!(html.contains("Metadata only"));
@@ -58,5 +80,32 @@ async fn library_routes_render_the_selected_topics_papers() -> TestResult {
             .text()?
             .contains("The requested topic was not found.")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_topic_opens_intake_with_both_add_methods() -> TestResult {
+    let app = TestApp::builder().build()?;
+    let topic = TopicRepo::new(app.state.db.clone())
+        .create(TopicName::new("Empty topic")?, None)
+        .await?;
+    let response = app.get(&format!("/topics/{topic}/library")).await?;
+    assert_eq!(response.status, StatusCode::OK);
+    let html = response.text()?;
+    let (_, intake) = html.split_once("<details ").ok_or("missing paper intake")?;
+    let (attributes, intake) = intake.split_once('>').ok_or("unclosed intake tag")?;
+    assert!(
+        attributes.contains("class=\"library-intake\""),
+        "{attributes}"
+    );
+    assert!(
+        attributes
+            .split_whitespace()
+            .any(|attribute| attribute == "open" || attribute.starts_with("open=")),
+        "{attributes}"
+    );
+    assert!(intake.contains("type=\"file\""));
+    assert!(intake.contains("Import DOI or arXiv ID"));
+    assert!(html.contains("This topic has no papers yet."));
     Ok(())
 }

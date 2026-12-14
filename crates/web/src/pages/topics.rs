@@ -16,18 +16,26 @@ pub(crate) fn TopicsPage() -> impl IntoView {
     });
 
     view! {
-        <h1>"Topics"</h1>
+        <header class="page-heading workspace-heading">
+            <div>
+                <h1>"Topics"</h1>
+                <p>"Build a reading list around a research question or literature review."</p>
+            </div>
+            <a class="topic-create-link text-action" href="#topic-create-name" target="_self">
+                "Create a topic"
+            </a>
+        </header>
         <div class="topics-page">
-            <section aria-labelledby="topic-create-heading">
-                <h2 id="topic-create-heading">"Create a topic"</h2>
-                <TopicForm on_save=Callback::new(move |()| changed.run("Topic created."))/>
-            </section>
             <section aria-labelledby="topic-list-heading">
                 <h2 id="topic-list-heading">"Your topics"</h2>
                 <p class="topics-notice" aria-live="polite">{move || notice.get()}</p>
                 <Transition fallback=|| view! { <p role="status">"Loading topics…"</p> }>
                     <TopicList topics=Signal::derive(move || topics.get()) on_change=changed/>
                 </Transition>
+            </section>
+            <section class="topic-create" aria-labelledby="topic-create-heading">
+                <h2 id="topic-create-heading">"Create a topic"</h2>
+                <TopicForm on_save=Callback::new(move |()| changed.run("Topic created."))/>
             </section>
         </div>
     }
@@ -39,13 +47,17 @@ fn TopicList(
     on_change: Callback<&'static str>,
 ) -> impl IntoView {
     view! {
-        <p class="topics-notice" aria-live="polite">
-            {move || topics.with(|result| match result {
-                Some(Ok(topics)) if topics.is_empty() => Some("Create a topic to organize your papers.".to_owned()),
-                Some(Err(error)) => Some(error.to_string()),
-                _ => None,
-            })}
-        </p>
+        {move || topics.with(|result| match result {
+            Some(Ok(topics)) if topics.is_empty() => view! {
+                <div class="topics-empty">
+                    <span class="empty-graph" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <h3>"No topics yet"</h3>
+                    <p>"Create a topic to organize your papers."</p>
+                </div>
+            }.into_any(),
+            Some(Err(error)) => view! { <p class="topics-error" role="alert">{error.to_string()}</p> }.into_any(),
+            _ => ().into_any(),
+        })}
         <ul class="topics-list">
             <For
                 each=move || topics.get().and_then(Result::ok).unwrap_or_default()
@@ -107,15 +119,18 @@ fn TopicRow(topic: TopicSummary, on_change: Callback<&'static str>) -> impl Into
 
     view! {
         <li class="topics-card">
-            <h3><a href=format!("/topics/{id}") node_ref=topic_link>{name}</a></h3>
-            {(!description.trim().is_empty()).then(|| view! { <p class="topics-description">{description}</p> })}
-            <p class="topics-meta">
-                {paper_count}
-                " · Updated "
-                <time datetime=format!("{date}T{clock}{datetime_offset}")>
-                    {format!("{date} at {clock} UTC{display_offset}")}
-                </time>
-            </p>
+            <div class="topic-row-main">
+                <h3><a href=format!("/topics/{id}") node_ref=topic_link>
+                    {name}<span class="disclosure-chevron" aria-hidden="true"></span>
+                </a></h3>
+                {(!description.trim().is_empty()).then(|| view! { <p class="topics-description">{description}</p> })}
+                <p class="topics-meta">
+                    <span class="topic-paper-count">{paper_count}</span>
+                    <time datetime=format!("{date}T{clock}{datetime_offset}")>
+                        "Updated " {format!("{date} at {clock} UTC{display_offset}")}
+                    </time>
+                </p>
+            </div>
             <Show when=move || panel.get().is_none()>
                 <div class="topics-actions">
                     <button type="button" aria-label=edit_label.clone() on:click=move |_| panel.set(Some(TopicPanel::Edit))>
@@ -237,6 +252,7 @@ fn TopicForm(
             <label for=name_id.clone()>"Name"</label>
             <input
                 id=name_id name="name" type="text" value=initial_name required node_ref=name
+                placeholder="e.g. Urban heat and health"
                 aria-describedby=name_error_id.clone()
                 aria-invalid=move || name_error().map(|_| "true")
                 disabled=move || pending.get()

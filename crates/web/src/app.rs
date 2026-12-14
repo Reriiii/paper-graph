@@ -23,6 +23,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <meta name="color-scheme" content="light"/>
+                <meta name="theme-color" content="#1b1c1e"/>
                 <AutoReload options=options.clone()/>
                 <HydrationScripts options/>
                 <MetaTags/>
@@ -40,31 +42,43 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
 
     view! {
-        <Title text="paper-graph"/>
+        <Title text="Paper Graph"/>
         <Stylesheet id="leptos" href="/pkg/paper-graph.css"/>
         <Router>
-            <header class="site-header">
-                <nav class="site-nav" aria-label="Main navigation">
-                    <A href="/" exact=true attr:class="site-name">"paper-graph"</A>
-                    <A href="/settings" exact=true>"Settings"</A>
-                </nav>
-            </header>
-            <main class="site-main">
-                <StatusBanner status=BannerStatus::default()/>
-                <Routes fallback=NotFoundPage>
-                    <Route path=StaticSegment("") view=TopicsPage/>
-                    <ParentRoute path=(StaticSegment("topics"), ParamSegment("id")) view=TopicPage>
-                        <Route path=StaticSegment("") view=LibraryPage/>
-                        <Route path=StaticSegment("library") view=LibraryPage/>
-                        <Route path=StaticSegment("ask") view=AskPage/>
-                        <Route path=StaticSegment("graph") view=GraphPage/>
-                        <Route path=StaticSegment("search") view=SearchPage/>
-                        <Route path=StaticSegment("notes") view=NotesPage/>
-                    </ParentRoute>
-                    <Route path=(StaticSegment("papers"), ParamSegment("id")) view=PaperPage/>
-                    <Route path=StaticSegment("settings") view=SettingsPage/>
-                </Routes>
-            </main>
+            <a class="skip-link" href="#main-content" target="_self">"Skip to content"</a>
+            <div class="site-layout">
+                <header class="site-header">
+                    <div class="site-header-inner">
+                    <a href="/" class="site-name">
+                        <span class="brand-mark" aria-hidden="true"></span>"Paper Graph"
+                    </a>
+                    <nav class="site-nav" aria-label="Main navigation">
+                        <A href="/" exact=true>
+                            <span class="nav-icon nav-topics" aria-hidden="true"></span>"Topics"
+                        </A>
+                        <A href="/settings" exact=true>
+                            <span class="nav-icon nav-settings" aria-hidden="true"></span>"Settings"
+                        </A>
+                    </nav>
+                    </div>
+                </header>
+                <main class="site-main" id="main-content" tabindex="-1">
+                    <StatusBanner status=BannerStatus::default()/>
+                    <Routes fallback=NotFoundPage>
+                        <Route path=StaticSegment("") view=TopicsPage/>
+                        <ParentRoute path=(StaticSegment("topics"), ParamSegment("id")) view=TopicPage>
+                            <Route path=StaticSegment("") view=LibraryPage/>
+                            <Route path=StaticSegment("library") view=LibraryPage/>
+                            <Route path=StaticSegment("ask") view=AskPage/>
+                            <Route path=StaticSegment("graph") view=GraphPage/>
+                            <Route path=StaticSegment("search") view=SearchPage/>
+                            <Route path=StaticSegment("notes") view=NotesPage/>
+                        </ParentRoute>
+                        <Route path=(StaticSegment("papers"), ParamSegment("id")) view=PaperPage/>
+                        <Route path=StaticSegment("settings") view=SettingsPage/>
+                    </Routes>
+                </main>
+            </div>
         </Router>
     }
 }
@@ -105,10 +119,7 @@ mod tests {
                 html.contains("<h1>Topic ") && html.contains("42"),
                 "{path}: {html}"
             );
-            assert!(
-                html.contains(&format!("<h2>{title}</h2>")),
-                "{path}: {html}"
-            );
+            assert!(html.contains(&format!(">{title}</h2>")), "{path}: {html}");
             assert_eq!(
                 html.matches("aria-label=\"Topic navigation\"").count(),
                 1,
