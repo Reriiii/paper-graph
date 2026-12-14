@@ -8,10 +8,13 @@ use leptos_router::{
 };
 
 use crate::{
-    components::banner::{BannerStatus, StatusBanner},
+    components::{
+        banner::{BannerStatus, StatusBanner},
+        icon::{BrandMark, Glyph, Icon},
+    },
     pages::{
-        AskPage, GraphPage, LibraryPage, NotFoundPage, NotesPage, PaperPage, SearchPage,
-        SettingsPage, TopicPage, TopicsPage,
+        GraphPage, LibraryPage, NotFoundPage, NotesPage, PaperPage, SearchPage, SettingsPage,
+        TopicPage, TopicsPage, WorkspacePage,
     },
 };
 
@@ -23,8 +26,9 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-                <meta name="color-scheme" content="light"/>
-                <meta name="theme-color" content="#1b1c1e"/>
+                <meta name="color-scheme" content="dark"/>
+                <meta name="theme-color" content="#121315"/>
+                <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23343639'/%3E%3Cpath d='M5 17 14 6l5 10' fill='none' stroke='%23f2f3f5' stroke-width='1.6'/%3E%3Cpath d='M5 17h.01M14 6h.01M19 16h.01' stroke='%23f2f3f5' stroke-linecap='round' stroke-width='3'/%3E%3C/svg%3E"/>
                 <AutoReload options=options.clone()/>
                 <HydrationScripts options/>
                 <MetaTags/>
@@ -50,14 +54,14 @@ pub fn App() -> impl IntoView {
                 <header class="site-header">
                     <div class="site-header-inner">
                     <a href="/" class="site-name">
-                        <span class="brand-mark" aria-hidden="true"></span>"Paper Graph"
+                        <BrandMark/>"Paper Graph"
                     </a>
                     <nav class="site-nav" aria-label="Main navigation">
-                        <A href="/" exact=true>
-                            <span class="nav-icon nav-topics" aria-hidden="true"></span>"Topics"
+                        <A href="/" exact=true attr:title="Topics">
+                            <Icon glyph=Glyph::Folder/><span>"Topics"</span>
                         </A>
-                        <A href="/settings" exact=true>
-                            <span class="nav-icon nav-settings" aria-hidden="true"></span>"Settings"
+                        <A href="/settings" exact=true attr:title="Settings">
+                            <Icon glyph=Glyph::Settings/><span>"Settings"</span>
                         </A>
                     </nav>
                     </div>
@@ -67,9 +71,9 @@ pub fn App() -> impl IntoView {
                     <Routes fallback=NotFoundPage>
                         <Route path=StaticSegment("") view=TopicsPage/>
                         <ParentRoute path=(StaticSegment("topics"), ParamSegment("id")) view=TopicPage>
-                            <Route path=StaticSegment("") view=LibraryPage/>
+                            <Route path=StaticSegment("") view=WorkspacePage/>
                             <Route path=StaticSegment("library") view=LibraryPage/>
-                            <Route path=StaticSegment("ask") view=AskPage/>
+                            <Route path=StaticSegment("ask") view=WorkspacePage/>
                             <Route path=StaticSegment("graph") view=GraphPage/>
                             <Route path=StaticSegment("search") view=SearchPage/>
                             <Route path=StaticSegment("notes") view=NotesPage/>
@@ -105,11 +109,22 @@ mod tests {
     }
 
     #[test]
+    fn topic_workspace_has_the_same_panes_at_both_entry_points() {
+        for path in ["/topics/42", "/topics/42/ask?paper=7"] {
+            let html = render(path);
+            for pane in ["sources", "chat", "tools"] {
+                assert!(
+                    html.contains(&format!("id=\"workspace-{pane}\"")),
+                    "{path}: {html}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn topic_routes_render_one_navigation_with_the_selected_tab_current() {
         for (path, slug, title) in [
-            ("/topics/42", "library", "Library"),
             ("/topics/42/library", "library", "Library"),
-            ("/topics/42/ask", "ask", "Ask"),
             ("/topics/42/graph", "graph", "Graph"),
             ("/topics/42/search", "search", "Search"),
             ("/topics/42/notes", "notes", "Notes"),
@@ -126,10 +141,15 @@ mod tests {
                 "{path}"
             );
             assert_eq!(html.matches("aria-current=\"page\"").count(), 1, "{path}");
+            let current = html
+                .split("</a>")
+                .find(|link| link.contains(&format!("href=\"/topics/42/{slug}\"")));
             assert!(
-                html.contains(&format!(
-                    "href=\"/topics/42/{slug}\" aria-current=\"page\">{title}</a>"
-                )),
+                current.is_some_and(|link| {
+                    link.contains("aria-current=\"page\"")
+                        && link.contains(&format!("aria-label=\"{title}\""))
+                        && link.contains(&format!("<span>{title}</span>"))
+                }),
                 "{path}: {html}"
             );
         }

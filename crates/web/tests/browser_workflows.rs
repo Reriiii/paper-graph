@@ -12,6 +12,7 @@ use domain::{
     values::TopicName,
 };
 use extract::pdf::{BlockKind, ExtractedDocument, ExtractedPage, TextBlock};
+use llm::stub::StubLanguageModel;
 use store::{
     conversations::{CitationParent, ConversationRepo, NewCitation},
     papers::{NewPaper, PaperRepo},
@@ -101,6 +102,50 @@ async fn seed(app: &TestApp) -> TestResult<(TopicId, ConversationId)> {
         .first()
         .copied()
         .ok_or("missing citation fixture passage")?;
+
+    let open_plots = papers
+        .insert(NewPaper::new(
+            "Open plot moisture survey",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, open_plots).await?;
+    let open_plot_quote = "Open plots dried sooner after the afternoon rainfall.";
+    PassageRepo::new(db.clone())
+        .replace_for_paper(
+            open_plots,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: i64::try_from(open_plot_quote.len())?,
+                section: None,
+                text: open_plot_quote.into(),
+                is_reference: false,
+            }],
+        )
+        .await?;
+    fs::write(
+        extracted.join(format!("{open_plots}.json")),
+        serde_json::to_vec(&ExtractedDocument {
+            info: Default::default(),
+            page_count: 1,
+            pages: vec![ExtractedPage {
+                number: 1,
+                blocks: vec![TextBlock {
+                    text: open_plot_quote.into(),
+                    kind: BlockKind::Body,
+                }],
+            }],
+            reference_start: None,
+        })?,
+    )
+    .await?;
+    papers
+        .set_status(open_plots, PaperStatus::Ready, None)
+        .await?;
 
     for (title, reason) in [
         ("Password-protected field notes", ENCRYPTED_PDF_MESSAGE),
@@ -194,6 +239,16 @@ async fn fixture_exposes_saved_and_live_citations_and_distinct_pdf_recovery() ->
     assert!(removed.passage_id.is_none());
     let paper = live.paper_id.ok_or("missing fixture paper")?;
     let passage = live.passage_id.ok_or("missing fixture passage")?;
+    let preview = app
+        .get(&format!("/files/preview/{paper}/{passage}"))
+        .await?;
+    assert_eq!(preview.status, axum::http::StatusCode::SEE_OTHER);
+    assert_eq!(
+        preview.headers[axum::http::header::LOCATION],
+        format!("/papers/{paper}?passage={passage}&view=passage&pdf=unavailable")
+    );
+    let wrong_paper = app.get(&format!("/files/preview/9999/{passage}")).await?;
+    assert_eq!(wrong_paper.status, axum::http::StatusCode::NOT_FOUND);
     let page = app
         .get(&format!("/papers/{paper}?passage={passage}"))
         .await?;
@@ -207,6 +262,14 @@ async fn fixture_exposes_saved_and_live_citations_and_distinct_pdf_recovery() ->
     assert!(html.contains("aria-label=\"Extracted paper text\""));
     assert!(html.contains("id=\"selected-passage\""));
     assert!(!html.contains("On this paper"));
+    let fallback = app
+        .get(&format!(
+            "/papers/{paper}?passage={passage}&view=passage&pdf=unavailable"
+        ))
+        .await?;
+    let html = fallback.text()?;
+    assert!(html.contains("The original PDF is unavailable."));
+    assert!(html.contains("id=\"selected-passage\""));
     let library = app.get(&format!("/topics/{topic}/library")).await?;
     let html = library.text()?;
     let (_, encrypted) = html
@@ -228,15 +291,28 @@ async fn serve_browser_fixture() -> TestResult {
     let site_root = fixtures_dir().join("../target/site").canonicalize()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
+    let allow_chat = std::env::var("PAPER_GRAPH_BROWSER_CHAT").as_deref() == Ok("1");
     let app = TestApp::builder()
         .settings(|settings| settings.server.port = i64::from(address.port()))
         .site_root(site_root)
-        .openai_key_configured(false)
+        .openai_key_configured(allow_chat)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_stream([
+                    "The papers report soil moisture ",
+                    "at sampling stations [S1].",
+                ])
+                .with_stream([
+                    "The study includes measurements ",
+                    "from shaded plots [S1].",
+                ])
+                .with_stream(["The saved follow-up reports soil moisture [S1]."]),
+        )
         .build()?
         .with_runner()
         .await?;
     let (topic, _) = seed(&app).await?;
-    println!("Offline browser fixture http://{address}/topics/{topic}/ask");
+    println!("Browser fixture http://{address}/topics/{topic} (scripted chat: {allow_chat})");
     axum::serve(listener, app.router.clone())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

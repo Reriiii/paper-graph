@@ -208,7 +208,7 @@ fn write_citations<'a>(html: &mut String, text: &str, label: &impl Fn(&str) -> O
                     html.push('"');
                 }
                 html.push('>');
-                html.push_str(id);
+                html.push_str(id.strip_prefix('S').unwrap_or(id));
                 html.push_str("</button>");
             }
             write_escaped(html, rest);
@@ -254,7 +254,7 @@ mod tests {
         });
         assert!(html.contains("data-marker=\"S1\""));
         assert!(html.contains(
-            "aria-label=\"S1 · Notes on &quot;water &amp; soil&quot; · p. &lt;3&gt;\">S1"
+            "aria-label=\"S1 · Notes on &quot;water &amp; soil&quot; · p. &lt;3&gt;\">1"
         ));
         assert!(!html.contains("data-marker=\"S99\""));
         assert!(html.contains("[S99]"));
@@ -332,13 +332,13 @@ mod tests {
     fn renders_one_chip_per_source_id_in_order() {
         assert_eq!(
             render_markdown("[S3]"),
-            "<p><button type=\"button\" class=\"cite-chip\" data-marker=\"S3\">S3</button></p>"
+            "<p><button type=\"button\" class=\"cite-chip\" data-marker=\"S3\">3</button></p>"
         );
         let html = render_markdown("See [S1, S4] and [S99].");
 
         assert_eq!(html.matches("class=\"cite-chip\"").count(), 3);
-        assert!(html.contains("data-marker=\"S1\">S1</button> <button type=\"button\" class=\"cite-chip\" data-marker=\"S4\">S4</button>"), "{html}");
-        assert!(html.contains("data-marker=\"S99\">S99</button>"), "{html}");
+        assert!(html.contains("data-marker=\"S1\">1</button> <button type=\"button\" class=\"cite-chip\" data-marker=\"S4\">4</button>"), "{html}");
+        assert!(html.contains("data-marker=\"S99\">99</button>"), "{html}");
     }
 
     #[test]
@@ -380,7 +380,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains("data-marker=\"S1\">S1</button></td></tr></tbody></table>"),
+            html.contains("data-marker=\"S1\">1</button></td></tr></tbody></table>"),
             "{html}"
         );
     }

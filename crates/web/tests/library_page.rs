@@ -1,4 +1,4 @@
-//! Checks that both library routes load the selected topic during SSR.
+//! Checks the shared source manager in the workspace and standalone Library.
 
 #![cfg(feature = "ssr")]
 
@@ -9,6 +9,7 @@ use domain::{
     enums::{MetadataSource, PaperStatus},
     values::TopicName,
 };
+use serde_json::json;
 use store::{
     papers::{NewPaper, PaperRepo},
     topics::TopicRepo,
@@ -38,6 +39,17 @@ async fn library_routes_render_the_selected_topics_papers() -> TestResult {
         .await?;
     topics.add_paper(topic, selected).await?;
     topics.add_paper(other, unrelated).await?;
+    let updated = app
+        .post_json(
+            "/api/update_paper_metadata",
+            &json!({
+                "paper_id": selected,
+                "authors": ["Arden Moreno", "Dana Verma", "Leila Chen"],
+                "year": 2021
+            }),
+        )
+        .await?;
+    assert!(updated.status.is_success());
 
     for path in [
         format!("/topics/{topic}"),
@@ -67,9 +79,24 @@ async fn library_routes_render_the_selected_topics_papers() -> TestResult {
             .ok_or("paper collection should follow intake")?;
         assert!(intake.contains("Add papers") && intake.contains("Import DOI or arXiv ID"));
         assert!(collection.contains("Ecology study"));
+        let (_, byline) = collection
+            .split_once("<details class=\"library-byline\">")
+            .ok_or("missing collapsed author disclosure")?;
+        let (summary, authors) = byline
+            .split_once("</summary>")
+            .ok_or("missing byline summary")?;
+        assert!(summary.contains("Arden Moreno et al."));
+        assert!(summary.contains("2021"));
+        assert!(summary.contains("View more"));
+        assert!(!summary.contains("Dana Verma"));
+        assert!(authors.contains("Arden Moreno, Dana Verma, Leila Chen"));
         assert!(html.contains("Manage paper"));
         assert!(html.contains("Ecology study"), "{path}: {html}");
-        assert!(html.contains(&format!("href=\"/papers/{selected}\"")));
+        if path.ends_with("/library") {
+            assert!(html.contains(&format!("href=\"/papers/{selected}\"")));
+        } else {
+            assert!(collection.contains("class=\"source-title\""));
+        }
         assert!(html.contains("Metadata only"));
         assert!(!html.contains("Physics study"));
     }
@@ -80,6 +107,69 @@ async fn library_routes_render_the_selected_topics_papers() -> TestResult {
             .text()?
             .contains("The requested topic was not found.")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_scope_only_includes_ready_topic_members_and_never_widens_a_bookmark() -> TestResult {
+    let app = TestApp::builder().build()?;
+    let topics = TopicRepo::new(app.state.db.clone());
+    let papers = PaperRepo::new(app.state.db.clone());
+    let topic = topics
+        .create(TopicName::new("Selected topic")?, None)
+        .await?;
+    let ready = papers
+        .insert(NewPaper::new(
+            "Ready study",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    let failed = papers
+        .insert(NewPaper::new(
+            "Locked study",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, ready).await?;
+    topics.add_paper(topic, failed).await?;
+    papers.set_status(ready, PaperStatus::Ready, None).await?;
+    papers
+        .set_status(
+            failed,
+            PaperStatus::Failed,
+            Some(domain::error::ENCRYPTED_PDF_MESSAGE.into()),
+        )
+        .await?;
+    let html = app
+        .get(&format!("/topics/{topic}"))
+        .await?
+        .text()?
+        .to_owned();
+    assert!(html.contains("Use Ready study in chat"));
+    assert!(!html.contains("Use Locked study in chat"));
+    assert!(html.contains("Add unlocked PDF"));
+    let scoped = app
+        .get(&format!("/topics/{topic}/ask?paper={ready}"))
+        .await?;
+    assert!(scoped.text()?.contains("1 selected source · Ready study"));
+    for unavailable in [
+        failed.to_string(),
+        "0".into(),
+        "invalid".into(),
+        String::new(),
+    ] {
+        let response = app
+            .get(&format!("/topics/{topic}/ask?paper={unavailable}"))
+            .await?;
+        let html = response.text()?;
+        assert!(
+            html.contains("No selected sources are ready"),
+            "{unavailable}: {html}"
+        );
+        assert!(!html.contains("All ready sources · 1"));
+    }
     Ok(())
 }
 
