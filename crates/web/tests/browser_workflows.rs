@@ -407,6 +407,16 @@ async fn serve_browser_fixture() -> TestResult {
         .with_runner()
         .await?;
     let (topic, _) = seed(&app, graph_fixture).await?;
+    if std::env::var("PAPER_GRAPH_BROWSER_METADATA").as_deref() == Ok("1") {
+        let papers = PaperRepo::new(app.state.db.clone());
+        let topics = TopicRepo::new(app.state.db.clone());
+        for (number, title) in [(1, "Metadata-only survey"), (2, "Metadata-only follow-up")] {
+            let mut paper =
+                NewPaper::new(title, PaperStatus::MetadataOnly, MetadataSource::Identifier);
+            paper.doi = Some(format!("10.1234/browser-fixture-{number}").parse()?);
+            topics.add_paper(topic, papers.insert(paper).await?).await?;
+        }
+    }
     println!("Browser fixture http://{address}/topics/{topic} (scripted chat: {allow_chat})");
     axum::serve(listener, app.router.clone())
         .with_graceful_shutdown(async {
