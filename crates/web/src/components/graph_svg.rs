@@ -7,6 +7,8 @@ use domain::{
 use leptos::{ev, html, prelude::*};
 use std::collections::HashMap;
 
+use super::icon::{Glyph, Icon};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
     Paper(PaperId),
@@ -94,6 +96,34 @@ pub(crate) fn GraphSvg(
     let drag = RwSignal::new(None::<Drag>);
     let preview = RwSignal::new(None::<(PaperId, f64, f64)>);
     let frame = NodeRef::<html::Div>::new();
+    // Convert CSS pixels to viewBox units so fitting a wide graph keeps titles legible.
+    let viewport = RwSignal::new((fit.width, fit.height));
+    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+    Effect::new(move |_| {
+        if let Some(element) = frame.get() {
+            let measure = move || {
+                viewport.set((
+                    f64::from(element.client_width().max(1)),
+                    f64::from(element.client_height().max(1)),
+                ));
+            };
+            measure();
+            let listener = window_event_listener(ev::resize, move |_| measure());
+            on_cleanup(move || listener.remove());
+        }
+    });
+    let label_scale = Memo::new(move |_| {
+        let (width, height) = viewport.get();
+        (fit.width / width).max(fit.height / height) / camera.get().zoom
+    });
+    // Narrow labels need less edge padding so they stay close to their own node.
+    let label_limits = Memo::new(move |_| {
+        if viewport.get().0 < 440. {
+            (10, 48.)
+        } else {
+            (22, 88.)
+        }
+    });
     let start = move |event: &ev::PointerEvent, paper, origin| {
         event.stop_propagation();
         let Some(el) = frame.get() else { return };
@@ -141,8 +171,11 @@ pub(crate) fn GraphSvg(
         let (x,y)=(n.x,n.y);
         let r=radius(&n);
         let title=format!("{} · {} connections",n.title,n.degree);
-        let mut short:String=n.title.chars().take(22).collect();
-        if short.len()<n.title.len(){short.push('…')}
+        let short=move || {
+            let mut label:String=n.title.chars().take(label_limits.get().0).collect();
+            if label.len()<n.title.len(){label.push('…')}
+            label
+        };
         view!{
             <g class="graph-node" class:pinned=n.pinned class:active=move||selected.get()==selection class:compact=large
                 role="button" tabindex="0" aria-label=title.clone()
@@ -156,16 +189,30 @@ pub(crate) fn GraphSvg(
                 <title>{title.clone()}</title>
                 <circle r=r/>
                 <text y="4" text-anchor="middle" class="node-degree">{n.degree}</text>
-                <text y=r+15. text-anchor="middle" class="node-label">{short}</text>
+                <text class="node-label" text-anchor="middle"
+                    transform=move || {
+                        let scale = label_scale.get();
+                        let cam = camera.get();
+                        let half_width = viewport.get().0 * 0.5;
+                        let padding = label_limits.get().1;
+                        let margin = (half_width - padding).max(0.);
+                        let offset = (x - cam.x) / scale;
+                        let shift = (offset.clamp(-margin, margin) - offset).clamp(-padding, padding) * scale;
+                        let y = r + 16. * scale;
+                        format!("translate({shift} {y}) scale({scale})")
+                    }>{short}</text>
             </g>
         }
     }).collect_view();
     view! {
         <div class="graph-tools">
-            <button type="button" aria-label="Zoom in" on:click=move|_|camera.update(|c|c.zoom(1.25))>"+"</button>
-            <button type="button" aria-label="Zoom out" on:click=move|_|camera.update(|c|c.zoom(0.8))>"−"</button>
-            <button type="button" on:click=move|_|camera.set(fit)>"Fit graph"</button>
-            <span>"Drag a paper to pin it. Drag empty space to pan."</span>
+            <button type="button" class="icon-button" aria-label="Zoom in" title="Zoom in"
+                on:click=move|_|camera.update(|c|c.zoom(1.25))><Icon glyph=Glyph::Add/></button>
+            <button type="button" class="icon-button" aria-label="Zoom out" title="Zoom out"
+                on:click=move|_|camera.update(|c|c.zoom(0.8))><Icon glyph=Glyph::Minus/></button>
+            <button type="button" class="icon-button" aria-label="Fit graph" title="Fit graph"
+                on:click=move|_|camera.set(fit)><Icon glyph=Glyph::Fit/></button>
+            <span>"Drag a paper to pin. Drag the background to pan."</span>
         </div>
         <div class="graph-viewport" node_ref=frame
             on:pointermove=move|e|{
@@ -188,7 +235,7 @@ pub(crate) fn GraphSvg(
                 on:pointerdown=move|event|{let c=camera.get_untracked();start(&event,None,(c.x,c.y))}
                 on:wheel=move|e|{e.prevent_default();camera.update(|c|c.zoom(if e.delta_y()<0.{1.15}else{1./1.15}))}>
                 <defs><marker id="graph-arrow" orient="auto" markerWidth="6" markerHeight="6" refX="6" refY="3">
-                    <path d="M0 0 L6 3 L0 6 Z" fill="#285784"/>
+                    <path d="M0 0 L6 3 L0 6 Z" fill="var(--cites)"/>
                 </marker></defs>
                 {edges}
                 {marks}

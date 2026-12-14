@@ -5,7 +5,10 @@ use crate::{
         graph::*,
         library::{get_paper, update_topic},
     },
-    components::graph_svg::{GraphSvg, Selection},
+    components::{
+        graph_svg::{GraphSvg, Selection},
+        icon::{Glyph, Icon},
+    },
 };
 use domain::{
     dto::{ConnectionDetail, ConnectionEvidence, GraphEdge, GraphNode, GraphView},
@@ -113,6 +116,10 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
     let end = NodeRef::<html::Input>::new();
     let author = NodeRef::<html::Input>::new();
     view!{
+        <details class="graph-options">
+        <summary class="filter-summary"><Icon glyph=Glyph::Filter/>
+            {move || filter.with(|f| if f.kinds.is_some() || f.year_range.is_some() || f.author.is_some() { "Filters applied" } else { "Filters" })}
+        </summary>
         <form class="graph-filters" on:submit=move|event|{
             event.prevent_default();
             let (Some(kind),Some(start),Some(end),Some(author))=(kind.get(),start.get(),end.get(),author.get()) else{return};
@@ -134,6 +141,7 @@ fn TopicGraph(topic: TopicId) -> impl IntoView {
             <button type="submit">"Apply"</button>
             <button type="reset">"Reset"</button>
         </form>
+        </details>
         {move||change.value().get().and_then(Result::err).map(|err|view!{<p role="alert">{err.to_string()}</p>})}
         <Suspense fallback=||view!{<p>"Loading connections…"</p>}>
             {move||Suspend::new(async move{
@@ -182,7 +190,9 @@ fn Explorer(
                     on:change=move|e|if let Ok(v)=event_target_value(&e).parse(){edit.run(Edit::Threshold(v))}/>
                 <output>{move||format!(" {:.0}%",threshold.get()*100.)}</output>
             </label>
-            <span class="graph-key">"→ Cites"</span><span class="graph-key similar">"┄ Similar"</span><span class="graph-key manual">"— Manual"</span>
+            <span class="graph-key"><svg aria-hidden="true" viewBox="0 0 24 12"><path d="M1 6h21m-5-5 5 5-5 5"/></svg>"Cites"</span>
+            <span class="graph-key similar"><svg aria-hidden="true" viewBox="0 0 24 12"><path stroke-dasharray="6 4" d="M0 6h24"/></svg>"Similar"</span>
+            <span class="graph-key manual"><svg aria-hidden="true" viewBox="0 0 24 12"><path d="M0 6h24"/></svg>"Manual"</span>
             {move||focus.get().map(|_|view!{<button on:click=move|_|focus.set(None)>"Show all papers"</button>})}
         </div>
         <div class="graph-layout">
@@ -191,7 +201,9 @@ fn Explorer(
                     let graph=visible.get();
                     if graph.nodes.is_empty(){return view!{<p>"No papers to show. Add a paper or reset the filters."</p>}.into_any()}
                     view!{
-                        <p>{format!("{} papers · {} connections",graph.nodes.len(),graph.edges.len())}</p>
+                        <p class="graph-count">{format!("{} {} · {} {}", graph.nodes.len(),
+                            if graph.nodes.len()==1 {"paper"} else {"papers"}, graph.edges.len(),
+                            if graph.edges.len()==1 {"connection"} else {"connections"})}</p>
                         {graph.edges.is_empty().then(||view!{<p>"No connections found. Select a paper to add a link."</p>})}
                         <GraphSvg graph selected pin/>
                     }.into_any()
@@ -216,7 +228,9 @@ fn Explorer(
                     let mut nodes=visible.get().nodes;
                     nodes.sort_by_key(|n|std::cmp::Reverse(n.degree));
                     nodes.into_iter().take(5).map(|n|view!{
-                        <li><button on:click=move|_|selected.set(Some(Selection::Paper(n.paper_id)))>{n.title}" · "{n.degree}</button></li>
+                        <li><button on:click=move|_|selected.set(Some(Selection::Paper(n.paper_id)))>
+                            <span>{n.title}</span><span class="degree">{n.degree}</span>
+                        </button></li>
                     }).collect_view()
                 }}</ol>
             </aside>
@@ -258,7 +272,7 @@ fn PaperPanel(
         <div class="graph-tools">
             <a href=format!("/papers/{id}")>"Open"</a>
             {ready.then(||view!{
-                <a href=format!("/topics/{topic}/ask?paper={id}")>"Ask"</a>
+                <a href=format!("/topics/{topic}/ask?paper={id}")>"Chat about this paper"</a>
                 <a href=format!("/topics/{topic}/notes?paper={id}")>"Analyze"</a>
             })}
             <button on:click=move|_|focus.set(Some(id))>"Focus on neighbors"</button>
