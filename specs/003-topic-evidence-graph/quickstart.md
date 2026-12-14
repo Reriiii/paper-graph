@@ -1,0 +1,48 @@
+# Validation Guide: Topic Evidence Graph
+
+Run these checks from the repository root after implementation. Use the pinned Rust toolchain, `cargo-leptos` for browser hydration, and fixture sources and model stubs. The default automated and browser checks use isolated temporary workspaces and run without provider credentials.
+
+## Automated validation
+
+```powershell
+cargo xtask check
+cargo test -p graph --test connections
+cargo test -p paper-graph --features ssr --test graph
+cargo test -p notebook --test grounding
+```
+
+The workspace quality gate covers formatting, warning-free Clippy, tests, and WebAssembly. Extend the existing suites with coverage for:
+
+- Fresh databases and upgrades from a v1 file. Compare existing edge IDs, manual edges, overrides, pins, and connection evidence before and after upgrade. Verify the new kind and foreign-key integrity.
+- Distinct shared-work counts, cross-namespace aliases with stored witnesses, ambiguous aliases, duplicate citations with and without a located passage, and stable evidence pages. A withdrawn, replaced, or reused source ID cannot resolve evidence from a different source.
+- Two relationship kinds on one pair, one relationship hidden while the other stays visible, refresh after removing and re-adding membership, and retained manual links and pins for current members.
+- Compare and Ask requests for valid pairs, invalid IDs, cross-topic IDs, and readiness changes. Each comparison cell links to its own paper. A graph-launched draft cannot collapse into one paper or all ready papers during an invalid handoff.
+- Pilot scope and readiness, suppressed links, irrelevant high-similarity neighbors, missing graph fallback, one-sided and no-evidence outcomes, and citation validity. Use a synthetic instruction-like passage to check that source text stays in the delimited data block. Complete the project's [grounding-eval](../../.agents/skills/grounding-eval/SKILL.md) and [ingestion-safety review](../../.agents/skills/ingestion-safety-review/SKILL.md) at implementation verification.
+
+## Browser walkthrough
+
+Extend the [existing isolated browser fixture](../002-chat-workspace/quickstart.md#browser-fixture) with a topic containing a direct citation and a shared work, a manual annotation, a similar paper, an unlinked ready paper, and a paper with unavailable text. Include an existing conversation with a different scope.
+
+```powershell
+cargo leptos build --frontend-only
+$env:LEPTOS_OUTPUT_NAME = 'paper-graph'
+$env:RUSTFLAGS = '--cfg erase_components'
+$env:PAPER_GRAPH_BROWSER_CHAT = '0'
+cargo test -p paper-graph --features ssr --test browser_workflows serve_browser_fixture -- --ignored --nocapture
+```
+
+Open the graph from the printed loopback topic URL. Stop the fixture with Ctrl+C and rerun with `PAPER_GRAPH_BROWSER_CHAT` set to `1` for scripted comparison and Chat.
+
+1. Select a paper and inspect highlighted neighbors and the grouped list. Use Tab and Enter or Space to open a direct citation. Open the cited source text within three control activations from the graph. Clear selection and verify the overview returns.
+2. Open a shared-reference connection. Verify the distinct count and paired entries, including an externally named work with no topic node. Switch to a second relationship for the same pair. Hide and restore the shared-reference connection and check filters, manual links, and pinned positions.
+3. Select two eligible papers from a connection or the topic picker, including a pair without a link. Compare them and open the citations from both paper columns. Confirm missing cells show an evidence gap and different evaluation conditions are visible.
+4. Open the graph pair in Chat after using the existing thread. Check that a new draft lists both papers before sending. Send once, reload, open the pair from Graph again, and verify a fresh draft while the previous conversation remains in history. Try a pair after a selected source is removed or becomes unready and check the disabled action.
+5. In the no-key run, verify connection evidence and bibliography records remain readable and model actions report provider availability. Repeat selection and citation navigation at a narrow viewport.
+
+## Retrieval release decision
+
+Use at least 12 preselected, held-out synthetic topic questions with exact evidence anchors. Include direct factual questions, citation and comparison questions, cases with one side unsupported, misleading strong edges, hidden or removed links, out-of-scope or unready papers, and unanswerable questions. Keep the fixture independent from tuning cases.
+
+Run baseline and graph-assisted retrieval on identical corpus state, allowed paper sets, queries, model settings, and maximum prompt evidence. Use the same maximum number of passages and a deterministic limit on serialized source content for both variants. Score only passages actually included after this cap. Record per-case anchors recovered, selected papers, context size, expected versus actual refusal, elapsed retrieval time, and answer correctness.
+
+Stub answers establish scope, refusal behavior, and citation resolution. For SC-005, manually review representative generated answers with variant names concealed where practical. Check each statement against the exact cited passage, and count the rate of citations that support the accompanying statement. Use the same model and inputs for both runs. Record any unavailable representative run as pending. Graph-assisted retrieval ships opt-in while the release evaluation is pending or any threshold in [SC-004 or SC-005](./spec.md#measurable-outcomes) is unmet.
