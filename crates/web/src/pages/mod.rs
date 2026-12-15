@@ -111,6 +111,7 @@ fn topic_tool(path: &str) -> &str {
 mod ask;
 
 mod graph;
+mod graph_evidence;
 pub(crate) use graph::GraphPage;
 
 mod search;

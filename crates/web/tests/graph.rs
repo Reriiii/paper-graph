@@ -4,6 +4,7 @@ mod support;
 use domain::{
     dto::{ConnectionDetail, ConnectionEvidence, GraphView},
     enums::{MetadataSource, PaperStatus, ReferenceSource},
+    evidence_graph::EvidenceGraph,
     ids::{ConnectionId, TopicId},
     values::{PublicationYear, TopicName},
 };
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use store::{
     authors::AuthorRepo,
     papers::{NewPaper, PaperRepo},
+    passages::{NewPassage, PassageRepo},
     references::{NewReference, ReferenceRepo},
     topics::TopicRepo,
 };
@@ -21,6 +23,69 @@ async fn call<T: DeserializeOwned>(app: &TestApp, name: &str, args: Value) -> Te
     let response = app.post_json(&format!("/api/{name}"), &args).await?;
     assert!(response.status.is_success(), "{name}: {}", response.text()?);
     Ok(response.json()?)
+}
+
+#[tokio::test]
+async fn evidence_view_renders_scoped_comparisons_and_passage_links() -> TestResult {
+    let app = TestApp::builder().build()?;
+    let topic: TopicId = call(&app, "create_topic", json!({"name":"Expressions"})).await?;
+    let topics = TopicRepo::new(app.state.db.clone());
+    let papers = PaperRepo::new(app.state.db.clone());
+    let passages = PassageRepo::new(app.state.db.clone());
+    for (title, value) in [("First paper", "34.08%"), ("Second paper", "24.04%")] {
+        let paper = papers
+            .insert(NewPaper::new(
+                title,
+                PaperStatus::Processing,
+                MetadataSource::Pdf,
+            ))
+            .await?;
+        topics.add_paper(topic, paper).await?;
+        let text = format!(
+            "Table 1: Nested expressions\nDataset: MNE | Model: Cedar | Split: Test | Protocol: Official | ExpRate: {value}"
+        );
+        passages
+            .replace_for_paper(
+                paper,
+                vec![NewPassage {
+                    ordinal: 0,
+                    page_start: 5,
+                    page_end: 5,
+                    char_start: 0,
+                    char_end: i64::try_from(text.len())?,
+                    section: None,
+                    text,
+                    is_reference: false,
+                }],
+            )
+            .await?;
+        papers.set_status(paper, PaperStatus::Ready, None).await?;
+    }
+    let graph: EvidenceGraph = call(
+        &app,
+        "get_evidence_graph",
+        json!({"topic_id":topic,"query":"MNE"}),
+    )
+    .await?;
+    assert_eq!(graph.comparisons.len(), 1);
+    let page = app
+        .get(&format!("/topics/{topic}/graph?view=evidence"))
+        .await?;
+    let html = page.text()?;
+    assert!(
+        html.contains("Evidence connections") && html.contains("Cross-paper results"),
+        "{html}"
+    );
+    assert!(html.contains("Different reported values") && html.contains("24.04%"));
+    assert!(html.contains("aria-pressed=\"false\""));
+    for source in graph.sources {
+        assert!(html.contains(&format!(
+            "/papers/{}?passage={}",
+            source.paper, source.passage
+        )));
+    }
+    assert!(app.stub_model.requests().is_empty());
+    Ok(())
 }
 
 #[tokio::test]

@@ -11,6 +11,8 @@ Use Rust, Leptos and the existing SQLite workspace. Read evidence from current t
 3. Add an Evidence view within the topic Graph route. Provide clickable paper, evidence, dataset and metric nodes, expandable comparisons and original sources. Reuse the paper passage route and PDF endpoints. Keep the existing paper graph as the default.
 4. Verify topic isolation and stale results through offline fixtures and SSR tests. Rebuild the Rust/WASM frontend and deploy locally after checks pass.
 
+The local OCR-enabled server and its WebAssembly client use matching Leptos component-erasure settings. A server built directly with Cargo uses a matching direct client build and the standard wasm-bindgen asset name. This keeps evidence controls interactive after server rendering.
+
 ## Post-design check
 
 The design keeps current sources in a topic-scoped repository and derives relationships without interpreting arbitrary prose as a finding. No user files or credentials enter Git. Rendering and filtering use existing application components and the new DTOs.

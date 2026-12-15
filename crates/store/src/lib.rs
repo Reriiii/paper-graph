@@ -10,6 +10,7 @@ pub mod connections;
 pub mod conversations;
 pub mod db;
 pub mod embedding;
+pub mod evidence_graph;
 pub mod files;
 pub mod jobs;
 pub mod notes;
