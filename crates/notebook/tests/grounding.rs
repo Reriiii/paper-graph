@@ -1012,3 +1012,178 @@ async fn graph_grounding_escapes_source_instructions_and_withholds_invalid_citat
     assert!(rx.try_recv().is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let foreign = corpus.paper_ids["follow-up.md"];
+    let fixture =
+        include_str!("../../../fixtures/grounding/adaptive-evidence/sources/measurements.md");
+    let body = fixture
+        .split("\n\n")
+        .skip(1)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let source_passages = body
+        .enumerate()
+        .map(|(ordinal, text)| {
+            let ordinal = i64::try_from(ordinal)?;
+            let start = ordinal * 400;
+            Ok(NewPassage {
+                ordinal,
+                page_start: 1,
+                page_end: 1,
+                char_start: start,
+                char_end: start + i64::try_from(text.len())?,
+                section: Some("Results".into()),
+                text: text.into(),
+                is_reference: false,
+            })
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(paper, source_passages)
+        .await?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            foreign,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: 37,
+                section: Some("Results".into()),
+                text: "Zircaloy was heated to 700 kelvin.".into(),
+                is_reference: false,
+            }],
+        )
+        .await?;
+
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_stream(["NOT_", "FOUND"])
+            .with_stream(["It used an anneal at 430 kelvin [S2]."]),
+    );
+    let mut settings = Settings::default();
+    settings.models.embedding_model = "hash".into();
+    settings.retrieval.passages_per_answer = 2;
+    settings.graph.assisted_chat = false;
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(settings),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+    };
+    let cases: FixtureSet = toml::from_str(include_str!(
+        "../../../fixtures/grounding/adaptive-evidence/cases.toml"
+    ))?;
+    let [answer, compound, absent] = cases.case.as_slice() else {
+        return Err("expected recovery, compound, and refusal fixtures".into());
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .run(
+            corpus.topic,
+            None,
+            answer.question.clone(),
+            vec![paper],
+            None,
+            &tx,
+        )
+        .await?;
+    let calls = model.requests();
+    let [first, second] = calls.as_slice() else {
+        return Err("expected one initial attempt and one recovery".into());
+    };
+    let anchor = answer
+        .expect_cited
+        .first()
+        .ok_or("missing recovery anchor")?;
+    let [InputMessage::User(initial)] = first.request.input.as_slice() else {
+        return Err("expected a single initial prompt".into());
+    };
+    let [InputMessage::User(recovered)] = second.request.input.as_slice() else {
+        return Err("expected a single recovery prompt".into());
+    };
+    assert!(!initial.contains(&anchor.contains));
+    assert!(recovered.contains(&anchor.contains));
+    assert!(!recovered.contains("700 kelvin"));
+    let mut complete = false;
+    let mut previews = 0;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Delta { text } => {
+                assert!(!text.contains("NOT_") && !text.contains("FOUND"))
+            }
+            AnswerEvent::Sources { .. } => previews += 1,
+            AnswerEvent::Completed {
+                outcome, citations, ..
+            } => {
+                assert_eq!(outcome, Outcome::Answered);
+                let citation = citations.first().ok_or("expected recovered citation")?;
+                assert_eq!(citation.paper_id, Some(paper));
+                assert!(citation.quote.contains(&anchor.contains));
+                complete = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(complete);
+    assert_eq!(previews, 2);
+    let retriever = Retriever::new(
+        corpus.db.clone(),
+        Arc::new(HashEmbedder),
+        RetrievalConfig {
+            embedding_model: "hash".into(),
+            top_n: 2,
+            ..Default::default()
+        },
+    );
+    let mut result = retriever
+        .retrieve_mode(corpus.topic, &[paper], &compound.question, false)
+        .await?;
+    retriever
+        .augment_evidence(
+            corpus.topic,
+            &[paper],
+            &compound.question,
+            &mut result,
+            false,
+        )
+        .await?;
+    let Retrieval::Hits { passages, .. } = result.retrieval else {
+        return Err("expected passages from both clauses".into());
+    };
+    for anchor in &compound.expect_cited {
+        assert!(
+            passages
+                .iter()
+                .any(|hit| hit.paper_id == paper && hit.text.contains(&anchor.contains))
+        );
+    }
+    service
+        .run(
+            corpus.topic,
+            None,
+            absent.question.clone(),
+            vec![paper],
+            None,
+            &tx,
+        )
+        .await?;
+    assert_eq!(model.requests().len(), 2);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| {
+        matches!(
+            event,
+            AnswerEvent::Completed {
+                outcome: Outcome::NotFound,
+                ..
+            }
+        )
+    }));
+    Ok(())
+}

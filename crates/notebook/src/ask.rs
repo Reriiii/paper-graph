@@ -8,7 +8,9 @@ use domain::{
     settings::Settings,
 };
 use futures::StreamExt;
-use llm::traits::{CallContext, Embedder, InputMessage, LanguageModel, ModelError, TextEvent};
+use llm::traits::{
+    CallContext, Embedder, GenerationRequest, InputMessage, LanguageModel, ModelError, TextEvent,
+};
 use search::hybrid::{Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError};
 use std::{borrow::Cow, sync::Arc};
 use store::{
@@ -35,6 +37,22 @@ pub struct AskService {
 enum TurnScope {
     Regular(Vec<PaperId>),
     GraphPair([PaperId; 2]),
+}
+
+struct AnswerChecks {
+    buffered: bool,
+    compared: Option<[PaperId; 2]>,
+    numeric: bool,
+    purpose: Option<&'static str>,
+}
+
+fn retrieval_error(error: SearchError) -> AppError {
+    match error {
+        SearchError::Store(error) => error.into(),
+        error => AppError::ModelUnavailable {
+            reason: error.to_string(),
+        },
+    }
 }
 
 async fn emit(tx: &Sender<AnswerEvent>, event: AnswerEvent) -> Result<(), AppError> {
@@ -388,61 +406,46 @@ impl AskService {
         purpose: Option<&'static str>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(ValidatedAnswer, bool), AppError> {
-        let (hits, buffered, compared, numeric_evidence) = if purpose.is_some() {
-            (
-                self.analysis_passages(topic, scope, question).await?,
-                false,
-                None,
-                false,
+        let retriever = Retriever::new(
+            self.db.clone(),
+            self.embedder.clone(),
+            RetrievalConfig::from(self.settings.as_ref()),
+        );
+        let query = retrieval_query(question, &history).into_owned();
+        let mut retrieval = if purpose.is_none() {
+            Some(
+                retriever
+                    .retrieve_mode(topic, scope, &query, self.settings.graph.assisted_chat)
+                    .await
+                    .map_err(retrieval_error)?,
             )
         } else {
-            let retriever = Retriever::new(
-                self.db.clone(),
-                self.embedder.clone(),
-                RetrievalConfig::from(self.settings.as_ref()),
-            );
-            let query = retrieval_query(question, &history);
-            let result = retriever
-                .retrieve_mode(topic, scope, &query, self.settings.graph.assisted_chat)
+            None
+        };
+        let checks = AnswerChecks {
+            buffered: retrieval.as_ref().is_some_and(|result| {
+                result.assisted || result.comparison_papers.is_some() || result.detailed_comparison
+            }),
+            compared: retrieval
+                .as_ref()
+                .and_then(|result| result.comparison_papers),
+            numeric: retrieval
+                .as_ref()
+                .is_some_and(|result| result.detailed_comparison),
+            purpose,
+        };
+        let analysis_hits = if purpose.is_some() {
+            self.analysis_passages(topic, scope, question).await?
+        } else {
+            Vec::new()
+        };
+        if let Some(result) = &mut retrieval {
+            retriever
+                .augment_evidence(topic, scope, &query, result, false)
                 .await
-                .map_err(|error| match error {
-                    SearchError::Store(error) => error.into(),
-                    error => AppError::ModelUnavailable {
-                        reason: error.to_string(),
-                    },
-                })?;
-            let passages = match result.retrieval {
-                Retrieval::Hits { passages, .. } => passages,
-                Retrieval::NotRelevant { .. } => Vec::new(),
-            };
-            (
-                passages,
-                result.assisted || result.comparison_papers.is_some() || result.detailed_comparison,
-                result.comparison_papers,
-                result.detailed_comparison,
-            )
-        };
-        let sources = AnswerSources::new(&hits);
-        emit(
-            tx,
-            AnswerEvent::Sources {
-                sources: sources.previews(),
-            },
-        )
-        .await?;
-        if sources.passages.is_empty() {
-            return Ok((ValidatedAnswer::not_found(), buffered));
+                .map_err(retrieval_error)?;
         }
-        self.check_budget().await?;
-        let context = CallContext {
-            topic_id: Some(topic),
-            model: self.settings.models.answer_model.clone(),
-            operation: if purpose.is_some() {
-                UsageOperation::Analysis
-            } else {
-                UsageOperation::Answer
-            },
-        };
+
         let turns: Vec<_> = history
             .into_iter()
             .filter_map(|m| match m.role {
@@ -455,19 +458,90 @@ impl AskService {
                 _ => None,
             })
             .collect();
-        let mut request = sources.request(context, &turns, question);
-        if let Some(instructions) = purpose {
-            request.instructions.push('\n');
-            request.instructions.push_str(instructions)
+        let mut recovered = false;
+        loop {
+            let hits = match retrieval.as_ref().map(|result| &result.retrieval) {
+                Some(Retrieval::Hits { passages, .. }) => passages.as_slice(),
+                Some(Retrieval::NotRelevant { .. }) => &[],
+                None => &analysis_hits,
+            };
+            let sources = AnswerSources::new(hits);
+            let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
+            let (answer, retry) = if sources.passages.is_empty() {
+                (ValidatedAnswer::not_found(), true)
+            } else {
+                self.check_budget().await?;
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                let context = CallContext {
+                    topic_id: Some(topic),
+                    model: self.settings.models.answer_model.clone(),
+                    operation: if purpose.is_some() {
+                        UsageOperation::Analysis
+                    } else {
+                        UsageOperation::Answer
+                    },
+                };
+                let mut request = sources.request(context, &turns, question);
+                if let Some(instructions) = purpose {
+                    request.instructions.push('\n');
+                    request.instructions.push_str(instructions);
+                }
+                if checks.compared.is_some() {
+                    request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
+                }
+                if checks.numeric {
+                    request.instructions.push_str(" For numerical findings, quote one complete sentence or a complete labeled table excerpt verbatim, including model, variant, dataset, metric, and condition wherever the source states them. Put each quantitative quotation in its own paragraph, on a single line prefixed with > and followed by exactly one current source marker. Do not paraphrase numerical results or include figures in commentary. Use qualitative prose for synthesis and describe gaps when table labels cannot be associated with values.");
+                }
+                self.generate_answer(&sources, request, &checks, tx).await?
+            };
+
+            if retry
+                && !recovered
+                && let Some(result) = &mut retrieval
+            {
+                recovered = true;
+                if retriever
+                    .augment_evidence(topic, scope, &query, result, true)
+                    .await
+                    .map_err(retrieval_error)?
+                    && let Retrieval::Hits { passages, .. } = &result.retrieval
+                    && AnswerSources::new(passages)
+                        .passages
+                        .iter()
+                        .any(|hit| !previous.contains(&hit.passage_id))
+                {
+                    continue;
+                }
+            }
+            if previous.is_empty() {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: Vec::new(),
+                    },
+                )
+                .await?;
+            }
+            return Ok((answer, checks.buffered));
         }
-        if compared.is_some() {
-            request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
-        }
-        if numeric_evidence {
-            request.instructions.push_str(" For numerical findings, quote one complete sentence or a complete labeled table excerpt verbatim, including model, variant, dataset, metric, and condition wherever the source states them. Put each quantitative quotation in its own paragraph, on a single line prefixed with > and followed by exactly one current source marker. Do not paraphrase numerical results or include figures in commentary. Use qualitative prose for synthesis and describe gaps when table labels cannot be associated with values.");
-        }
+    }
+
+    async fn generate_answer(
+        &self,
+        sources: &AnswerSources<'_>,
+        request: GenerationRequest,
+        checks: &AnswerChecks,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(ValidatedAnswer, bool), AppError> {
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
+        let mut published = false;
         while let Some(event) = stream.next().await {
             match event? {
                 TextEvent::Delta(delta) => {
@@ -477,23 +551,29 @@ impl AskService {
                         });
                     }
                     text.push_str(&delta);
-                    if !buffered {
-                        emit(tx, AnswerEvent::Delta { text: delta }).await?;
+                    if !checks.buffered {
+                        if published {
+                            emit(tx, AnswerEvent::Delta { text: delta }).await?;
+                        } else if !"NOT_FOUND".starts_with(text.trim()) {
+                            // Wait only while the prefix could be the refusal sentinel.
+                            emit(tx, AnswerEvent::Delta { text: text.clone() }).await?;
+                            published = true;
+                        }
                     }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let mut answer = if numeric_evidence {
+                    let mut answer = if checks.numeric {
                         sources.validate_numeric_evidence(&text)?
-                    } else if buffered {
+                    } else if checks.buffered {
                         sources.validate_buffered(&text)?
                     } else {
                         sources.validate(&text)?
                     };
                     if answer.outcome == Outcome::Answered {
-                        if let Some(instructions) = purpose {
+                        if let Some(instructions) = checks.purpose {
                             crate::analysis::validate_sections(&answer, instructions)?;
                         }
-                        if let Some(papers) = compared {
+                        if let Some(papers) = checks.compared {
                             let covered = papers
                                 .iter()
                                 .filter(|paper| {
@@ -510,7 +590,11 @@ impl AskService {
                             }
                         }
                     }
-                    return Ok((answer, buffered));
+                    let retry = !published && text.trim() == "NOT_FOUND";
+                    if !published && !checks.buffered && answer.outcome == Outcome::Answered {
+                        emit(tx, AnswerEvent::Delta { text }).await?;
+                    }
+                    return Ok((answer, retry));
                 }
                 TextEvent::Completed(_) => break,
             }

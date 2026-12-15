@@ -7,6 +7,10 @@ publish = false
 [lints]
 workspace = true
 
+[[example]]
+name = "benchmark_prepare"
+test = true
+
 [dependencies]
 futures.workspace = true
 time.workspace = true

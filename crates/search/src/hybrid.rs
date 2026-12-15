@@ -1,5 +1,7 @@
 //! Topic-scoped keyword and semantic retrieval for grounded answers.
 
+mod adaptive;
+
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, HashSet},
@@ -240,7 +242,15 @@ impl Retriever {
             tx.commit()?;
             Ok((ranked, assisted, comparison_papers))
         }).await?;
-        let retrieval = if assisted || ranked.relevant(self.config.refusal_threshold) {
+        let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
+        tracing::debug!(
+            passages = ranked.passages.len(),
+            relevant,
+            degraded,
+            assisted,
+            "ranked initial chat evidence"
+        );
+        let retrieval = if relevant {
             Retrieval::Hits {
                 passages: ranked.passages,
                 degraded,
