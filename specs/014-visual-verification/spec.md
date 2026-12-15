@@ -13,3 +13,11 @@
 - Keep vision optional and local. Decline when the question lacks an unambiguous source, page, or usable region. Run offline fixtures and workspace quality gates.
 
 Direct visual embedding retrieval and unrestricted chart and vector-figure interpretation are research scope. This release compares targeted original-image retrieval with the existing text path and keeps structured chart interpretation where document extraction already recovers reliable values.
+
+## Readiness follow-up
+
+- Keep a question and its answer-format instructions or listed alternatives together. Continue retrieving separately for explicitly asked follow-up questions.
+- Answer requests for a procedure's step count only when the indexed source provides a single, complete numbered sequence. Cite that sequence and abstain from deriving a count from ambiguous or incomplete numbering.
+- Recover the response label for a given percentage when adjacent chart labels and the chart caption explicitly bind the value to the topic. Decline ties and ambiguous charts.
+- Preserve a cited numerical statement when it reproduces a complete source excerpt, including when the model omits the quotation marker.
+- Compare the updated answer path with the earlier Release 8 build on the fixed control and a larger held-out cohort. Keep local models, source files, and scoring criteria identical in both arms.

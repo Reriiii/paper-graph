@@ -43,3 +43,17 @@ cargo run -p notebook --example ingestion_probe -- answer $chart 8080 8081 10 "$
 ```
 
 The native visual embedding endpoint is separate from the app. The pilot used the Qwen3-VL-Embedding-2B Q4 checkpoint with its projector, last-token pooling, and L2 normalization. It embedded the four previously saved image crops and ranked them by cosine similarity to the original questions. Read the running server's `media_marker` from `/props` when constructing its image prompts. [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
+## Replay the readiness benchmark
+
+Use a completed benchmark run as the index input. Exit the indexing process first so SQLite has checkpointed its writes. The replay copies the database into a fresh run directory and matches each question to its saved single-paper scope.
+
+```powershell
+$runner = 'target/debug/examples/mmlong_eval.exe'
+$cohort = 'specs/010-benchmark-diagnostics/holdout-cohort.json'
+$out = 'data/benchmarks/release-8-readiness'
+cargo build -p notebook --example mmlong_eval
+& $runner local-replay $cohort "$out/holdout-recheck" 8081 8080 qwen2.5-7b-instruct-q4-k-m "$out/baseline-holdout/run.sqlite"
+```
+
+The replay uses normal scoped retrieval with the saved index. The benchmark annotations are used for reporting. Prediction files preserve abstentions and coverage. Review answered turns against their references for accuracy and use a separate oracle replay for diagnoses that supply annotated pages.

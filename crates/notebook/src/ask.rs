@@ -594,6 +594,14 @@ impl AskService {
                 {
                     return Ok((answer, checks.buffered));
                 }
+                if checks.buffered && checks.compared.is_none() {
+                    if let Some(answer) = sources.procedure_step_count(question)? {
+                        return Ok((answer, true));
+                    }
+                    if let Some(answer) = sources.chart_response_label(question)? {
+                        return Ok((answer, true));
+                    }
+                }
                 let context = CallContext {
                     topic_id: Some(topic),
                     model: self.settings.models.answer().to_owned(),
@@ -634,6 +642,14 @@ impl AskService {
                     }
                 } else {
                     request.instructions.push_str("\nStart with the shortest supported direct answer, using the prefix Answer: and a citation. Then put each additional cited statement on its own line. Every sentence needs its own current source marker. If parts of the question lack evidence, finish with a separate line beginning Missing:. For numerical findings, quote one complete source sentence or labelled table row verbatim, using a line beginning with > and ending with one source marker. Use one line for the whole quote. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
+                    let lower = requested.to_ascii_lowercase();
+                    if lower.contains(" or ")
+                        && (lower.contains("which one ")
+                            || lower.contains("which of the two ")
+                            || lower.starts_with("did more "))
+                    {
+                        request.instructions.push_str("\nThis question asks you to choose between named alternatives. State the supported alternative by name. A bare yes or no does not answer it.");
+                    }
                 }
                 if checks.compared.is_some() {
                     request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");

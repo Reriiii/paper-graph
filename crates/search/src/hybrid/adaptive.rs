@@ -249,6 +249,57 @@ pub fn question_part_count(query: &str) -> usize {
     question_facets(query).len().max(1)
 }
 
+fn starts_question(text: &str) -> bool {
+    let text = text.trim_start();
+    let text = text.strip_prefix("and ").unwrap_or(text);
+    let text = text.strip_prefix("please ").unwrap_or(text);
+    let text = if ["according to ", "based on "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+    {
+        text.split_once(',')
+            .map_or(text, |(_, rest)| rest.trim_start())
+    } else {
+        text
+    };
+    text.split(|ch: char| !ch.is_ascii_alphabetic())
+        .next()
+        .is_some_and(|word| {
+            matches!(
+                word,
+                "how"
+                    | "what"
+                    | "which"
+                    | "who"
+                    | "whom"
+                    | "whose"
+                    | "why"
+                    | "when"
+                    | "where"
+                    | "is"
+                    | "are"
+                    | "was"
+                    | "were"
+                    | "do"
+                    | "does"
+                    | "did"
+                    | "can"
+                    | "could"
+                    | "will"
+                    | "would"
+                    | "should"
+                    | "has"
+                    | "have"
+                    | "had"
+                    | "explain"
+                    | "compare"
+                    | "describe"
+                    | "summarize"
+                    | "identify"
+            )
+        })
+}
+
 struct QuestionFacet<'a> {
     words: Vec<String>,
     clause: &'a str,
@@ -299,7 +350,18 @@ fn question_facets(query: &str) -> Vec<QuestionFacet<'_>> {
     while facets.len() + 1 < FACET_LIMIT {
         let Some((offset, delimiter)) = SEPARATORS
             .iter()
-            .filter_map(|token| lower.get(start..)?.find(token).map(|n| (start + n, *token)))
+            .filter_map(|token| {
+                let remaining = lower.get(start..)?;
+                let (offset, _) = remaining.match_indices(token).find(|(offset, delimiter)| {
+                    if *delimiter != "?" {
+                        return true;
+                    }
+                    remaining
+                        .get(offset + delimiter.len()..)
+                        .is_some_and(|tail| tail.trim().is_empty() || starts_question(tail))
+                })?;
+                Some((start + offset, *token))
+            })
             .min_by_key(|(offset, _)| *offset)
         else {
             break;
@@ -477,4 +539,26 @@ fn adjacent_passage(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod facet_tests {
+    use super::*;
+
+    #[test]
+    fn instructions_and_options_stay_with_the_question() {
+        for question in [
+            "How many pages does the guide have? Please give an integer.",
+            "Which deployed model has higher recall? Cedar or Birch?",
+            "Is the device waterproof? Answer yes or no.",
+        ] {
+            assert_eq!(question_part_count(question), 1, "{question}");
+        }
+        let compound = "What model did the study use? How was it evaluated?";
+        assert_eq!(question_part_count(compound), 2);
+        assert_eq!(
+            missing_part_question(compound, &[1]).as_deref(),
+            Some("How was it evaluated")
+        );
+    }
 }

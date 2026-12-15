@@ -5,3 +5,8 @@
 - [x] T003 Verify same-series percentage-point differences deterministically.
 - [x] T004 Run offline tests, whole-PDF acceptance, and the fixed comparison.
 - [x] T005 Document setup and results, pass quality gates, and commit.
+- [x] T006 Replay annotated development pages and establish the held-out baseline.
+- [x] T007 Prevent answer instructions and alternatives from becoming separate questions.
+- [x] T008 Verify procedure counts and reverse lookups of percentages against explicit source structure.
+- [x] T009 Run the fixed and held-out controls, recheck Release 8 safeguards, and record readiness.
+- [ ] T010 Demonstrate a held-out accuracy gain before starting Release 9.

@@ -122,7 +122,147 @@ fn chart_gap<'a>(rows: &'a [(&'a str, u8)], labels: [&str; 2]) -> Option<[(&'a s
     Some([unique(labels[0])?, unique(labels[1])?])
 }
 
+fn title_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_alphabetic())
+        .filter(|word| word.len() >= 4)
+}
+
+fn response_label_question(question: &str) -> Option<(u8, String)> {
+    let question = question.trim().trim_end_matches('?');
+    if question.len() > 220 || question.contains(['?', ';']) {
+        return None;
+    }
+    let question = question.to_lowercase();
+    let question = if question.starts_with("according to ") {
+        question.split_once(", ")?.1
+    } else {
+        &question
+    };
+    let value_and_subject = question
+        .strip_prefix("how do ")
+        .or_else(|| question.strip_prefix("what do "))?;
+    let (percentage, subject) = value_and_subject.split_once(" of ")?;
+    let percentage = percentage.strip_suffix('%')?.parse::<u8>().ok()?;
+    (percentage <= 100 && title_words(subject).count() >= 4)
+        .then_some((percentage, subject.to_owned()))
+}
+
+fn percent_label(line: &str) -> Option<(&str, u8)> {
+    let (label, percent) = line.rsplit_once(' ')?;
+    let percent = percent.strip_suffix('%')?.parse::<u8>().ok()?;
+    (percent <= 100
+        && (2..=60).contains(&label.len())
+        && label
+            .chars()
+            .all(|ch| ch.is_alphabetic() || matches!(ch, ' ' | '-')))
+    .then_some((label, percent))
+}
+
+struct ResponseLabel<'a> {
+    label: &'a str,
+    quote: &'a str,
+    offset: usize,
+}
+
+fn chart_response_labels<'a>(
+    source: &'a str,
+    value: u8,
+    subject: &str,
+) -> Result<Vec<ResponseLabel<'a>>, ()> {
+    let blocks = source
+        .split("\n\n")
+        .scan(0_usize, |offset, block| {
+            let start = *offset;
+            *offset += block.len() + 2;
+            Some((start, block))
+        })
+        .collect::<Vec<_>>();
+    let topic: std::collections::HashSet<_> = title_words(subject).collect();
+    let mut results = Vec::new();
+    for (index, &(offset, title)) in blocks.iter().enumerate() {
+        if !title.contains('%') || title.len() > 250 {
+            continue;
+        }
+        let lower = title.to_lowercase();
+        let title: std::collections::HashSet<_> = title_words(&lower).collect();
+        if title.intersection(&topic).count() < 4 {
+            continue;
+        }
+        let rows = blocks
+            .iter()
+            .skip(index + 1)
+            .map_while(|&(start, block)| {
+                let (label, percent) = percent_label(block)?;
+                Some((start + block.len(), label, percent))
+            })
+            .collect::<Vec<_>>();
+        if rows.len() < 2 {
+            continue;
+        }
+        let mut matching = rows.into_iter().filter(|(_, _, percent)| *percent == value);
+        let Some((end, label, _)) = matching.next() else {
+            continue;
+        };
+        if matching.next().is_some() {
+            return Err(());
+        }
+        if let Some(quote) = source.get(offset..end)
+            && quote.chars().count() <= 300
+        {
+            results.push(ResponseLabel {
+                label,
+                quote,
+                offset,
+            });
+        }
+    }
+    Ok(results)
+}
+
 impl AnswerSources<'_> {
+    pub(crate) fn chart_response_label(
+        &self,
+        question: &str,
+    ) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
+        let Some((value, subject)) = response_label_question(question) else {
+            return Ok(None);
+        };
+        let mut selected = None;
+        for (index, passage) in self.passages.iter().enumerate() {
+            let Ok(rows) = chart_response_labels(&passage.text, value, &subject) else {
+                return Ok(None);
+            };
+            for row in rows {
+                let Some(prefix) = passage.text.get(..row.offset) else {
+                    return Ok(None);
+                };
+                let Some(offset) = i64::try_from(prefix.chars().count())
+                    .ok()
+                    .and_then(|count| passage.char_start.checked_add(count))
+                else {
+                    return Ok(None);
+                };
+                let location = (passage.paper_id, offset);
+                if let Some((prior, _, _)) = &selected {
+                    if prior != &location {
+                        return Ok(None);
+                    }
+                } else {
+                    selected = Some((location, index + 1, row));
+                }
+            }
+        }
+        let Some((_, marker, row)) = selected else {
+            return Ok(None);
+        };
+        let mut answer = self.validate(&format!("{} [S{marker}].", row.label))?;
+        let [citation] = answer.citations.as_mut_slice() else {
+            return Ok(None);
+        };
+        citation.quote = row.quote.to_owned();
+        Ok(Some(answer))
+    }
+
     pub(crate) fn country_chart_gap(
         &self,
         labels: [&str; 2],
@@ -189,6 +329,35 @@ impl AnswerSources<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_lookup_needs_a_matching_chart_and_a_unique_percentage() {
+        let question =
+            "According to the report, how do 5% of residents describe local park maintenance?";
+        let Some((value, subject)) = response_label_question(question) else {
+            panic!("expected a response-label question");
+        };
+        let source = "Local park maintenance responses from residents %\n\nPoor condition 5%\n\nGood condition 95%";
+        let found = chart_response_labels(source, value, &subject).unwrap_or_default();
+        assert_eq!(found.first().map(|row| row.label), Some("Poor condition"));
+        assert!(chart_response_labels(&source.replace("95%", "5%"), value, &subject).is_err());
+        assert!(
+            chart_response_labels(
+                source,
+                value,
+                "residents describe the public transit system"
+            )
+            .is_ok_and(|rows| rows.is_empty())
+        );
+        assert!(
+            chart_response_labels(
+                source.split("\n\nGood").next().unwrap_or_default(),
+                value,
+                &subject
+            )
+            .is_ok_and(|rows| rows.is_empty())
+        );
+    }
 
     #[test]
     fn chart_series_requires_exact_condition_and_unique_country_maximum() {

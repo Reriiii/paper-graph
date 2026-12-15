@@ -154,7 +154,10 @@ impl AnswerSources<'_> {
                 continue;
             }
             for part in chat_claims(claim) {
-                if expected_parts > 1 && signals_evidence_gap(part) {
+                if is_model_refusal(part)
+                    || answer_label(part).is_some_and(|(label, _)| label == "missing")
+                    || expected_parts > 1 && signals_evidence_gap(part)
+                {
                     incomplete = true;
                     continue;
                 }
@@ -282,7 +285,11 @@ impl AnswerSources<'_> {
     }
 
     fn check_claim(&self, claim: &str) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
-        if let Some(quoted) = claim.strip_prefix("> ") {
+        let quoted = claim.strip_prefix("> ").or_else(|| {
+            let end = trailing_citations(claim)?;
+            has_number(claim.get(..end)?).then_some(claim)
+        });
+        if let Some(quoted) = quoted {
             let Some((quote, marker)) = quoted.rsplit_once(" [") else {
                 return Ok(None);
             };
@@ -297,10 +304,24 @@ impl AnswerSources<'_> {
             let Some(source) = self.resolve(marker).and_then(|passage| {
                 complete_quotation(&passage.text, quote)
                     .or_else(|| complete_quotation(&passage.text, &unescaped))
+                    .or_else(|| {
+                        let punctuation = claim
+                            .chars()
+                            .next_back()
+                            .filter(|ch| matches!(ch, '.' | '!' | '?'))?;
+                        if claim.starts_with("> ") || unescaped.ends_with(['.', '!', '?']) {
+                            return None;
+                        }
+                        complete_quotation(&passage.text, &format!("{unescaped}{punctuation}"))
+                    })
             }) else {
                 return Ok(None);
             };
-            let mut checked = self.validate(claim)?;
+            let mut checked = if claim.starts_with("> ") {
+                self.validate(claim)?
+            } else {
+                self.validate(&format!("> {source} [{marker}]"))?
+            };
             if let [citation] = checked.citations.as_mut_slice() {
                 citation.quote = source.chars().take(300).collect();
                 return Ok(Some(checked));
@@ -640,4 +661,57 @@ fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
 fn is_numeric_marker(id: &str) -> bool {
     id.strip_prefix('S')
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::ids::PaperId;
+    use search::hybrid::RetrievedPassage;
+
+    #[test]
+    fn ordinary_numeric_claims_require_a_complete_verbatim_excerpt()
+    -> Result<(), domain::error::AppError> {
+        let sentence = "The survey included 530 participants across three regions.";
+        let passages = [RetrievedPassage {
+            passage_id: PassageId::new(1),
+            paper_id: PaperId::new(1),
+            paper_title: "Survey".into(),
+            year: None,
+            page_start: 2,
+            page_end: 2,
+            section: None,
+            text: format!("Study design\n\n{sentence} Interviews took place in spring."),
+            char_start: 0,
+            char_end: 103,
+            score: 1.0,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        }];
+        let evidence = AnswerSources::new(&passages);
+        let claim = "The survey included 530 participants across three regions";
+        let (accepted, _) =
+            evidence.validate_chat(&format!("Answer: {claim} [S1]."), false, 1, None)?;
+        assert_eq!(accepted.outcome, Outcome::Answered);
+        assert_eq!(
+            accepted
+                .citations
+                .first()
+                .map(|citation| citation.quote.as_str()),
+            Some(sentence)
+        );
+        for rejected in [
+            "The survey included 350 participants across three regions [S1].",
+            "530 participants [S1].",
+            "The survey included 530 participants across three regions [S2].",
+            "The survey included 350 participants across three regions [S1]. Missing: [S1]",
+        ] {
+            assert_eq!(
+                evidence.validate_chat(rejected, false, 1, None)?.0.outcome,
+                Outcome::NotFound
+            );
+        }
+        Ok(())
+    }
 }

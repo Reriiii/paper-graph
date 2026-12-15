@@ -1,7 +1,7 @@
 use domain::{
     dto::AnswerEvent,
-    enums::{MetadataSource, Outcome, PaperStatus},
-    ids::TopicId,
+    enums::{MessageRole, MetadataSource, Outcome, PaperStatus},
+    ids::{PaperId, TopicId},
     settings::{ModelProvider, Settings},
     values::TopicName,
 };
@@ -32,6 +32,7 @@ use std::{
     time::Duration,
 };
 use store::{
+    conversations::ConversationRepo,
     db::Db,
     papers::{NewPaper, PaperRepo},
     passages::PassageRepo,
@@ -129,6 +130,17 @@ async fn run_document(
     )
     .await?;
     papers.set_status(id, PaperStatus::Ready, None).await?;
+    run_questions(&service, topic, id, questions, &output).await
+}
+
+async fn run_questions(
+    service: &AskService,
+    topic: TopicId,
+    id: PaperId,
+    questions: Vec<(usize, Question)>,
+    output: &Mutex<fs::File>,
+) -> Result<usize, RunError> {
+    let passages = PassageRepo::new(service.db.clone());
     let mut count = 0;
     for (index, question) in questions {
         let started = std::time::Instant::now();
@@ -205,6 +217,43 @@ async fn run_document(
         }
     }
     Ok(count)
+}
+
+async fn replay_index(
+    service: &AskService,
+    topic: TopicId,
+    cohort: &BTreeSet<usize>,
+    questions: &[Question],
+    output: &Mutex<fs::File>,
+) -> Result<(), RunError> {
+    let conversations = ConversationRepo::new(service.db.clone());
+    let mut scopes = BTreeMap::new();
+    for summary in conversations.list(topic).await? {
+        let saved = conversations.get(summary.id).await?;
+        if let ([paper], Some(first)) = (saved.scope_paper_ids.as_slice(), saved.messages.first())
+            && first.role == MessageRole::User
+            && let Some(previous) = scopes.insert(first.content.clone(), *paper)
+            && previous != *paper
+        {
+            return Err("the saved index has ambiguous paper scopes".into());
+        }
+    }
+    for &index in cohort {
+        let question = questions.get(index).ok_or("invalid cohort index")?;
+        let Some(&paper) = scopes.get(question.question.trim()) else {
+            eprintln!("question {index} has no saved paper scope");
+            continue;
+        };
+        run_questions(
+            service,
+            topic,
+            paper,
+            vec![(index, question.clone())],
+            output,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Produce page-level diagnostics using stored predictions and offline labels.
@@ -327,8 +376,8 @@ async fn main() -> Result<(), RunError> {
         serde_json::from_reader(BufReader::new(fs::File::open(root.join("samples.json"))?))?;
     let (cohort_file, run) = match args.as_slice() {
         [mode, cohort, predictions] if mode == "report" => (cohort, Err(predictions)),
-        [mode, cohort, run, ..] if matches!(mode.as_str(), "local" | "groq" | "local-extracted") => (cohort, Ok(run)),
-        _ => return Err("use report COHORT PREDICTIONS, local COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL, local-extracted COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL EXTRACTION_JSON, or groq COHORT RUN_DIR EMBED_PORT MAX_REQUESTS".into()),
+        [mode, cohort, run, ..] if matches!(mode.as_str(), "local" | "groq" | "local-extracted" | "local-replay") => (cohort, Ok(run)),
+        _ => return Err("use report COHORT PREDICTIONS, local COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL, local-extracted COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL EXTRACTION_JSON, local-replay COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL INDEX_DB, or groq COHORT RUN_DIR EMBED_PORT MAX_REQUESTS".into()),
     };
     let cohort: BTreeSet<usize> =
         serde_json::from_reader(BufReader::new(fs::File::open(cohort_file)?))?;
@@ -353,7 +402,11 @@ async fn main() -> Result<(), RunError> {
         [mode, _, _, _, _, _, file] if mode == "local-extracted" => Some(Path::new(file)),
         _ => None,
     };
-    let normal_args = if supplied.is_some() {
+    let replay = match args.as_slice() {
+        [mode, _, _, _, _, _, file] if mode == "local-replay" => Some(Path::new(file)),
+        _ => None,
+    };
+    let normal_args = if supplied.is_some() || replay.is_some() {
         &args[..args.len() - 1]
     } else {
         args.as_slice()
@@ -370,7 +423,7 @@ async fn main() -> Result<(), RunError> {
             )
         }
         [mode, _, _, embed_port, port, name]
-            if matches!(mode.as_str(), "local" | "local-extracted") =>
+            if matches!(mode.as_str(), "local" | "local-extracted" | "local-replay") =>
         {
             (
                 embed_port,
@@ -396,13 +449,31 @@ async fn main() -> Result<(), RunError> {
             "provider": args.first(), "model": model_name, "cohort": cohort,
             "embedding_model": settings.models.local_embedding_model,
             "embedding_port": embed_port, "groq_limit": groq.as_ref().map(|(_, limit)| limit),
-            "supplied_extraction": supplied
+            "supplied_extraction": supplied, "replayed_index": replay
         }))?,
     )?;
-    let db = Db::open(&run_dir.join("run.sqlite"))?;
-    let topic = TopicRepo::new(db.clone())
-        .create(TopicName::new("MMLongBench-Doc")?, None)
-        .await?;
+    let database = run_dir.join("run.sqlite");
+    if let Some(index) = replay {
+        if index.with_file_name("run.sqlite-wal").exists()
+            || index.file_name() != Some("run.sqlite".as_ref())
+        {
+            return Err("use a closed benchmark run.sqlite file for replay".into());
+        }
+        fs::copy(index, &database)?;
+    }
+    let db = Db::open(&database)?;
+    let topics = TopicRepo::new(db.clone());
+    let topic = if replay.is_some() {
+        let saved = topics.list().await?;
+        let [topic] = saved.as_slice() else {
+            return Err("expected one benchmark topic".into());
+        };
+        topic.id
+    } else {
+        topics
+            .create(TopicName::new("MMLongBench-Doc")?, None)
+            .await?
+    };
     let service = AskService {
         db,
         model,
@@ -411,11 +482,14 @@ async fn main() -> Result<(), RunError> {
         key_configured: true,
         image_counter: None,
     };
+    if replay.is_some() {
+        replay_index(&service, topic, &cohort, &questions, &output).await?;
+    }
     let mut docs = BTreeMap::<String, Vec<_>>::new();
     for (index, question) in questions
         .iter()
         .enumerate()
-        .filter(|(index, _)| cohort.contains(index))
+        .filter(|(index, _)| replay.is_none() && cohort.contains(index))
     {
         docs.entry(question.doc_id.clone())
             .or_default()
