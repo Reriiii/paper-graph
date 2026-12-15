@@ -683,8 +683,8 @@ impl GraphUpdate<'_> {
     }
     pub fn passages(&self, id: PaperId) -> Result<Vec<Passage>, StoreError> {
         self.db
-            .prepare("SELECT * FROM passage WHERE paper_id=? AND in_references=0 ORDER BY ordinal")?
-            .query_and_then([id.get()], read_passage)?
+            .prepare("SELECT * FROM passage WHERE paper_id=?1 AND in_references=0 AND section IS NOT ?2 ORDER BY ordinal")?
+            .query_and_then(params![id.get(), domain::dto::IMAGE_REGION_SECTION], read_passage)?
             .collect()
     }
     /// Keep a match in a different topic when the target isn't a member here.

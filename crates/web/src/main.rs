@@ -20,7 +20,10 @@ mod startup {
     use domain::settings::Settings;
     use extract::{
         pdf::Limits,
-        subprocess::{run_extract_child_with_ocr, run_extract_window_child, run_preview_child},
+        subprocess::{
+            run_extract_child_with_ocr, run_extract_window_child, run_image_child,
+            run_preview_child,
+        },
     };
     use ingest::import::Importer;
     use leptos::config::get_configuration;
@@ -59,6 +62,7 @@ mod startup {
             std::ops::RangeInclusive<u32>,
         ),
         PreviewPdf(PathBuf, usize, Limits),
+        ImageRegion(PathBuf, u32, usize, Limits),
         RestoreAppendix(domain::ids::PaperId, Option<PathBuf>),
     }
 
@@ -117,6 +121,18 @@ mod startup {
                     _ => return None,
                 };
                 return Some(Command::RestoreAppendix(paper, dir));
+            }
+            [cmd, file, page, order, bytes, pages] if cmd == "image-region" && is_path(file) => {
+                return Some(Command::ImageRegion(
+                    file.into(),
+                    positive(page)?.try_into().ok()?,
+                    order.to_str()?.parse().ok()?,
+                    Limits {
+                        max_file_bytes: positive(bytes)?,
+                        max_pages: positive(pages)?.try_into().ok()?,
+                        ..Limits::default()
+                    },
+                ));
             }
             [cmd, file, page, bytes, pages] if cmd == "preview-pdf" && is_path(file) => {
                 let limits = Limits {
@@ -211,6 +227,9 @@ mod startup {
                     std::io::stdin().lock(),
                     std::io::stdout().lock(),
                 );
+            }
+            Some(Command::ImageRegion(path, page, order, limits)) => {
+                return run_image_child(&path, page, order, &limits, &mut std::io::stdout().lock());
             }
             None => {
                 eprintln!("{USAGE}");

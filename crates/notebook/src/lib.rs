@@ -13,3 +13,4 @@ mod count_difference;
 pub mod link_description;
 pub mod prompt;
 pub mod validate;
+pub mod visual;

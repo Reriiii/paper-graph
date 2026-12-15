@@ -21,6 +21,98 @@ use crate::pdf::{
 use crate::preview::MAX_QUOTE_CHARS;
 pub use crate::preview::run_preview_child;
 
+static IMAGE_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Write the canonical image data URL for one stored provenance anchor.
+pub fn run_image_child(
+    path: &Path,
+    page: u32,
+    order: usize,
+    limits: &Limits,
+    out: &mut impl Write,
+) -> ExitCode {
+    match crate::visual::read_image_region(path, page, order, limits) {
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(uri))
+            if out
+                .write_all(uri.as_bytes())
+                .and_then(|()| out.flush())
+                .is_ok() =>
+        {
+            ExitCode::SUCCESS
+        }
+        _ => ExitCode::FAILURE,
+    }
+}
+
+/// Decode an original PDF image behind the process boundary.
+pub async fn image_region_isolated(
+    program: &Path,
+    path: &Path,
+    page: u32,
+    order: usize,
+    limits: &Limits,
+) -> Result<Option<String>, ExtractError> {
+    let Ok(_permit) = IMAGE_WORKERS.try_acquire() else {
+        return Ok(None);
+    };
+    let timeout = Duration::from_secs(15);
+    let mut child = isolated_command(program)
+        .arg("image-region")
+        .arg(path)
+        .arg(page.to_string())
+        .arg(order.to_string())
+        .arg(limits.max_file_bytes.to_string())
+        .arg(limits.max_pages.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ExtractError::Io)?;
+    let stdout = child.stdout.take().ok_or(ExtractError::Crashed)?;
+    let collect = async {
+        let mut data = Vec::new();
+        stdout
+            .take(crate::visual::MAX_IMAGE_DATA_BYTES as u64 + 1)
+            .read_to_end(&mut data)
+            .await
+            .map_err(|_| ExtractError::Crashed)?;
+        if data.len() > crate::visual::MAX_IMAGE_DATA_BYTES {
+            return Err(ExtractError::Malformed);
+        }
+        let status = child.wait().await.map_err(|_| ExtractError::Crashed)?;
+        if !status.success() {
+            return Err(ExtractError::Crashed);
+        }
+        if data.is_empty() {
+            return Ok(None);
+        }
+        let uri = String::from_utf8(data).map_err(|_| ExtractError::Malformed)?;
+        let content = uri
+            .strip_prefix("data:image/png;base64,")
+            .or_else(|| uri.strip_prefix("data:image/jpeg;base64,"))
+            .ok_or(ExtractError::Malformed)?;
+        if content.is_empty()
+            || !content
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'='))
+        {
+            return Err(ExtractError::Malformed);
+        }
+        Ok(Some(uri))
+    };
+    let result = time::timeout(timeout, collect)
+        .await
+        .unwrap_or(Err(ExtractError::Timeout {
+            secs: timeout.as_secs(),
+        }));
+    if result.is_err() {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+    result
+}
+
 fn isolated_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env_clear().kill_on_drop(true);
@@ -102,15 +194,10 @@ pub async fn extract_with_scan_recovery(
         return native;
     };
     let needs_scan = match &native {
-        Ok(document) => document.pages.iter().any(|page| {
-            page.blocks
-                .iter()
-                .flat_map(|block| block.text.chars())
-                .filter(|c| c.is_alphanumeric())
-                .take(crate::pdf::MIN_SCAN_CHARACTERS)
-                .count()
-                < crate::pdf::MIN_SCAN_CHARACTERS
-        }),
+        Ok(document) => document
+            .pages
+            .iter()
+            .any(crate::pdf::ExtractedPage::is_sparse),
         Err(ExtractError::NoText) => true,
         Err(_) => false,
     };

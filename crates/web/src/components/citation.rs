@@ -6,7 +6,7 @@ use super::{
     markdown::Markdown,
 };
 use domain::{
-    dto::CitationView,
+    dto::{CitationView, image_region_order},
     ids::{PaperId, PassageId},
 };
 use leptos::{ev::MouseEvent, html, prelude::*};
@@ -282,6 +282,7 @@ fn CitationReader(reader: Reader) -> impl IntoView {
             {move || reader.selected.get().map(|(citation, claim)| {
                 let has_claim = claim.is_some();
                 let source = citation.paper_id.zip(citation.passage_id);
+                let image = image_region_order(&citation.quote).is_some();
                 let first_page = citation.page.split(|ch: char| !ch.is_ascii_digit()).next()
                     .and_then(|page| page.parse::<u32>().ok()).filter(|page| *page > 0).unwrap_or(1);
                 view! {
@@ -297,7 +298,7 @@ fn CitationReader(reader: Reader) -> impl IntoView {
                             <p class="citation-page">{format!("p. {}", citation.page)}</p>
                             {match source {
                                 Some((paper, passage)) => view! {
-                                    <CitationPreview reader paper passage first_page/>
+                                    <CitationPreview reader paper passage first_page image/>
                                     <details class="citation-excerpt">
                                         <summary>"Saved excerpt"</summary>
                                         <blockquote>{citation.quote}</blockquote>
@@ -322,26 +323,40 @@ fn CitationPreview(
     paper: PaperId,
     passage: PassageId,
     first_page: u32,
+    image: bool,
 ) -> impl IntoView {
     let extracted = RwSignal::new(false);
     let paper_url = format!("/papers/{paper}?passage={passage}");
-    let text_url = format!("{paper_url}&view=passage");
     let zoom = preview_zoom();
-    let pdf_url = format!("/files/preview/{paper}/{passage}#page={first_page}&zoom={zoom}");
+    let (preview, secondary, preview_title, secondary_title) = if image {
+        (
+            format!("/files/region/{paper}/{passage}"),
+            format!("/files/{paper}.pdf#page={first_page}&zoom={zoom}"),
+            "Original image region",
+            "Original PDF page",
+        )
+    } else {
+        (
+            format!("/files/preview/{paper}/{passage}#page={first_page}&zoom={zoom}"),
+            format!("{paper_url}&view=passage"),
+            "Cited PDF preview",
+            "Extracted paper text",
+        )
+    };
     view! {
         <div class="citation-preview-controls">
             <button type="button" class="icon-button"
-                aria-label=move || if extracted.get() { "Show PDF preview" } else { "Show extracted text" }
-                title=move || if extracted.get() { "Show PDF preview" } else { "Show extracted text" }
+                aria-label=move || if extracted.get() { preview_title } else { secondary_title }
+                title=move || if extracted.get() { preview_title } else { secondary_title }
                 on:click=move |_| extracted.update(|value| *value = !*value)>
                 {move || if extracted.get() { view! { <Icon glyph=Glyph::File/> } } else { view! { <Icon glyph=Glyph::Text/> } }}
             </button>
-            <a class="icon-button" href=pdf_url.clone() target="_blank" rel="noopener noreferrer"
+            <a class="icon-button" href=preview.clone() target="_blank" rel="noopener noreferrer"
                 aria-label="Open preview in a new tab" title="Open preview in a new tab"><Icon glyph=Glyph::External/></a>
         </div>
         <iframe
-            src=move || if extracted.get() { text_url.clone() } else { pdf_url.clone() }
-            title=move || if extracted.get() { "Extracted paper text" } else { "Cited PDF preview" }
+            src=move || if extracted.get() { secondary.clone() } else { preview.clone() }
+            title=move || if extracted.get() { secondary_title } else { preview_title }
             on:load=move |event| {
                 #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
                 reader.frame_keys.set_value(browser::frame_keys(reader, &event));

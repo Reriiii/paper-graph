@@ -335,13 +335,13 @@ impl PassageRepo {
             .call(move |db| {
                 let mut statement = db.prepare(
                     "SELECT id, text FROM passage
-                     WHERE paper_id = ?1 AND in_references = 0 AND
+                     WHERE paper_id = ?1 AND in_references = 0 AND section IS NOT ?3 AND
                         CASE WHEN ?2 IS NULL THEN embedding IS NULL ELSE NOT EXISTS (
                             SELECT 1 FROM passage_local_vector WHERE passage_id = passage.id AND model = ?2
                         ) END
                      ORDER BY ordinal",
                 )?;
-                let rows = statement.query_and_then(params![paper.get(), model], |row| {
+                let rows = statement.query_and_then(params![paper.get(), model, domain::dto::IMAGE_REGION_SECTION], |row| {
                     Ok((
                         PassageId::new(read_column(row, "id")?),
                         read_column(row, "text")?,

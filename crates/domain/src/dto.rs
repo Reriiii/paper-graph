@@ -213,6 +213,19 @@ pub struct CitationView {
     pub quote: String,
 }
 
+/// Reserved section for generated image provenance instead of searchable prose.
+pub const IMAGE_REGION_SECTION: &str = "[paper-graph original image]";
+
+/// Marker stored with a visual passage to identify the exact original region.
+pub const IMAGE_REGION_PREFIX: &str = "Original PDF image region ";
+
+/// Read the zero-based paint order from a generated visual quote.
+pub fn image_region_order(quote: &str) -> Option<usize> {
+    let order = quote.strip_prefix(IMAGE_REGION_PREFIX)?.strip_suffix('.')?;
+    let value: usize = order.parse().ok()?;
+    (order == value.to_string()).then_some(value)
+}
+
 /// An event in a streamed answer or analysis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnswerEvent {

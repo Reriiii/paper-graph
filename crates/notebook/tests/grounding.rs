@@ -41,6 +41,120 @@ use store::{
 };
 use tokio::sync::mpsc;
 
+struct FixtureImageCounter(PaperId);
+
+impl notebook::visual::ImageCounter for FixtureImageCounter {
+    fn count<'a>(
+        &'a self,
+        paper: PaperId,
+        page: u32,
+        order: usize,
+        _question: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<u16>> {
+        Box::pin(async move { (paper == self.0 && page == 3 && order == 0).then_some(2) })
+    }
+}
+
+#[tokio::test]
+async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let other = corpus.paper_ids["follow-up.md"];
+    let passages = PassageRepo::new(corpus.db.clone());
+    let chart = "Chart: Survey by country\nSeries: Local parks are important\nNorthland: 60% | Eastland: 57%";
+    let image = format!("{}0.", domain::dto::IMAGE_REGION_PREFIX);
+    let doc = ExtractedDocument {
+        page_count: 3,
+        pages: vec![
+            ExtractedPage {
+                number: 2,
+                blocks: vec![TextBlock {
+                    kind: BlockKind::ChartSeries,
+                    text: chart.into(),
+                }],
+            },
+            ExtractedPage {
+                number: 3,
+                blocks: vec![TextBlock {
+                    kind: BlockKind::ImageRegion,
+                    text: image.clone(),
+                }],
+            },
+        ],
+        ..Default::default()
+    };
+    let chunks = chunk(&doc, &ChunkConfig::default())?;
+    assert_eq!(
+        ingest::chunk::full_text(&doc),
+        format!("{chart}\n\n{image}")
+    );
+    let ids = passages.replace_for_paper(paper, chunks).await?;
+    assert_eq!(passages.missing_embeddings(paper).await?.len(), 1);
+    let [chart_id, image_id] = ids.as_slice() else {
+        return Err("expected chart and image".into());
+    };
+    let model = Arc::new(StubLanguageModel::new());
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_counter: Some(Arc::new(FixtureImageCounter(paper))),
+    };
+    let photo = "How many children are in the photograph on page 3?";
+    let numeric = "What is the percentage-point difference between Northland and Eastland for respondents for whom local parks are important?";
+    for (question, scope, expected) in [
+        (photo, vec![paper], Some((*image_id, "3", "**2**"))),
+        (photo, vec![paper, other], None),
+        (photo, vec![other], None),
+        (
+            "How many children are in the photograph on page 2?",
+            vec![paper],
+            None,
+        ),
+        (
+            numeric,
+            vec![paper],
+            Some((*chart_id, "2", "**3 percentage points**")),
+        ),
+        (numeric, vec![other], None),
+    ] {
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(corpus.topic, None, question.into(), scope, None, &tx)
+            .await?;
+        let mut answer = String::new();
+        let mut completed = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => completed = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = completed.ok_or("expected a completed turn")?;
+        if let Some((id, page, value)) = expected {
+            assert_eq!(outcome, Outcome::Answered);
+            let [citation] = citations.as_slice() else {
+                return Err("expected one citation".into());
+            };
+            assert_eq!(citation.passage_id, Some(id));
+            assert_eq!(citation.page, page);
+            assert!(passages.current_citation(corpus.topic, citation).await?);
+            assert!(answer.contains(value), "{answer}");
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert!(citations.is_empty());
+        }
+    }
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn detailed_comparison_withholds_swapped_numerical_claim_before_streaming()
 -> Result<(), Box<dyn Error>> {
@@ -79,6 +193,7 @@ async fn detailed_comparison_withholds_swapped_numerical_claim_before_streaming(
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_counter: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -361,6 +476,7 @@ async fn grounding_publishes_the_requested_count_difference_and_rejects_other_me
             model: model.clone(),
             embedder: Arc::new(HashEmbedder),
             key_configured: true,
+            image_counter: None,
         };
         let (tx, mut rx) = mpsc::channel(16);
         service
@@ -421,6 +537,7 @@ async fn grounding_publishes_only_supported_parts_and_persists_the_gap()
         ])),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_counter: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -933,6 +1050,7 @@ async fn check_answer(
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_counter: None,
     };
     let start = Instant::now();
     let (tx, mut rx) = mpsc::channel(16);
@@ -1226,6 +1344,7 @@ async fn graph_grounding_escapes_source_instructions_and_withholds_invalid_citat
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_counter: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -1336,6 +1455,7 @@ async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer
             model: model.clone(),
             embedder: Arc::new(HashEmbedder),
             key_configured: false,
+            image_counter: None,
         };
         let (tx, mut rx) = mpsc::channel(16);
         service
@@ -1470,6 +1590,7 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_counter: None,
     };
     let cases: FixtureSet = toml::from_str(include_str!(
         "../../../fixtures/grounding/adaptive-evidence/cases.toml"

@@ -196,7 +196,14 @@ pub(crate) async fn recover(
         .await??;
         checkpoint_written = true;
     }
-    if state.doc.pages.iter().all(ExtractedPage::is_sparse) {
+    if state.doc.pages.iter().all(ExtractedPage::is_sparse)
+        && !state
+            .doc
+            .pages
+            .iter()
+            .flat_map(|page| &page.blocks)
+            .any(|block| block.kind == extract::pdf::BlockKind::ImageRegion)
+    {
         return Err(ExtractError::NoText.into());
     }
     state.doc.refresh_reference_start();

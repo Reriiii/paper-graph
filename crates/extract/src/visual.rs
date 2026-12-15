@@ -2,13 +2,77 @@
 
 use std::path::Path;
 
-use pdf_oxide::{PdfDocument, editor::DocumentEditor};
+use pdf_oxide::{PdfDocument, PdfImageHandle, editor::DocumentEditor};
 use serde::Serialize;
 
 use crate::pdf::{ExtractError, Limits, MAX_BLOCKS, layout, read_pdf, split_blocks};
 
 const MAX_IMAGE_PIXELS: u64 = 12_000_000;
 const MAX_REGIONS_PER_PAGE: usize = 128;
+pub(crate) const MAX_IMAGE_DATA_BYTES: usize = 8 * 1024 * 1024;
+
+/// Find a single substantial image based on its placement on the original page.
+pub(crate) fn dominant_image(pdf: &PdfDocument, index: usize) -> Option<PdfImageHandle<'_>> {
+    let mut images = pdf.page_image_handles(index).ok()?;
+    if images.len() > MAX_REGIONS_PER_PAGE {
+        return None;
+    }
+    let area = |image: &PdfImageHandle| image.bbox.width * image.bbox.height;
+    images.retain(|image| {
+        let r = image.bbox;
+        image.width >= 240
+            && image.height >= 120
+            && [r.x, r.y, r.width, r.height, area(image)]
+                .into_iter()
+                .all(f32::is_finite)
+            && r.width >= 100.0
+            && r.height >= 70.0
+    });
+    images.sort_unstable_by(|a, b| area(b).total_cmp(&area(a)));
+    let mut images = images.into_iter();
+    let selected = images.next()?;
+    if u64::from(selected.width) * u64::from(selected.height) > MAX_IMAGE_PIXELS
+        || images
+            .next()
+            .is_some_and(|other| area(&other) * 2.0 >= area(&selected))
+    {
+        return None;
+    }
+    Some(selected)
+}
+
+pub(crate) fn read_image_region(
+    path: &Path,
+    page: u32,
+    order: usize,
+    limits: &Limits,
+) -> Result<Option<String>, ExtractError> {
+    let index = page.checked_sub(1).ok_or(ExtractError::InvalidPageWindow)? as usize;
+    let pdf = PdfDocument::from_bytes(read_pdf(path, limits.max_file_bytes)?)
+        .map_err(|_| ExtractError::Malformed)?;
+    if pdf.is_encrypted() {
+        return Err(ExtractError::Encrypted);
+    }
+    let pages = pdf.page_count().map_err(|_| ExtractError::Malformed)?;
+    if pages > limits.max_pages {
+        return Err(ExtractError::TooManyPages {
+            pages,
+            limit: limits.max_pages,
+        });
+    }
+    if index >= pages {
+        return Err(ExtractError::InvalidPageWindow);
+    }
+    let Some(handle) = dominant_image(&pdf, index).filter(|image| image.paint_order == order)
+    else {
+        return Ok(None);
+    };
+    let image = handle.decode().map_err(|_| ExtractError::Malformed)?;
+    let uri = image
+        .to_base64_data_uri()
+        .map_err(|_| ExtractError::Malformed)?;
+    Ok((uri.len() <= MAX_IMAGE_DATA_BYTES).then_some(uri))
+}
 
 #[derive(Debug, Serialize)]
 pub struct PageVisual {
@@ -111,4 +175,60 @@ pub fn export_visual_page(
         },
         exported,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn illustrated_pdf(competing_region: bool) -> Result<PdfDocument, Box<dyn std::error::Error>> {
+        let mut page = "q 250 0 0 160 10 200 cm /P Do Q\n".to_owned();
+        if competing_region {
+            page.push_str("q 250 0 0 160 10 20 cm /P Do Q\n");
+        }
+        let pixels = vec![127; 250 * 160];
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /XObject << /P 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            [b"<< /Type /XObject /Subtype /Image /Width 250 /Height 160 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 40000 >>\nstream\n".as_slice(),
+                &pixels, b"\nendstream"].concat(),
+            format!("<< /Length {} >>\nstream\n{page}endstream", page.len()).into_bytes(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj", index + 1)?;
+            pdf.extend_from_slice(object);
+            writeln!(pdf, "\nendobj")?;
+        }
+        let xref = pdf.len();
+        writeln!(pdf, "xref\n0 6\n0000000000 65535 f ")?;
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ")?;
+        }
+        writeln!(
+            pdf,
+            "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+        )?;
+        Ok(PdfDocument::from_bytes(pdf)?)
+    }
+
+    #[test]
+    fn extraction_selects_an_original_image_only_when_its_placement_is_unique()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let pdf = illustrated_pdf(false)?;
+        let image = dominant_image(&pdf, 0).ok_or("expected the one original image")?;
+        assert_eq!((image.width, image.height), (250, 160));
+        assert!(
+            image
+                .decode()?
+                .to_base64_data_uri()?
+                .starts_with("data:image/png;base64,")
+        );
+        assert!(dominant_image(&illustrated_pdf(true)?, 0).is_none());
+        Ok(())
+    }
 }

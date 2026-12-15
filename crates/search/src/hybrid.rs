@@ -158,6 +158,48 @@ pub struct Retriever {
 }
 
 impl Retriever {
+    /// Resolve an image citation for the only ready source in the current selection.
+    pub async fn image_region(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: u32,
+    ) -> Result<Option<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        self.db
+            .call(move |conn| {
+                let mut statement = conn.prepare(
+                    "WITH selected AS (
+                    SELECT b.id, b.title, b.year FROM topic_paper t JOIN paper b ON b.id=t.paper_id
+                    WHERE t.topic_id=?1 AND b.status='ready'
+                        AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2))) LIMIT 2
+                 )
+                 SELECT p.id, p.paper_id, b.title, b.year, p.page_start, p.page_end,
+                    p.section, p.text, p.char_start, p.char_end
+                 FROM passage p JOIN selected b ON b.id=p.paper_id
+                 WHERE p.page_start=?3 AND p.page_end=?3 AND p.section=?4 AND p.in_references=0
+                    AND (SELECT count(*) FROM selected)=1 LIMIT 2",
+                )?;
+                let hits = statement
+                    .query_map(
+                        params![
+                            filter.topic,
+                            filter.paper_ids,
+                            page,
+                            domain::dto::IMAGE_REGION_SECTION
+                        ],
+                        read_passage,
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(if hits.len() == 1 {
+                    hits.into_iter().next()
+                } else {
+                    None
+                })
+            })
+            .await
+    }
+
     /// Read a bounded set of chart series within the selected sources.
     ///
     /// # Errors
@@ -1086,6 +1128,7 @@ const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, b.year, p.page_start
     FROM passage p JOIN paper b ON b.id=p.paper_id
     JOIN topic_paper t ON t.paper_id=b.id
     WHERE t.topic_id=?1 AND b.status='ready' AND p.in_references=0
+    AND p.section IS NOT '[paper-graph original image]'
     AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2)))
     AND (?3 IS NULL OR EXISTS (
         SELECT 1 FROM paper_author pa JOIN author a ON a.id=pa.author_id

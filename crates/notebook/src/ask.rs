@@ -1,12 +1,13 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
 use crate::{
-    chart_answer::country_max_condition,
+    chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
     validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
+    visual::{ImageCounter, visual_count_page},
 };
 use domain::{
-    dto::{AnswerEvent, SourceRef},
+    dto::{AnswerEvent, SourceRef, image_region_order},
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
     ids::{ConversationId, PaperId, PassageId, TopicId},
@@ -40,6 +41,8 @@ pub struct AskService {
     pub model: Arc<dyn LanguageModel>,
     pub embedder: Arc<dyn Embedder>,
     pub key_configured: bool,
+    /// Optional loopback vision verifier for page-directed image counts.
+    pub image_counter: Option<Arc<dyn ImageCounter>>,
 }
 
 enum TurnScope {
@@ -433,6 +436,55 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        if purpose.is_none()
+            && let Some(counter) = &self.image_counter
+            && let Some(page) = visual_count_page(question)
+        {
+            let passage = retriever
+                .image_region(topic, scope, page)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            if let Some(passage) = passage
+                && let Some(order) = image_region_order(&passage.text)
+                && let Some(count) = counter.count(passage.paper_id, page, order, question).await
+            {
+                let passages = [passage];
+                let sources = AnswerSources::new(&passages);
+                let answer =
+                    sources.validate(&format!("The count in the image is **{count}** [S1]."))?;
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+            let mut refusal = ValidatedAnswer::not_found();
+            refusal.text = "I couldn’t verify a count from a single original PDF image. Select one paper and specify its PDF page.".into();
+            return Ok((refusal, true));
+        }
+        if purpose.is_none()
+            && let Some((labels, condition)) = chart_gap_question(question)
+        {
+            let rows = retriever
+                .chart_series(topic, scope)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            let sources = AnswerSources::new(&rows);
+            if let Some(answer) = sources.country_chart_gap(labels, &condition)? {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+            return Ok((ValidatedAnswer::not_found(), true));
+        }
         if purpose.is_none()
             && let Some(condition) = country_max_condition(question)
         {

@@ -445,14 +445,16 @@ json_server! {
         else {
             return Ok(PaperText { pages: Vec::new(), highlight: None });
         };
-        let highlight = passage.map(|passage| {
-            let start = usize::try_from(passage.char_start).ok();
-            let end = usize::try_from(passage.char_end).ok();
-            match (start, end) {
-                (Some(start), Some(end)) if start < end && end <= char_count => Ok(CharRange { start, end }),
-                _ => Err(internal("Read passage highlight", "passage range is outside extracted text")),
-            }
-        }).transpose()?;
+        let highlight = passage
+            .filter(|passage| passage.section.as_deref() != Some(domain::dto::IMAGE_REGION_SECTION))
+            .map(|passage| {
+                let start = usize::try_from(passage.char_start).ok();
+                let end = usize::try_from(passage.char_end).ok();
+                match (start, end) {
+                    (Some(start), Some(end)) if start < end && end <= char_count => Ok(CharRange { start, end }),
+                    _ => Err(internal("Read passage highlight", "passage range is outside extracted text")),
+                }
+            }).transpose()?;
         Ok(PaperText { pages, highlight })
     }
 }
@@ -657,14 +659,18 @@ fn read_pages(path: PathBuf, limits: Limits) -> Result<Option<(Vec<PageText>, us
                 "invalid extracted page order",
             ));
         }
-        // chunk::full_text inserts two newlines between blocks, even when
-        // changing pages. Empty pages contribute no text and no separator.
-        if has_previous_block && !page.blocks.is_empty() {
+        // The reader displays prose offsets. Original images have a separate preview.
+        let mut prose = page
+            .blocks
+            .into_iter()
+            .filter(|block| block.kind != extract::pdf::BlockKind::ImageRegion)
+            .peekable();
+        if has_previous_block && prose.peek().is_some() {
             char_count += 2;
         }
         let char_start = char_count;
         let mut text = String::new();
-        for (index, block) in page.blocks.into_iter().enumerate() {
+        for (index, block) in prose.enumerate() {
             text_bytes += block.text.len();
             if text_bytes > limits.max_text_bytes {
                 return Err(internal(

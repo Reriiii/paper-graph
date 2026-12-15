@@ -162,6 +162,7 @@ impl JobRepo {
                            SELECT 1 FROM passage
                            WHERE passage.paper_id = paper.id
                              AND passage.in_references = 0
+                             AND passage.section IS NOT ?7
                              AND CASE WHEN ?6 IS NULL THEN passage.embedding IS NULL ELSE NOT EXISTS (
                                  SELECT 1 FROM passage_local_vector WHERE passage_id = passage.id AND model = ?6
                              ) END
@@ -178,6 +179,7 @@ impl JobRepo {
                         PaperStatus::Ready.as_str(),
                         JobStatus::Running.as_str(),
                         model,
+                        domain::dto::IMAGE_REGION_SECTION,
                     ],
                 )?)
             })

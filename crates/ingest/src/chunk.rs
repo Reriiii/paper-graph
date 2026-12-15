@@ -50,7 +50,12 @@ const SEPARATOR: &str = "\n\n";
 /// Offsets are zero-based Unicode scalar counts (Rust `char`), with exclusive ends.
 pub fn full_text(doc: &ExtractedDocument) -> String {
     let mut text = String::new();
-    for (i, block) in doc.pages.iter().flat_map(|page| &page.blocks).enumerate() {
+    let blocks = doc.pages.iter().flat_map(|page| &page.blocks);
+    let prose = blocks
+        .clone()
+        .filter(|block| block.kind != BlockKind::ImageRegion);
+    let images = blocks.filter(|block| block.kind == BlockKind::ImageRegion);
+    for (i, block) in prose.chain(images).enumerate() {
         if i != 0 {
             text.push_str(SEPARATOR);
         }
@@ -71,6 +76,9 @@ fn bibliography_end(doc: &ExtractedDocument) -> Option<(i64, (u32, usize), &str)
     let mut offset = 0_i64;
     for page in &doc.pages {
         for (index, block) in page.blocks.iter().enumerate() {
+            if block.kind == BlockKind::ImageRegion {
+                continue;
+            }
             let position = (page.number, index);
             if position > (start.page, start.block)
                 && matches!(block.kind, BlockKind::Heading { .. })
@@ -111,6 +119,9 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
         }
         previous_page = page.number;
         for (index, block) in page.blocks.iter().enumerate() {
+            if block.kind == BlockKind::ImageRegion {
+                continue;
+            }
             let heading = matches!(block.kind, BlockKind::Heading { .. });
             let isolated = matches!(
                 block.kind,
@@ -144,6 +155,34 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
         }
     }
     batch.append(&section)?;
+    let mut end = section.base + section.chars.len();
+    for (page, block) in doc.pages.iter().flat_map(|page| {
+        page.blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::ImageRegion)
+            .map(move |block| (i64::from(page.number), block))
+    }) {
+        if batch.passages.len() >= config.max_passages.min(MAX_PASSAGES_PER_PAPER) {
+            return Err(ChunkError::TooManyPassages);
+        }
+        let start = if end != 0 {
+            end.saturating_add(SEPARATOR.len())
+        } else {
+            end
+        };
+        end = start.saturating_add(block.text.chars().count());
+        let offset = |n| i64::try_from(n).map_err(|_| ChunkError::TooManyPassages);
+        batch.passages.push(NewPassage {
+            ordinal: offset(batch.passages.len())?,
+            page_start: page,
+            page_end: page,
+            char_start: offset(start)?,
+            char_end: offset(end)?,
+            section: Some(domain::dto::IMAGE_REGION_SECTION.to_owned()),
+            text: block.text.clone(),
+            is_reference: false,
+        });
+    }
     Ok(batch.passages)
 }
 

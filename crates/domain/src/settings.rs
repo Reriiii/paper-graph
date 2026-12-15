@@ -190,6 +190,24 @@ impl Settings {
                 "must differ from the generation and app ports",
             ));
         }
+        if self.models.local_vision_model.trim().is_empty() {
+            errors.push(SettingsError::new(
+                "models.local_vision_model",
+                "model alias must contain non-whitespace text",
+            ));
+        }
+        if self.models.is_local()
+            && self.models.local_vision_port.is_some_and(|port| {
+                port == self.models.local_port
+                    || Some(port) == self.models.local_embedding_port
+                    || i64::from(port.get()) == self.server.port
+            })
+        {
+            errors.push(SettingsError::new(
+                "models.local_vision_port",
+                "must differ from the generation, embedding, and app ports",
+            ));
+        }
 
         for (model, price) in &self.prices {
             if model.trim().is_empty() {
@@ -284,6 +302,11 @@ pub struct ModelSettings {
     pub local_embedding_port: Option<NonZeroU16>,
     /// Alias of the local Qwen3-Embedding checkpoint.
     pub local_embedding_model: String,
+    /// Optional loopback image reader, used only in local mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_vision_port: Option<NonZeroU16>,
+    /// Alias of the configured local vision model.
+    pub local_vision_model: String,
     /// OpenAI model used for answers.
     pub answer_model: String,
     /// OpenAI model used for other language tasks.
@@ -302,6 +325,8 @@ impl Default for ModelSettings {
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             local_embedding_port: None,
             local_embedding_model: "qwen3-embedding-0.6b-q8".to_owned(),
+            local_vision_port: None,
+            local_vision_model: "qwen3-vl-2b-instruct-q4-k-m".to_owned(),
             answer_model: DEFAULT_CHAT_MODEL.to_owned(),
             utility_model: DEFAULT_CHAT_MODEL.to_owned(),
             embedding_model: DEFAULT_EMBEDDING_MODEL.to_owned(),
@@ -477,6 +502,7 @@ mod tests {
                 "local_port": 8080,
                 "local_model": "qwen2.5-7b-instruct-q4-k-m",
                 "local_embedding_model": "qwen3-embedding-0.6b-q8",
+                "local_vision_model": "qwen3-vl-2b-instruct-q4-k-m",
                 "answer_model": "gpt-6-luna",
                 "utility_model": "gpt-6-luna",
                 "embedding_model": "text-embedding-3-small",

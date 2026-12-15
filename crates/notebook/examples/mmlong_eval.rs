@@ -409,6 +409,7 @@ async fn main() -> Result<(), RunError> {
         embedder,
         settings: Arc::new(settings),
         key_configured: true,
+        image_counter: None,
     };
     let mut docs = BTreeMap::<String, Vec<_>>::new();
     for (index, question) in questions

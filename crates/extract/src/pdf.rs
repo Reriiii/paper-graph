@@ -239,6 +239,7 @@ impl ExtractedPage {
     pub fn is_sparse(&self) -> bool {
         self.blocks
             .iter()
+            .filter(|block| block.kind != BlockKind::ImageRegion)
             .flat_map(|block| block.text.chars())
             .filter(|c| c.is_alphanumeric())
             .take(MIN_SCAN_CHARACTERS)
@@ -275,6 +276,8 @@ pub enum BlockKind {
     TableRow,
     /// Printed values read from a single chart series.
     ChartSeries,
+    /// Location of one original embedded image eligible for targeted inspection.
+    ImageRegion,
     /// Text recovered from one region of an original embedded image.
     OcrRegion {
         /// Zero-based image position in the source page's paint order.
@@ -463,6 +466,7 @@ fn parse_pdf(
     // Ignore isolated page numbers and watermarks. Require 50 alphanumerics
     // per page on average, capped at 200 so blank appendices don't disqualify a paper.
     let mut needed = count.clamp(1, 4) * 50;
+    let mut has_image_region = false;
     #[cfg(feature = "ocr")]
     let mut ocr = ocr_model_dir.map(ocr::ScanOcr::new);
     #[cfg(not(feature = "ocr"))]
@@ -521,9 +525,21 @@ fn parse_pdf(
                 blocks.push(row);
             }
         }
+        if let Some(image) = crate::visual::dominant_image(&pdf, (number - 1) as usize) {
+            let label = format!("{}{}.", domain::dto::IMAGE_REGION_PREFIX, image.paint_order);
+            if blocks_left > 0 && label.len() <= remaining {
+                remaining -= label.len();
+                blocks_left -= 1;
+                has_image_region = true;
+                blocks.push(TextBlock {
+                    text: label,
+                    kind: BlockKind::ImageRegion,
+                });
+            }
+        }
         pages.push(ExtractedPage { number, blocks });
     }
-    if window.is_none() && needed != 0 {
+    if window.is_none() && needed != 0 && !has_image_region {
         return Err(ExtractError::NoText);
     }
     let reference_start = last_reference_heading(&pages);
