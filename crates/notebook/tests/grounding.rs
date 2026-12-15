@@ -41,17 +41,28 @@ use store::{
 };
 use tokio::sync::mpsc;
 
-struct FixtureImageCounter(PaperId);
+struct FixtureImageVerifier(PaperId);
 
-impl notebook::visual::ImageCounter for FixtureImageCounter {
-    fn count<'a>(
+impl notebook::visual::ImageVerifier for FixtureImageVerifier {
+    fn verify<'a>(
         &'a self,
         paper: PaperId,
         page: u32,
         order: usize,
-        _question: &'a str,
-    ) -> futures::future::BoxFuture<'a, Option<u16>> {
-        Box::pin(async move { (paper == self.0 && page == 3 && order == 0).then_some(2) })
+        property: notebook::visual::VisualProperty,
+        question: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            use notebook::visual::VisualProperty;
+            if paper != self.0 || page != 3 || order != 0 {
+                return None;
+            }
+            match property {
+                VisualProperty::Count => Some("2".into()),
+                VisualProperty::Color => Some("yellow".into()),
+                VisualProperty::Label => question.contains("orange").then(|| "Start search".into()),
+            }
+        })
     }
 }
 
@@ -101,12 +112,27 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
-        image_counter: Some(Arc::new(FixtureImageCounter(paper))),
+        image_verifier: Some(Arc::new(FixtureImageVerifier(paper))),
     };
     let photo = "How many children are in the photograph on page 3?";
     let numeric = "What is the percentage-point difference between Northland and Eastland for respondents for whom local parks are important?";
     for (question, scope, expected) in [
         (photo, vec![paper], Some((*image_id, "3", "**2**"))),
+        (
+            "What is the color of the pin in the map on page 3?",
+            vec![paper],
+            Some((*image_id, "3", "**yellow**")),
+        ),
+        (
+            "What text is written in the orange box on page 3?",
+            vec![paper],
+            Some((*image_id, "3", "Start search")),
+        ),
+        (
+            "What text is written in the green box on page 3?",
+            vec![paper],
+            None,
+        ),
         (photo, vec![paper, other], None),
         (photo, vec![other], None),
         (
@@ -193,7 +219,7 @@ async fn detailed_comparison_withholds_swapped_numerical_claim_before_streaming(
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
-        image_counter: None,
+        image_verifier: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -476,7 +502,7 @@ async fn grounding_publishes_the_requested_count_difference_and_rejects_other_me
             model: model.clone(),
             embedder: Arc::new(HashEmbedder),
             key_configured: true,
-            image_counter: None,
+            image_verifier: None,
         };
         let (tx, mut rx) = mpsc::channel(16);
         service
@@ -537,7 +563,7 @@ async fn grounding_publishes_only_supported_parts_and_persists_the_gap()
         ])),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
-        image_counter: None,
+        image_verifier: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -1050,7 +1076,7 @@ async fn check_answer(
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
-        image_counter: None,
+        image_verifier: None,
     };
     let start = Instant::now();
     let (tx, mut rx) = mpsc::channel(16);
@@ -1344,7 +1370,7 @@ async fn graph_grounding_escapes_source_instructions_and_withholds_invalid_citat
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
-        image_counter: None,
+        image_verifier: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -1455,7 +1481,7 @@ async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer
             model: model.clone(),
             embedder: Arc::new(HashEmbedder),
             key_configured: false,
-            image_counter: None,
+            image_verifier: None,
         };
         let (tx, mut rx) = mpsc::channel(16);
         service
@@ -1590,7 +1616,7 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
-        image_counter: None,
+        image_verifier: None,
     };
     let cases: FixtureSet = toml::from_str(include_str!(
         "../../../fixtures/grounding/adaptive-evidence/cases.toml"

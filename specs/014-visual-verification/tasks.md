@@ -9,4 +9,5 @@
 - [x] T007 Prevent answer instructions and alternatives from becoming separate questions.
 - [x] T008 Verify procedure counts and reverse lookups of percentages against explicit source structure.
 - [x] T009 Run the fixed and held-out controls, recheck Release 8 safeguards, and record readiness.
-- [ ] T010 Demonstrate a held-out accuracy gain before starting Release 9.
+- [x] T010 Demonstrate a held-out accuracy gain before starting Release 9.
+- [x] T011 Verify colors and visible labels against the cited original image.

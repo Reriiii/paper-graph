@@ -1,5 +1,7 @@
 # Release 8 readiness follow-up
 
+The subsequent [visual closeout](closeout.md) records the final benchmark gain and independent image checks. This report preserves the earlier text-only follow-up.
+
 ## What the annotated-page replay showed
 
 The earlier Release 8 build used the recovered text from the original annotated pages for eight development misses. It still abstained on the survey label, bibliography count, demographic chart, dataset claims comparison, and compound COVID-19 question. It cited the watch procedure while omitting the count. It identified the SnapNTell input as the variable `I` even when supplied page 6, where the answer is visible in the image. The survey alternatives replay gave the correct alternative after an unrelated “No.” The replay used the existing PDF extraction and the same local Qwen2.5-7B model.

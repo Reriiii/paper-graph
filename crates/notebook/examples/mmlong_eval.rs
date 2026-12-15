@@ -480,7 +480,7 @@ async fn main() -> Result<(), RunError> {
         embedder,
         settings: Arc::new(settings),
         key_configured: true,
-        image_counter: None,
+        image_verifier: None,
     };
     if replay.is_some() {
         replay_index(&service, topic, &cohort, &questions, &output).await?;

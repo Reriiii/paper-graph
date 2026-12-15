@@ -4,7 +4,7 @@ use crate::{
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
     validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
-    visual::{ImageCounter, visual_count_page},
+    visual::{ImageVerifier, VisualProperty, visual_question},
 };
 use domain::{
     dto::{AnswerEvent, SourceRef, image_region_order},
@@ -41,8 +41,8 @@ pub struct AskService {
     pub model: Arc<dyn LanguageModel>,
     pub embedder: Arc<dyn Embedder>,
     pub key_configured: bool,
-    /// Optional loopback vision verifier for page-directed image counts.
-    pub image_counter: Option<Arc<dyn ImageCounter>>,
+    /// Optional loopback vision verifier for page-directed image questions.
+    pub image_verifier: Option<Arc<dyn ImageVerifier>>,
 }
 
 enum TurnScope {
@@ -437,33 +437,42 @@ impl AskService {
         );
         let query = retrieval_query(question, &history).into_owned();
         if purpose.is_none()
-            && let Some(counter) = &self.image_counter
-            && let Some(page) = visual_count_page(question)
+            && let Some(verifier) = &self.image_verifier
+            && let Some((page, property)) = visual_question(question)
         {
             let passage = retriever
                 .image_region(topic, scope, page)
                 .await
                 .map_err(|error| retrieval_error(SearchError::Store(error)))?;
-            if let Some(passage) = passage
-                && let Some(order) = image_region_order(&passage.text)
-                && let Some(count) = counter.count(passage.paper_id, page, order, question).await
-            {
-                let passages = [passage];
-                let sources = AnswerSources::new(&passages);
-                let answer =
-                    sources.validate(&format!("The count in the image is **{count}** [S1]."))?;
-                emit(
-                    tx,
-                    AnswerEvent::Sources {
-                        sources: sources.previews(),
-                    },
-                )
-                .await?;
-                return Ok((answer, true));
+            if let Some(passage) = passage {
+                if let Some(order) = image_region_order(&passage.text)
+                    && let Some(observed) = verifier
+                        .verify(passage.paper_id, page, order, property, question)
+                        .await
+                    && let Some(text) = property.answer(&observed)
+                {
+                    let passages = [passage];
+                    let sources = AnswerSources::new(&passages);
+                    let answer = sources.validate(&text)?;
+                    emit(
+                        tx,
+                        AnswerEvent::Sources {
+                            sources: sources.previews(),
+                        },
+                    )
+                    .await?;
+                    return Ok((answer, true));
+                }
+                let mut refusal = ValidatedAnswer::not_found();
+                refusal.text =
+                    "I couldn’t verify the requested detail in the original PDF image.".into();
+                return Ok((refusal, true));
             }
-            let mut refusal = ValidatedAnswer::not_found();
-            refusal.text = "I couldn’t verify a count from a single original PDF image. Select one paper and specify its PDF page.".into();
-            return Ok((refusal, true));
+            if property == VisualProperty::Count {
+                let mut refusal = ValidatedAnswer::not_found();
+                refusal.text = "I couldn’t verify a count from a single original PDF image. Select one paper and specify its PDF page.".into();
+                return Ok((refusal, true));
+            }
         }
         if purpose.is_none()
             && let Some((labels, condition)) = chart_gap_question(question)

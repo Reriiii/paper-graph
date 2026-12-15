@@ -16,3 +16,5 @@ Replay selected development failures against original annotated pages to separat
 The local benchmark runner can replay questions against a copy of a completed local benchmark index. Use its saved one-paper conversation scopes to recover the question-to-source mapping. This gives both revisions the same indexed input and allows transport failures to be replayed without re-embedding documents.
 
 Validate numerical sentences that omit the quotation marker through the same complete-excerpt matcher used for marked quotations. The stored citation contains the matching source text, and an altered value or an unrelated citation still fails validation.
+
+Extend the existing single-image verifier with typed color and visible-label queries. Reuse the scoped image lookup, isolated decoder, local transport, and durable citation. Accept a color from a closed vocabulary or a short literal label that can be displayed safely. Compare the result against the existing text path on whole original PDFs, including absent targets and cases reserved before implementation.

@@ -79,20 +79,20 @@ impl AppState {
     /// Use the settings in effect when the request starts.
     pub async fn ask_service(&self) -> Result<notebook::ask::AskService, domain::error::AppError> {
         let settings = self.current_settings().await?;
-        let image_counter = if settings.models.is_local()
+        let image_verifier = if settings.models.is_local()
             && let Some(port) = settings.models.local_vision_port
         {
             let worker =
                 std::env::current_exe().map_err(|_| domain::error::AppError::ModelUnavailable {
                     reason: "The local PDF worker is unavailable.".into(),
                 })?;
-            Some(Arc::new(notebook::visual::LocalImageCounter {
+            Some(Arc::new(notebook::visual::LocalImageVerifier {
                 files: FileStore::new(self.db.clone(), self.data_dir.join("files")),
                 worker,
                 limits: Limits::from_settings(&settings.ingest),
                 client: llm::local::LocalLlama::new(port)?,
                 model: settings.models.local_vision_model.clone(),
-            }) as Arc<dyn notebook::visual::ImageCounter>)
+            }) as Arc<dyn notebook::visual::ImageVerifier>)
         } else {
             None
         };
@@ -102,7 +102,7 @@ impl AppState {
             model: self.model.clone(),
             embedder: self.embedder.clone(),
             key_configured: self.openai_key_configured,
-            image_counter,
+            image_verifier,
         })
     }
     /// Settings in force for the next model request.

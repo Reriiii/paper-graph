@@ -21,6 +21,8 @@ For a Windows development server build, use `$env:CARGO_PROFILE_DEV_DEBUG = '0'`
 
 Upload the original slide deck or reprocess an existing ready PDF from the paper details. Select one source in chat and ask **How many children are being read to in the photograph of Page 3?** Use the physical PDF page number. Open the citation to see the image and switch to the complete original page. The app checks one substantial embedded raster per page and asks the local model twice with different counting instructions.
 
+The same setup supports prompts such as **What is the color of Kailali in the map of page 12?** and **What is the word written in the orange box on page 17?** The app publishes a result when two local readings of the original embedded image agree. If the first reading has no verifiable result, the app abstains immediately.
+
 For a survey with a structured country chart, ask **What is the percentage-point difference between Oman and Egypt for respondents for whom traditional values mean a lot?** The patterned question identifies the two countries and the chart series. The answer gives both percentages and their absolute difference.
 
 ## Verification

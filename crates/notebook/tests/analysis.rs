@@ -71,7 +71,7 @@ async fn setup(model: Arc<StubLanguageModel>) -> TestResult<(AskService, TopicId
             model,
             embedder: Arc::new(HashEmbedder),
             key_configured: true,
-            image_counter: None,
+            image_verifier: None,
         },
         topic,
         ids,

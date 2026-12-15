@@ -269,7 +269,7 @@ async fn answer(
         model: model.clone(),
         embedder,
         key_configured: false,
-        image_counter: None,
+        image_verifier: None,
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let (result, events) = tokio::join!(
