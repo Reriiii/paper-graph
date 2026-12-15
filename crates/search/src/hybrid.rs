@@ -42,6 +42,8 @@ pub struct RetrievalConfig {
     pub embedding_model: String,
     /// Search only the text index when the workspace runs without embeddings.
     pub keyword_only: bool,
+    /// Select the local vector namespace, if configured.
+    pub local_vector_model: Option<String>,
 }
 
 impl From<&Settings> for RetrievalConfig {
@@ -52,8 +54,14 @@ impl From<&Settings> for RetrievalConfig {
             rrf_k: 60,
             top_n: usize::try_from(settings.retrieval.passages_per_answer).unwrap_or(10),
             refusal_threshold: settings.retrieval.refusal_threshold,
-            embedding_model: settings.models.embedding_model.clone(),
-            keyword_only: settings.models.is_local(),
+            embedding_model: settings
+                .models
+                .local_vector_model()
+                .unwrap_or(&settings.models.embedding_model)
+                .to_owned(),
+            keyword_only: settings.models.is_local()
+                && settings.models.local_vector_model().is_none(),
+            local_vector_model: settings.models.local_vector_model().map(str::to_owned),
         }
     }
 }
@@ -262,7 +270,7 @@ impl Retriever {
                 passages: ranked.passages,
                 degraded,
             }
-        } else if degraded {
+        } else if degraded && self.config.local_vector_model.is_none() {
             return Err(SearchError::EmbeddingUnavailable);
         } else {
             Retrieval::NotRelevant {
@@ -378,7 +386,15 @@ fn rank_in_snapshot(
 ) -> Result<RankedPassages, StoreError> {
     let keywords = keyword_hits(db, filter, expression, config.fts_k)?;
     let vectors = vector
-        .map(|vector| vector_hits(db, filter, vector, config.vector_k))
+        .map(|vector| {
+            vector_hits(
+                db,
+                filter,
+                vector,
+                config.vector_k,
+                config.local_vector_model.as_deref(),
+            )
+        })
         .transpose()?
         .unwrap_or_default();
     Ok(RankedPassages {
@@ -1111,23 +1127,36 @@ fn vector_hits(
     filter: &CandidateFilter,
     query: &[f32],
     limit: usize,
+    local_model: Option<&str>,
 ) -> Result<Vec<VectorHit>, StoreError> {
     let norm = dot(query, query).sqrt();
     if norm == 0.0 || limit == 0 {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(&format!("{CANDIDATES} AND p.embedding IS NOT NULL"))?;
+    let sql = if local_model.is_some() {
+        format!(
+            "SELECT c.*, v.vector AS selected_vector FROM ({CANDIDATES}) c
+            JOIN passage_local_vector v ON v.passage_id = c.id WHERE v.model = ?6"
+        )
+    } else {
+        format!(
+            "SELECT c.*, c.embedding AS selected_vector FROM ({CANDIDATES}) c
+            WHERE c.embedding IS NOT NULL AND ?6 IS NULL"
+        )
+    };
+    let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![
         filter.topic,
         filter.paper_ids,
         filter.author,
         filter.min_year,
-        filter.max_year
+        filter.max_year,
+        local_model
     ])?;
     let mut heap = BinaryHeap::<VectorHit>::new();
     while let Some(row) = rows.next()? {
         let id = PassageId::new(row.get("id")?);
-        let ValueRef::Blob(blob) = row.get_ref("embedding")? else {
+        let ValueRef::Blob(blob) = row.get_ref("selected_vector")? else {
             continue;
         };
         let Ok(v) = embedding::decode(blob) else {
@@ -1303,6 +1332,62 @@ mod tests {
             search.retrieve(TOPIC, &[PaperId::new(3)], "solar").await?,
             Retrieval::NotRelevant { best_cosine: None }
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grounding_local_vectors_find_paraphrases_without_mixing_model_spaces() -> TestResult {
+        use store::passages::PassageRepo;
+
+        let mut search = fixture().await?;
+        let phrase = "heliospheric plasma";
+        let vector = embed_query(&HashEmbedder, TOPIC, "local", phrase)
+            .await
+            .ok_or("no test vector")?;
+        let repo = PassageRepo::new(search.db.clone());
+        repo.set_local_embeddings(
+            "local",
+            &[
+                (PassageId::new(1), "solar wind".into()),
+                (PassageId::new(3), "solar wind".into()),
+            ],
+            vec![vector.clone(), vector.clone()],
+        )
+        .await?;
+        repo.set_local_embeddings(
+            "other",
+            &[(PassageId::new(2), "solar flare".into())],
+            vec![vector],
+        )
+        .await?;
+        search.config.local_vector_model = Some("local".into());
+        let Retrieval::Hits { passages, .. } = search.retrieve(TOPIC, &[], phrase).await? else {
+            return Err("the semantic query must find the wind passage".into());
+        };
+        let [passage] = passages.as_slice() else {
+            return Err("other model or topic leaked".into());
+        };
+        assert_eq!(passage.passage_id, PassageId::new(1));
+        assert_eq!(passage.fts_rank, None);
+        assert_eq!(passage.vector_rank, Some(1));
+        assert!(matches!(
+            search.retrieve(TOPIC, &[PaperId::new(2)], phrase).await?,
+            Retrieval::NotRelevant { .. }
+        ));
+
+        search
+            .db
+            .call(|db| {
+                db.execute("DELETE FROM passage WHERE id = 1", [])?;
+                let count: i64 = db.query_row(
+                    "SELECT count(*) FROM passage_local_vector WHERE passage_id = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 

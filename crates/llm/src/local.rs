@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::traits::{
-    GenerationRequest, InputMessage, JsonResponse, JsonSchema, LanguageModel, ModelError,
-    ModelInfo, TextEvent, Usage,
+    Embedder, EmbeddingRequest, EmbeddingResponse, GenerationRequest, InputMessage, JsonResponse,
+    JsonSchema, LanguageModel, ModelError, ModelInfo, TextEvent, Usage, check_embeddings,
 };
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
@@ -213,6 +213,80 @@ struct LocalStream {
     response: Response,
     pending: Vec<u8>,
     received: usize,
+}
+
+impl Embedder for LocalLlama {
+    fn embed<'a>(
+        &'a self,
+        request: &'a EmbeddingRequest,
+    ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            struct Batch {
+                model: String,
+                data: Vec<Row>,
+                usage: Counts,
+            }
+            #[derive(Deserialize)]
+            struct Row {
+                index: usize,
+                embedding: Vec<f32>,
+            }
+            #[derive(Deserialize)]
+            struct Counts {
+                prompt_tokens: u32,
+            }
+            let inputs = if request.context.topic_id.is_some() {
+                request.inputs.iter().map(|query| format!(
+                    "Instruct: Given a research question, retrieve passages that help answer it.\nQuery: {query}"
+                )).collect()
+            } else {
+                request.inputs.clone()
+            };
+            let response = self.client.post(format!("{}/embeddings", self.base))
+                .json(&json!({"model": request.context.model, "input": inputs, "encoding_format": "float"}))
+                .send().await.map_err(transport)?;
+            let mut batch: Batch = read_json(checked(response)?).await?;
+            if batch.model != request.context.model {
+                return Err(invalid(
+                    "Local embedding server returned an unexpected model alias.",
+                ));
+            }
+            batch.data.sort_unstable_by_key(|row| row.index);
+            let embeddings = batch
+                .data
+                .into_iter()
+                .enumerate()
+                .map(|(expected, row)| {
+                    if row.index != expected
+                        || row.embedding.len() != 1024
+                        || row.embedding.iter().any(|value| !value.is_finite())
+                    {
+                        return Err(invalid(
+                            "Invalid local embedding index, dimension or component.",
+                        ));
+                    }
+                    // Qwen3-Embedding supports smaller Matryoshka dimensions by taking a prefix.
+                    let prefix = row
+                        .embedding
+                        .get(..request.dimensions)
+                        .filter(|slice| slice.iter().any(|&value| value != 0.0))
+                        .ok_or_else(|| invalid("Invalid local embedding prefix."))?;
+                    Ok(prefix.to_vec())
+                })
+                .collect::<Result<Vec<_>, ModelError>>()?;
+            let result = EmbeddingResponse {
+                embeddings,
+                usage: Usage {
+                    model: batch.model,
+                    input_tokens: batch.usage.prompt_tokens,
+                    output_tokens: 0,
+                },
+            };
+            check_embeddings(request, &result)?;
+            Ok(result)
+        })
+    }
 }
 
 impl LocalStream {

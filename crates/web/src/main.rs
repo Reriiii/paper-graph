@@ -234,9 +234,13 @@ mod startup {
         let openai_key_configured = openai_api_key.is_some();
         let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) =
             if settings.models.is_local() {
+                let embedder: Arc<dyn Embedder> = match settings.models.local_embedding_port {
+                    Some(port) => Arc::new(LocalLlama::new(port)?),
+                    None => Arc::new(OpenAi::new(None)),
+                };
                 (
                     Arc::new(LocalLlama::new(settings.models.local_port)?),
-                    Arc::new(OpenAi::new(None)),
+                    embedder,
                 )
             } else {
                 let client = Arc::new(Metered::new(
@@ -304,6 +308,9 @@ mod startup {
         runner.recover().await?;
         if state.openai_key_configured && !state.settings.models.is_local() {
             runner.backfill_embeddings().await?;
+        } else if let Some(name) = state.settings.models.local_vector_model() {
+            let queued = runner.backfill_vectors(Some(name)).await?;
+            tracing::info!(queued, "Queued local vector backfill");
         }
         if state.openai_key_configured || state.settings.models.is_local() {
             tokio::spawn(check_models(state.model.clone(), state.settings.clone()));

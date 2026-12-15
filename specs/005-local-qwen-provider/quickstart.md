@@ -14,7 +14,7 @@ embedding_model = "text-embedding-3-small"
 embedding_dimensions = 512
 ```
 
-Keep your existing OpenAI prices, budget and `.env` key. Local mode uses the local model for Chat and utility tasks, skips OpenAI calls, and uses keyword retrieval with Release 1 query decomposition and recovery. Workspaces can switch back to OpenAI generation and embedding search using the same indexes.
+Keep your existing OpenAI prices, budget and `.env` key. Local mode uses the local model for Chat and utility tasks and skips OpenAI calls. It uses keyword retrieval by default. The [local vector retrieval guide](../006-local-vector-retrieval/quickstart.md) explains how to enable hybrid search.
 
 ## Start the local model
 

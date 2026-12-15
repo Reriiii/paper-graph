@@ -122,9 +122,15 @@ impl AppState {
             Default::default(),
             self.embedder.clone(),
             EmbedConfig {
-                model: self.settings.models.embedding_model.clone(),
+                model: self
+                    .settings
+                    .models
+                    .local_vector_model()
+                    .unwrap_or(&self.settings.models.embedding_model)
+                    .to_owned(),
             },
         )
+        .with_local_vectors(self.settings.models.local_vector_model().is_some())
         .with_graph_limit(usize::try_from(self.settings.graph.similar_top_k).unwrap_or(5)))
     }
 

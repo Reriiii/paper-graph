@@ -70,7 +70,15 @@ impl Runner {
     /// # Errors
     /// Returns a store error if the queue update fails.
     pub async fn backfill_embeddings(&self) -> Result<usize, StoreError> {
-        let queued = self.jobs.enqueue_embedding_backfill().await?;
+        self.backfill_vectors(None).await
+    }
+
+    /// Queue backfill for the selected local model or the legacy OpenAI index.
+    ///
+    /// # Errors
+    /// Returns a storage error if the job queue cannot be updated.
+    pub async fn backfill_vectors(&self, local_model: Option<&str>) -> Result<usize, StoreError> {
+        let queued = self.jobs.enqueue_model_backfill(local_model).await?;
         if queued > 0 {
             self.wake.notify_one();
         }

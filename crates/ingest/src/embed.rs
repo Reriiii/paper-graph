@@ -32,8 +32,31 @@ pub async fn embed_paper(
     paper: PaperId,
     config: &EmbedConfig,
 ) -> Result<usize, StageError> {
+    embed_paper_in_index(embedder, passages, paper, config, false).await
+}
+
+/// Embed a paper in the named local model index.
+///
+/// # Errors
+/// Returns the same errors as [embed_paper].
+pub async fn embed_paper_local(
+    embedder: &dyn Embedder,
+    passages: &PassageRepo,
+    paper: PaperId,
+    config: &EmbedConfig,
+) -> Result<usize, StageError> {
+    embed_paper_in_index(embedder, passages, paper, config, true).await
+}
+
+async fn embed_paper_in_index(
+    embedder: &dyn Embedder,
+    passages: &PassageRepo,
+    paper: PaperId,
+    config: &EmbedConfig,
+    local: bool,
+) -> Result<usize, StageError> {
     let mut pending = passages
-        .missing_embeddings(paper)
+        .missing_model_embeddings(paper, local.then_some(config.model.as_str()))
         .await?
         .into_iter()
         .map(|(id, text)| {
@@ -42,23 +65,25 @@ pub async fn embed_paper(
         })
         .peekable();
     let mut embedded = 0;
+    let (batch_inputs, batch_tokens) = if local {
+        (4, 2400)
+    } else {
+        (MAX_BATCH_INPUTS, MAX_BATCH_TOKENS)
+    };
 
     while let Some((id, text, mut tokens)) = pending.next() {
-        if tokens > MAX_BATCH_TOKENS {
+        if tokens > batch_tokens {
             return Err(StageError::EmbeddingInputTooLong);
         }
-        let mut ids = Vec::with_capacity(MAX_BATCH_INPUTS);
-        let mut inputs = Vec::with_capacity(MAX_BATCH_INPUTS);
-        ids.push(id);
-        inputs.push(text);
-        while inputs.len() < MAX_BATCH_INPUTS {
+        let mut inputs = Vec::with_capacity(batch_inputs);
+        inputs.push((id, text));
+        while inputs.len() < batch_inputs {
             let Some((id, text, estimate)) = pending
-                .next_if(|(_, _, estimate)| tokens.saturating_add(*estimate) <= MAX_BATCH_TOKENS)
+                .next_if(|(_, _, estimate)| tokens.saturating_add(*estimate) <= batch_tokens)
             else {
                 break;
             };
-            ids.push(id);
-            inputs.push(text);
+            inputs.push((id, text));
             tokens += estimate;
         }
 
@@ -68,7 +93,7 @@ pub async fn embed_paper(
                 operation: UsageOperation::Embed,
                 topic_id: None,
             },
-            inputs,
+            inputs: inputs.iter().map(|(_, text)| text.clone()).collect(),
             dimensions: EMBEDDING_DIMS,
         };
         let response = match embedder.embed(&request).await {
@@ -91,9 +116,20 @@ pub async fn embed_paper(
             }
         };
         check_embeddings(&request, &response).map_err(|_| StageError::InvalidEmbeddings)?;
-        let batch: Vec<_> = ids.into_iter().zip(response.embeddings).collect();
-        passages.set_embeddings(&batch).await?;
-        embedded += batch.len();
+        let count = inputs.len();
+        if local {
+            passages
+                .set_local_embeddings(&config.model, &inputs, response.embeddings)
+                .await?;
+        } else {
+            let batch: Vec<_> = inputs
+                .into_iter()
+                .map(|(id, _)| id)
+                .zip(response.embeddings)
+                .collect();
+            passages.set_embeddings(&batch).await?;
+        }
+        embedded += count;
     }
 
     Ok(embedded)

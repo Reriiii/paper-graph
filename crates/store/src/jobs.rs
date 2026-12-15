@@ -140,8 +140,20 @@ impl JobRepo {
     /// # Errors
     /// Returns an error if the insert or timestamp encoding fails.
     pub async fn enqueue_embedding_backfill(&self) -> Result<usize, StoreError> {
+        self.enqueue_model_backfill(None).await
+    }
+
+    /// Queues missing vectors in the selected model namespace.
+    ///
+    /// # Errors
+    /// Returns an error if queued work cannot be persisted.
+    pub async fn enqueue_model_backfill(
+        &self,
+        local_model: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        let model = local_model.map(str::to_owned);
         self.db
-            .call(|db| {
+            .call(move |db| {
                 Ok(db.execute(
                     "INSERT INTO job (paper_id, stage, status, updated_at)
                      SELECT paper.id, ?1, ?2, ?3 FROM paper
@@ -149,7 +161,10 @@ impl JobRepo {
                        AND EXISTS (
                            SELECT 1 FROM passage
                            WHERE passage.paper_id = paper.id
-                             AND passage.embedding IS NULL AND passage.in_references = 0
+                             AND passage.in_references = 0
+                             AND CASE WHEN ?6 IS NULL THEN passage.embedding IS NULL ELSE NOT EXISTS (
+                                 SELECT 1 FROM passage_local_vector WHERE passage_id = passage.id AND model = ?6
+                             ) END
                        )
                        AND NOT EXISTS (
                            SELECT 1 FROM job WHERE job.paper_id = paper.id
@@ -162,6 +177,7 @@ impl JobRepo {
                         timestamp::encode(OffsetDateTime::now_utc())?,
                         PaperStatus::Ready.as_str(),
                         JobStatus::Running.as_str(),
+                        model,
                     ],
                 )?)
             })

@@ -31,7 +31,7 @@ use tokio::task::spawn_blocking;
 
 use crate::{
     chunk::{self, ChunkConfig, ChunkError},
-    embed::{EmbedConfig, embed_paper},
+    embed::{EmbedConfig, embed_paper, embed_paper_local},
     metadata::MetadataResolver,
 };
 
@@ -160,6 +160,7 @@ pub struct Pipeline {
     chunk_config: ChunkConfig,
     embedder: Arc<dyn Embedder>,
     embed_config: EmbedConfig,
+    local_vectors: bool,
     graph_limit: usize,
 }
 
@@ -193,6 +194,7 @@ impl Pipeline {
             chunk_config,
             embedder,
             embed_config,
+            local_vectors: false,
             graph_limit: 5,
         }
     }
@@ -201,6 +203,13 @@ impl Pipeline {
     #[must_use]
     pub fn with_graph_limit(mut self, top_k: usize) -> Self {
         self.graph_limit = top_k;
+        self
+    }
+
+    /// Use the selected model's isolated local vector index.
+    #[must_use]
+    pub fn with_local_vectors(mut self, enabled: bool) -> Self {
+        self.local_vectors = enabled;
         self
     }
 
@@ -250,13 +259,31 @@ impl Pipeline {
                 Embed
             }
             Embed => {
-                embed_paper(
-                    self.embedder.as_ref(),
-                    &self.passages,
-                    paper,
-                    &self.embed_config,
-                )
-                .await?;
+                if self.local_vectors {
+                    let result = embed_paper_local(
+                        self.embedder.as_ref(),
+                        &self.passages,
+                        paper,
+                        &self.embed_config,
+                    )
+                    .await;
+                    // The text index remains available while the optional local server is offline.
+                    if let Err(error) = result {
+                        if self.papers.get(paper).await?.status == domain::enums::PaperStatus::Ready
+                        {
+                            return Err(error);
+                        }
+                        tracing::warn!(paper_id = %paper, "Local embedding failed. Keyword indexing is available.");
+                    }
+                } else {
+                    embed_paper(
+                        self.embedder.as_ref(),
+                        &self.passages,
+                        paper,
+                        &self.embed_config,
+                    )
+                    .await?;
+                }
                 // A backfill job finishes after Embed, unlike first-time ingestion.
                 if self.papers.get(paper).await?.status == domain::enums::PaperStatus::Ready {
                     crate::connect::refresh_paper(self.papers.db(), paper, self.graph_limit)

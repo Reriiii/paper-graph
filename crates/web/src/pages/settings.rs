@@ -50,6 +50,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
         .is_local()
         .then_some(initial.models.local_port);
     let local_alias = initial.models.local_model.clone();
+    let local_embedding = initial.models.local_vector_model().map(str::to_owned);
     let answer = RwSignal::new(initial.models.answer_model);
     let utility = RwSignal::new(initial.models.utility_model);
     let limit = RwSignal::new(initial.budget.monthly_limit_usd.to_string());
@@ -104,7 +105,11 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                 </p>
             })}
             {if local_port.is_some() {
-                view! { <p>"Model "{local_alias}". Retrieval uses keywords."</p> }.into_any()
+                let retrieval = local_embedding.map_or_else(
+                    || "Keyword retrieval".to_owned(),
+                    |model| format!("Hybrid retrieval · {model}"),
+                );
+                view! { <p>"Model "{local_alias}" · "{retrieval}</p> }.into_any()
             } else {
                 view! { <p>"Embedding model "{initial.models.embedding_model}" ("{initial.models.embedding_dimensions}" dimensions)"</p> }.into_any()
             }}

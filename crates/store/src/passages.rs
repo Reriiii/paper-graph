@@ -318,14 +318,30 @@ impl PassageRepo {
         &self,
         paper: PaperId,
     ) -> Result<Vec<(PassageId, String)>, StoreError> {
+        self.missing_model_embeddings(paper, None).await
+    }
+
+    /// Lists body passages without a vector in the requested local namespace or legacy index.
+    ///
+    /// # Errors
+    /// Returns a storage error if the eligible passages cannot be read.
+    pub async fn missing_model_embeddings(
+        &self,
+        paper: PaperId,
+        local_model: Option<&str>,
+    ) -> Result<Vec<(PassageId, String)>, StoreError> {
+        let model = local_model.map(str::to_owned);
         self.db
             .call(move |db| {
                 let mut statement = db.prepare(
                     "SELECT id, text FROM passage
-                     WHERE paper_id = ?1 AND embedding IS NULL AND in_references = 0
+                     WHERE paper_id = ?1 AND in_references = 0 AND
+                        CASE WHEN ?2 IS NULL THEN embedding IS NULL ELSE NOT EXISTS (
+                            SELECT 1 FROM passage_local_vector WHERE passage_id = passage.id AND model = ?2
+                        ) END
                      ORDER BY ordinal",
                 )?;
-                let rows = statement.query_and_then([paper.get()], |row| {
+                let rows = statement.query_and_then(params![paper.get(), model], |row| {
                     Ok((
                         PassageId::new(read_column(row, "id")?),
                         read_column(row, "text")?,
@@ -334,6 +350,43 @@ impl PassageRepo {
                 rows.collect()
             })
             .await
+    }
+
+    /// Store vectors for the exact passage text that was embedded.
+    ///
+    /// # Errors
+    /// Returns a storage error if encoding or committing the batch fails.
+    pub async fn set_local_embeddings(
+        &self,
+        model: &str,
+        inputs: &[(PassageId, String)],
+        vectors: Vec<Vec<f32>>,
+    ) -> Result<(), StoreError> {
+        if inputs.len() != vectors.len() {
+            return Err(StoreError::Corrupt {
+                what: "Local embedding batch size mismatch".into(),
+            });
+        }
+        let model = model.to_owned();
+        let batch = inputs
+            .iter()
+            .zip(vectors)
+            .map(|((id, text), vector)| Ok((*id, text.clone(), embedding::encode(&vector)?)))
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        self.db.call(move |db| {
+            let tx = db.transaction()?;
+            {
+                let mut statement = tx.prepare(
+                    "INSERT OR REPLACE INTO passage_local_vector (passage_id, model, vector)
+                     SELECT id, ?1, ?2 FROM passage WHERE id = ?3 AND text = ?4 AND in_references = 0",
+                )?;
+                for (id, text, blob) in batch {
+                    statement.execute(params![model, blob, id.get(), text])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        }).await
     }
 
     /// Lists topic embeddings as (passage ID, paper ID, vector, reference flag).

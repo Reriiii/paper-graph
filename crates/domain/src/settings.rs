@@ -174,6 +174,22 @@ impl Settings {
                 "model alias must contain non-whitespace text",
             ));
         }
+        if self.models.local_embedding_model.trim().is_empty() {
+            errors.push(SettingsError::new(
+                "models.local_embedding_model",
+                "model alias must contain non-whitespace text",
+            ));
+        }
+        if self.models.is_local()
+            && self.models.local_embedding_port.is_some_and(|port| {
+                port == self.models.local_port || i64::from(port.get()) == self.server.port
+            })
+        {
+            errors.push(SettingsError::new(
+                "models.local_embedding_port",
+                "must differ from the generation and app ports",
+            ));
+        }
 
         for (model, price) in &self.prices {
             if model.trim().is_empty() {
@@ -263,6 +279,11 @@ pub struct ModelSettings {
     pub local_port: NonZeroU16,
     /// llama.cpp alias used for both answer and utility generation.
     pub local_model: String,
+    /// Optional llama.cpp embedding server port, enabled in local mode only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_embedding_port: Option<NonZeroU16>,
+    /// Alias of the local Qwen3-Embedding checkpoint.
+    pub local_embedding_model: String,
     /// OpenAI model used for answers.
     pub answer_model: String,
     /// OpenAI model used for other language tasks.
@@ -279,6 +300,8 @@ impl Default for ModelSettings {
             provider: ModelProvider::default(),
             local_port: NonZeroU16::MIN.saturating_add(8079),
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
+            local_embedding_port: None,
+            local_embedding_model: "qwen3-embedding-0.6b-q8".to_owned(),
             answer_model: DEFAULT_CHAT_MODEL.to_owned(),
             utility_model: DEFAULT_CHAT_MODEL.to_owned(),
             embedding_model: DEFAULT_EMBEDDING_MODEL.to_owned(),
@@ -291,6 +314,12 @@ impl ModelSettings {
     /// Whether the local provider is active.
     pub fn is_local(&self) -> bool {
         self.provider == ModelProvider::LlamaCpp
+    }
+
+    /// The vector namespace active for local retrieval and ingestion.
+    pub fn local_vector_model(&self) -> Option<&str> {
+        (self.is_local() && self.local_embedding_port.is_some())
+            .then_some(self.local_embedding_model.as_str())
     }
 
     /// Model sent for the next answer.
@@ -443,6 +472,7 @@ mod tests {
                 "provider": "openai",
                 "local_port": 8080,
                 "local_model": "qwen2.5-7b-instruct-q4-k-m",
+                "local_embedding_model": "qwen3-embedding-0.6b-q8",
                 "answer_model": "gpt-6-luna",
                 "utility_model": "gpt-6-luna",
                 "embedding_model": "text-embedding-3-small",
