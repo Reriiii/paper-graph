@@ -7,10 +7,50 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use extract::pdf::{BlockKind, ExtractError, ExtractedDocument, Limits, extract_pdf};
+use extract::pdf::{
+    BlockKind, ExtractError, ExtractedDocument, Limits, extract_pdf, extract_pdf_window,
+};
 use extract::references::extract_references;
 
 const FIXTURE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/pdf");
+
+#[test]
+fn page_window_matches_original_blocks_and_clips_the_last_page() -> Result<(), ExtractError> {
+    let path = generated_fixture("valid-3pages.pdf");
+    let limits = Limits::default();
+    let full = extract_pdf(&path, &limits)?;
+    let window = extract_pdf_window(&path, &limits, None, 2..=4)?;
+    assert_eq!(window.page_count, full.page_count);
+    assert_eq!(
+        window.pages,
+        full.pages.into_iter().skip(1).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        extract_pdf_window(&path, &limits, None, 4..=4),
+        Err(ExtractError::InvalidPageWindow)
+    );
+    assert_eq!(
+        extract_pdf_window(&path, &limits, None, 1..=9),
+        Err(ExtractError::InvalidPageWindow)
+    );
+    Ok(())
+}
+
+#[test]
+fn sparse_window_is_reported_even_when_the_full_pdf_is_unindexable() -> Result<(), ExtractError> {
+    let path = generated_fixture("no-text-layer.pdf");
+    let limits = Limits::default();
+    assert_eq!(extract_pdf(&path, &limits), Err(ExtractError::NoText));
+    let window = extract_pdf_window(&path, &limits, None, 1..=1)?;
+    assert_eq!(
+        window
+            .pages
+            .first()
+            .map(|page| (page.number, page.blocks.len())),
+        Some((1, 0))
+    );
+    Ok(())
+}
 
 fn generated_fixture(name: &str) -> PathBuf {
     let path = Path::new(FIXTURE_ROOT).join("generated").join(name);

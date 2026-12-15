@@ -9,6 +9,7 @@ pub const OCR_ENABLED: bool = cfg!(feature = "ocr");
 
 use std::fs::File;
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -263,6 +264,9 @@ pub struct BlockRef {
 /// User-facing failure for a single source, safe to send over the worker protocol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Error)]
 pub enum ExtractError {
+    /// An inclusive page range was reversed, out of bounds, or too large.
+    #[error("The page window must start inside the PDF and contain between 1 and 8 pages.")]
+    InvalidPageWindow,
     /// The parent stopped the extraction process at its deadline.
     #[error("Processing this PDF took too long and was stopped.")]
     Timeout {
@@ -329,8 +333,38 @@ pub fn extract_pdf_with_ocr(
     limits: &Limits,
     ocr_model_dir: Option<&Path>,
 ) -> Result<ExtractedDocument, ExtractError> {
+    extract_pdf_selected(path, limits, ocr_model_dir, None)
+}
+
+/// Inspect up to eight consecutive pages, keeping original one-based page numbers.
+/// The last page is clipped to the document length. Empty pages are retained.
+///
+/// # Errors
+/// Returns the same resource and parsing errors as [extract_pdf], and
+/// [ExtractError::InvalidPageWindow] for an invalid selection.
+pub fn extract_pdf_window(
+    path: &Path,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+    window: RangeInclusive<u32>,
+) -> Result<ExtractedDocument, ExtractError> {
+    if *window.start() == 0 || window.is_empty() || window.end() - window.start() >= 8 {
+        return Err(ExtractError::InvalidPageWindow);
+    }
+    extract_pdf_selected(path, limits, ocr_model_dir, Some(window))
+}
+
+fn extract_pdf_selected(
+    path: &Path,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+    window: Option<RangeInclusive<u32>>,
+) -> Result<ExtractedDocument, ExtractError> {
     let bytes = read_pdf(path, limits.max_file_bytes)?;
-    catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits, ocr_model_dir))).map_err(|_| {
+    catch_unwind(AssertUnwindSafe(|| {
+        parse_pdf(bytes, limits, ocr_model_dir, window)
+    }))
+    .map_err(|_| {
         tracing::debug!("PDF parser panicked");
         ExtractError::Malformed
     })?
@@ -370,6 +404,7 @@ fn parse_pdf(
     bytes: Vec<u8>,
     limits: &Limits,
     ocr_model_dir: Option<&Path>,
+    window: Option<RangeInclusive<u32>>,
 ) -> Result<ExtractedDocument, ExtractError> {
     let pdf = PdfDocument::from_bytes(bytes).map_err(parser_error)?;
     if pdf.is_encrypted() {
@@ -383,6 +418,13 @@ fn parse_pdf(
         });
     }
     let page_count = u32::try_from(count).map_err(|_| ExtractError::Malformed)?;
+    let selected = match &window {
+        Some(range) if *range.start() <= page_count => {
+            *range.start()..=(*range.end()).min(page_count)
+        }
+        Some(_) => return Err(ExtractError::InvalidPageWindow),
+        None => 1..=page_count,
+    };
     let mut pages = Vec::new();
     let mut remaining = limits.max_text_bytes;
     let mut blocks_left = MAX_BLOCKS;
@@ -393,7 +435,7 @@ fn parse_pdf(
     let mut ocr = ocr_model_dir.map(ocr::ScanOcr::new);
     #[cfg(not(feature = "ocr"))]
     let _ = ocr_model_dir;
-    for number in 1..=page_count {
+    for number in selected {
         let text = pdf
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
@@ -429,7 +471,7 @@ fn parse_pdf(
         }
         pages.push(ExtractedPage { number, blocks });
     }
-    if needed != 0 {
+    if window.is_none() && needed != 0 {
         return Err(ExtractError::NoText);
     }
     let reference_start = last_reference_heading(&pages);
@@ -812,7 +854,7 @@ mod tests {
             .ok_or("missing root")?;
         let info = b"/Info << /Title <FEFF004103A9> /Author (Ada) /CreationDate (D:20240501) >> ";
         bytes.splice(at..at, info.iter().copied());
-        let doc = parse_pdf(bytes, &Limits::default(), None)?;
+        let doc = parse_pdf(bytes, &Limits::default(), None, None)?;
         assert_eq!(doc.info.title.as_deref(), Some("AΩ"));
         assert_eq!(doc.info.author.as_deref(), Some("Ada"));
         assert_eq!(doc.info.year, Some(2024));

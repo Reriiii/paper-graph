@@ -3,6 +3,7 @@
 use std::{
     ffi::OsString,
     io::{self, Write},
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     process::{ExitCode, Stdio},
     time::{Duration, Instant},
@@ -14,7 +15,9 @@ use tokio::{
     time,
 };
 
-use crate::pdf::{ExtractError, ExtractedDocument, Limits, extract_pdf_with_ocr};
+use crate::pdf::{
+    ExtractError, ExtractedDocument, Limits, extract_pdf_window, extract_pdf_with_ocr,
+};
 use crate::preview::MAX_QUOTE_CHARS;
 pub use crate::preview::run_preview_child;
 
@@ -44,7 +47,21 @@ pub fn run_extract_child_with_ocr(
     model_dir: Option<&Path>,
     out: &mut impl Write,
 ) -> ExitCode {
-    let result: ChildOutput = extract_pdf_with_ocr(path, limits, model_dir);
+    write_result(extract_pdf_with_ocr(path, limits, model_dir), out)
+}
+
+/// Write one isolated response for an inclusive, one-based window.
+pub fn run_extract_window_child(
+    path: &Path,
+    limits: &Limits,
+    model_dir: Option<&Path>,
+    window: RangeInclusive<u32>,
+    out: &mut impl Write,
+) -> ExitCode {
+    write_result(extract_pdf_window(path, limits, model_dir, window), out)
+}
+
+fn write_result(result: ChildOutput, out: &mut impl Write) -> ExitCode {
     if serde_json::to_writer(&mut *out, &result).is_ok() && out.flush().is_ok() {
         ExitCode::SUCCESS
     } else {
@@ -114,6 +131,41 @@ pub async fn extract_isolated(
     path: &Path,
     limits: &Limits,
     timeout: Duration,
+) -> ChildOutput {
+    extract_selected(cmd, path, limits, timeout, None).await
+}
+
+/// Run the window worker with the same deadline and output limits as full extraction.
+/// The command must be an executable that supports the extract-window subcommand.
+pub async fn extract_window_isolated(
+    program: PathBuf,
+    path: &Path,
+    limits: &Limits,
+    timeout: Duration,
+    window: RangeInclusive<u32>,
+    model_dir: Option<&Path>,
+) -> ChildOutput {
+    if *window.start() == 0 || window.is_empty() || window.end() - window.start() >= 8 {
+        return Err(ExtractError::InvalidPageWindow);
+    }
+    let cmd = ChildCommand {
+        program,
+        leading_args: vec![
+            "extract-window".into(),
+            window.start().to_string().into(),
+            window.end().to_string().into(),
+            model_dir.map_or_else(|| "-".into(), |path| path.as_os_str().to_owned()),
+        ],
+    };
+    extract_selected(cmd, path, limits, timeout, Some(window)).await
+}
+
+async fn extract_selected(
+    cmd: ChildCommand,
+    path: &Path,
+    limits: &Limits,
+    timeout: Duration,
+    window: Option<RangeInclusive<u32>>,
 ) -> ChildOutput {
     let start = Instant::now();
     let mut command = isolated_command(cmd.program);
@@ -186,7 +238,7 @@ pub async fn extract_isolated(
     }
     // Decoding a full envelope can occupy a runtime thread for a long time.
     let limits = limits.clone();
-    tokio::task::spawn_blocking(move || decode_response(&bytes, &limits))
+    tokio::task::spawn_blocking(move || decode_response(&bytes, &limits, window))
         .await
         .map_err(|_| ExtractError::Crashed)?
 }
@@ -254,10 +306,18 @@ pub async fn preview_isolated(
     }
 }
 
-fn decode_response(bytes: &[u8], limits: &Limits) -> ChildOutput {
+fn decode_response(
+    bytes: &[u8],
+    limits: &Limits,
+    window: Option<RangeInclusive<u32>>,
+) -> ChildOutput {
     let doc =
         serde_json::from_slice::<ChildOutput>(bytes).map_err(|_| ExtractError::Malformed)??;
-    if doc.pages.len() > limits.max_pages || usize::try_from(doc.page_count) != Ok(doc.pages.len())
+    let expected = window.map_or(1..=doc.page_count, |range| {
+        *range.start()..=(*range.end()).min(doc.page_count)
+    });
+    if usize::try_from(doc.page_count).map_or(true, |total| total > limits.max_pages)
+        || doc.pages.iter().map(|page| page.number).ne(expected)
     {
         return Err(ExtractError::Malformed);
     }
@@ -285,12 +345,27 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(
-            decode_response(bytes, &limits),
+            decode_response(bytes, &limits, None),
             Err(ExtractError::TextTooLarge)
         );
         limits.max_pages = 0;
         assert_eq!(
-            decode_response(bytes, &limits),
+            decode_response(bytes, &limits, None),
+            Err(ExtractError::Malformed)
+        );
+    }
+
+    #[test]
+    fn window_envelope_requires_exact_original_page_numbers() {
+        let bytes = br#"{"Ok":{"page_count":3,"pages":[{"number":2,"blocks":[]},{"number":3,"blocks":[]}]}}"#;
+        let limits = Limits::default();
+        assert!(decode_response(bytes, &limits, Some(2..=4)).is_ok());
+        assert_eq!(
+            decode_response(bytes, &limits, Some(1..=2)),
+            Err(ExtractError::Malformed)
+        );
+        assert_eq!(
+            decode_response(bytes, &limits, None),
             Err(ExtractError::Malformed)
         );
     }
