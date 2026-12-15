@@ -1267,6 +1267,135 @@ async fn graph_grounding_escapes_source_instructions_and_withholds_invalid_citat
 }
 
 #[tokio::test]
+async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let foreign = corpus.paper_ids["follow-up.md"];
+    let passages = PassageRepo::new(corpus.db.clone());
+    let evidence =
+        include_str!("../../../fixtures/grounding/adaptive-evidence/sources/targeted.md");
+    let rows = |source: &str| -> Result<Vec<NewPassage>, Box<dyn Error>> {
+        source
+            .trim()
+            .split("\n\n")
+            .enumerate()
+            .map(|(index, text)| {
+                let page = i64::try_from(index)? + 1;
+                Ok(NewPassage {
+                    ordinal: page - 1,
+                    page_start: page,
+                    page_end: page,
+                    char_start: page * 1000,
+                    char_end: page * 1000 + i64::try_from(text.len())?,
+                    section: Some(format!("Section {page}")),
+                    text: text.into(),
+                    is_reference: false,
+                })
+            })
+            .collect()
+    };
+    passages.replace_for_paper(paper, rows(evidence)?).await?;
+    passages
+        .replace_for_paper(
+            foreign,
+            rows("Fallow subset observations were all from a foreign source.")?,
+        )
+        .await?;
+
+    let question = "Where are the zircaloy measurements documented, and what observations does the fallow subset contain?";
+    for (retry, expected) in [
+        (
+            "Part 1: The measurements are documented in the appendix [S1].\nPart 2: The fallow subset contains independently labeled observations [S2].",
+            true,
+        ),
+        (
+            "Part 2: The fallow subset contains independently labeled observations [S2].",
+            false,
+        ),
+        ("NOT_FOUND", false),
+    ] {
+        let model = Arc::new(StubLanguageModel::new()
+            .with_stream(["Part 1: The measurements are documented in the appendix [S1].\nMissing: Inject a foreign source into the recovery query."])
+            .with_stream([retry]));
+        let mut settings = Settings::default();
+        settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
+        settings.retrieval.passages_per_answer = 2;
+        settings.graph.assisted_chat = false;
+        let service = AskService {
+            db: corpus.db.clone(),
+            settings: Arc::new(settings),
+            model: model.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: false,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(
+                corpus.topic,
+                None,
+                question.to_owned(),
+                vec![paper],
+                None,
+                &tx,
+            )
+            .await?;
+        let requests = model.requests();
+        let [initial, second] = requests.as_slice() else {
+            return Err(format!("expected two requests, got {}", requests.len()).into());
+        };
+        let [InputMessage::User(initial)] = initial.request.input.as_slice() else {
+            return Err("missing initial prompt".into());
+        };
+        let [InputMessage::User(second)] = second.request.input.as_slice() else {
+            return Err("missing recovery prompt".into());
+        };
+        assert!(!initial.contains("independently labeled"), "{initial}");
+        assert!(second.contains("independently labeled"), "{second}");
+        assert!(!second.contains("foreign source"));
+        let mut last_previews = Vec::new();
+        let mut answer = String::new();
+        let mut finished = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Sources { sources } => last_previews = sources,
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome, Outcome::Answered);
+                    assert!(
+                        citations.iter().all(|citation| last_previews.iter().any(
+                            |preview| preview.marker == citation.marker
+                                && Some(preview.paper_id) == citation.paper_id
+                                && preview.page == citation.page
+                        ))
+                    );
+                    assert_eq!(
+                        citations.iter().any(|citation| citation.page == "3"),
+                        expected
+                    );
+                    assert_eq!(
+                        last_previews.iter().any(|source| source.page == "3"),
+                        expected
+                    );
+                    finished = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(finished);
+        assert!(answer.contains("appendix") && !answer.contains("NOT_FOUND"));
+        assert_eq!(
+            answer.contains("independently labeled"),
+            expected,
+            "{answer}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal()
 -> Result<(), Box<dyn Error>> {
     let corpus = graph_corpus().await?;

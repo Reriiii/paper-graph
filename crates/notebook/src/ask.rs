@@ -6,7 +6,7 @@ use crate::{
     validate::{REFUSAL, ValidatedAnswer, is_model_refusal},
 };
 use domain::{
-    dto::AnswerEvent,
+    dto::{AnswerEvent, SourceRef},
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
     ids::{ConversationId, PaperId, TopicId},
@@ -53,6 +53,12 @@ struct AnswerChecks {
     requested_difference: bool,
     expected_parts: usize,
     purpose: Option<&'static str>,
+}
+
+struct PartialAnswer {
+    answer: ValidatedAnswer,
+    missing: Vec<usize>,
+    previews: Vec<SourceRef>,
 }
 
 fn retrieval_error(error: SearchError) -> AppError {
@@ -509,6 +515,7 @@ impl AskService {
             })
             .collect();
         let mut recovered = false;
+        let mut first_partial: Option<PartialAnswer> = None;
         loop {
             let hits = match retrieval.as_ref().map(|result| &result.retrieval) {
                 Some(Retrieval::Hits { passages, .. }) => passages.as_slice(),
@@ -517,8 +524,8 @@ impl AskService {
             };
             let sources = AnswerSources::new(hits);
             let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
-            let (answer, retry) = if sources.passages.is_empty() {
-                (ValidatedAnswer::not_found(), true)
+            let attempt = if sources.passages.is_empty() {
+                Ok((ValidatedAnswer::not_found(), true, Vec::new()))
             } else {
                 emit(
                     tx,
@@ -532,7 +539,6 @@ impl AskService {
                 {
                     return Ok((answer, checks.buffered));
                 }
-                self.check_budget().await?;
                 let context = CallContext {
                     topic_id: Some(topic),
                     model: self.settings.models.answer().to_owned(),
@@ -564,9 +570,66 @@ impl AskService {
                 if checks.requested_difference {
                     request.instructions.push_str(" The requested count difference could not be verified from labelled rows. Report any available count evidence as separate verbatim quotations and mark the difference as missing.");
                 }
-                self.generate_answer(&sources, request, &checks, tx).await?
+                match self.check_budget().await {
+                    Ok(()) => self.generate_answer(&sources, request, &checks, tx).await,
+                    Err(error) => Err(error),
+                }
             };
 
+            if let Some(partial) = first_partial.take() {
+                if let Ok((answer, _, missing)) = attempt
+                    && answer.outcome == Outcome::Answered
+                    && missing.len() < partial.missing.len()
+                    && missing.iter().all(|part| partial.missing.contains(part))
+                {
+                    return Ok((answer, checks.buffered));
+                }
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: partial.previews,
+                    },
+                )
+                .await?;
+                return Ok((partial.answer, checks.buffered));
+            }
+            let (answer, retry, missing) = attempt?;
+            if !recovered
+                && checks.buffered
+                && checks.compared.is_none()
+                && answer.outcome == Outcome::Answered
+                && !missing.is_empty()
+                && missing.len() < checks.expected_parts
+            {
+                let cited = answer
+                    .citations
+                    .iter()
+                    .filter_map(|citation| citation.passage_id)
+                    .collect();
+                let new_hits = retriever
+                    .recover_parts(topic, scope, question, sources.passages, &cited, &missing)
+                    .await;
+                if let Ok(Some(passages)) = new_hits
+                    && AnswerSources::new(&passages)
+                        .passages
+                        .iter()
+                        .any(|hit| !previous.contains(&hit.passage_id))
+                {
+                    let previews = sources.previews();
+                    if let Some(result) = &mut retrieval {
+                        let degraded =
+                            matches!(result.retrieval, Retrieval::Hits { degraded: true, .. });
+                        result.retrieval = Retrieval::Hits { passages, degraded };
+                        first_partial = Some(PartialAnswer {
+                            answer,
+                            missing,
+                            previews,
+                        });
+                        recovered = true;
+                        continue;
+                    }
+                }
+            }
             if retry
                 && !recovered
                 && let Some(result) = &mut retrieval
@@ -604,7 +667,7 @@ impl AskService {
         request: GenerationRequest,
         checks: &AnswerChecks,
         tx: &Sender<AnswerEvent>,
-    ) -> Result<(ValidatedAnswer, bool), AppError> {
+    ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         let mut published = false;
@@ -630,14 +693,14 @@ impl AskService {
                     }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let mut answer = if checks.buffered {
+                    let (mut answer, missing) = if checks.buffered {
                         sources.validate_chat(
                             &text,
                             checks.requested_difference,
                             checks.expected_parts,
                         )?
                     } else {
-                        sources.validate(&text)?
+                        (sources.validate(&text)?, Vec::new())
                     };
                     if answer.outcome == Outcome::Answered {
                         if let Some(instructions) = checks.purpose {
@@ -664,7 +727,7 @@ impl AskService {
                     if !published && !checks.buffered && answer.outcome == Outcome::Answered {
                         emit(tx, AnswerEvent::Delta { text }).await?;
                     }
-                    return Ok((answer, retry));
+                    return Ok((answer, retry, missing));
                 }
                 TextEvent::Completed(_) => break,
             }

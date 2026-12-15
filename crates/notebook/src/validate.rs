@@ -71,7 +71,7 @@ impl AnswerSources<'_> {
         output: &str,
         requested_difference: bool,
         expected_parts: usize,
-    ) -> Result<ValidatedAnswer, domain::error::AppError> {
+    ) -> Result<(ValidatedAnswer, Vec<usize>), domain::error::AppError> {
         let mut published = ValidatedAnswer::not_found();
         let mut incomplete = requested_difference;
         let mut covered_parts = vec![false; expected_parts];
@@ -140,7 +140,16 @@ impl AnswerSources<'_> {
                 "\n\nSome parts of the question could not be verified in the available passages.",
             );
         }
-        Ok(published)
+        let missing = if expected_parts > 1 {
+            covered_parts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, covered)| (!covered).then_some(index))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok((published, missing))
     }
 
     fn check_claim(&self, claim: &str) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {

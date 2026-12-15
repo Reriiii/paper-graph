@@ -21,6 +21,87 @@ const QUERY_GLUE: &[&str] = &[
 ];
 
 impl Retriever {
+    /// Search only the original clauses whose answers lack validated citations.
+    /// Preserve cited passages ahead of newly retrieved candidates.
+    ///
+    /// # Errors
+    /// Returns a storage error when the scoped search fails.
+    pub async fn recover_parts(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        question: &str,
+        previous: &[RetrievedPassage],
+        cited: &HashSet<PassageId>,
+        missing: &[usize],
+    ) -> Result<Option<Vec<RetrievedPassage>>, SearchError> {
+        let facets = question_facets(question);
+        let limit = self.config.top_n.min(SOURCE_LIMIT);
+        let mut selected: Vec<_> = previous
+            .iter()
+            .filter(|hit| cited.contains(&hit.passage_id))
+            .cloned()
+            .collect();
+        if limit <= selected.len() || selected.is_empty() || missing.is_empty() {
+            return Ok(None);
+        }
+        let queries: Vec<_> = missing
+            .iter()
+            .filter_map(|part| facets.get(*part))
+            .cloned()
+            .collect();
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let previous = previous.to_vec();
+        Ok(self
+            .db
+            .call(move |conn| {
+                let txn = conn.transaction()?;
+                let seen: HashSet<_> = previous.iter().map(|hit| hit.passage_id).collect();
+                let mut used: HashSet<_> = selected.iter().map(|hit| hit.passage_id).collect();
+                let mut added = false;
+                for words in queries {
+                    if selected.len() == limit {
+                        break;
+                    }
+                    let expression = match_expression(&words.join(" "));
+                    let hits = keyword_hits(&txn, &filter, &expression, CANDIDATES_PER_QUERY)?;
+                    let best = hits
+                        .into_iter()
+                        .filter(|hit| {
+                            !seen.contains(&hit.passage_id) && !used.contains(&hit.passage_id)
+                        })
+                        .filter_map(|hit| {
+                            let terms: HashSet<_> =
+                                terms(&hit.text).map(str::to_lowercase).collect();
+                            let overlap = words
+                                .iter()
+                                .filter(|word| terms.contains(*word))
+                                .collect::<HashSet<_>>()
+                                .len();
+                            (overlap >= words.len().min(2)).then_some((overlap, hit))
+                        })
+                        .max_by(|(a, lhs), (b, rhs)| {
+                            a.cmp(b).then_with(|| rhs.passage_id.cmp(&lhs.passage_id))
+                        });
+                    if let Some((_, hit)) = best {
+                        used.insert(hit.passage_id);
+                        selected.push(hit);
+                        added = true;
+                    }
+                }
+                txn.commit()?;
+                let remaining = limit.saturating_sub(selected.len());
+                selected.extend(
+                    previous
+                        .into_iter()
+                        .filter(|hit| used.insert(hit.passage_id))
+                        .take(remaining),
+                );
+                Ok(added.then_some(selected))
+            })
+            .await?)
+    }
+
     /// Enrich the initial results or assemble fresh evidence for one recovery attempt.
     /// Returns whether the set of evidence changed.
     ///

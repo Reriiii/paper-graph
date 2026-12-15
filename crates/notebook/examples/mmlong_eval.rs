@@ -58,6 +58,8 @@ struct Prediction {
     cited_pages: Vec<i64>,
     #[serde(default)]
     latency_ms: u128,
+    #[serde(default)]
+    source_batches: usize,
 }
 
 fn source_pdf(root: &Path, name: &str) -> Result<PathBuf, RunError> {
@@ -132,7 +134,7 @@ async fn run_document(
         let started = std::time::Instant::now();
         let result: Result<Prediction, RunError> = async {
             let (tx, mut rx) = mpsc::channel(64);
-            let (run, (answer, sources, terminal)) = tokio::join!(
+            let (run, (answer, sources, terminal, source_batches)) = tokio::join!(
                 async {
                     let result = service
                         .run(topic, None, question.question, vec![id], None, &tx)
@@ -143,12 +145,14 @@ async fn run_document(
                 async {
                     let mut answer = String::new();
                     let mut retrieved = Vec::new();
+                    let mut source_batches = 0;
                     let mut terminal = None;
                     while let Some(event) = rx.recv().await {
                         match event {
                             AnswerEvent::Delta { text } => answer.push_str(&text),
                             AnswerEvent::Sources { sources } => {
-                                retrieved = sources.into_iter().map(|source| source.page).collect()
+                                source_batches += 1;
+                                retrieved = sources.into_iter().map(|source| source.page).collect();
                             }
                             AnswerEvent::Completed {
                                 outcome, citations, ..
@@ -156,7 +160,7 @@ async fn run_document(
                             _ => {}
                         }
                     }
-                    (answer, retrieved, terminal)
+                    (answer, retrieved, terminal, source_batches)
                 }
             );
             run?;
@@ -180,6 +184,7 @@ async fn run_document(
             Ok(Prediction {
                 index,
                 latency_ms: started.elapsed().as_millis(),
+                source_batches,
                 outcome,
                 answer,
                 retrieved_pages: retrieved_pages.into_iter().collect(),
@@ -475,6 +480,7 @@ mod tests {
             retrieved_pages: vec![2],
             cited_pages: vec![],
             latency_ms: 0,
+            source_batches: 0,
         };
         let report = diagnostics(&BTreeSet::from([0, 1]), &[q.clone(), q], vec![row])?;
         assert_eq!(report["answerable_with_annotated_pages"], 2);
