@@ -6,7 +6,7 @@ use domain::{
     values::TopicName,
 };
 use extract::{
-    pdf::Limits,
+    pdf::{ExtractedDocument, Limits},
     subprocess::{ChildCommand, extract_isolated, run_extract_child},
 };
 
@@ -80,9 +80,15 @@ async fn run_document(
     questions: Vec<(usize, Question)>,
     documents: &Path,
     output: Arc<Mutex<fs::File>>,
+    supplied: Option<&Path>,
 ) -> Result<usize, RunError> {
     let path = source_pdf(documents, doc_id)?;
-    let paper = {
+    let paper = if let Some(file) = supplied {
+        let data = fs::File::open(file)?;
+        let document: Result<ExtractedDocument, extract::pdf::ExtractError> =
+            serde_json::from_reader(BufReader::new(data))?;
+        document?
+    } else {
         extract_isolated(
             ChildCommand::current()?,
             &path,
@@ -316,8 +322,8 @@ async fn main() -> Result<(), RunError> {
         serde_json::from_reader(BufReader::new(fs::File::open(root.join("samples.json"))?))?;
     let (cohort_file, run) = match args.as_slice() {
         [mode, cohort, predictions] if mode == "report" => (cohort, Err(predictions)),
-        [mode, cohort, run, ..] if mode == "local" || mode == "groq" => (cohort, Ok(run)),
-        _ => return Err("use report COHORT PREDICTIONS, local COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL, or groq COHORT RUN_DIR EMBED_PORT MAX_REQUESTS".into()),
+        [mode, cohort, run, ..] if matches!(mode.as_str(), "local" | "groq" | "local-extracted") => (cohort, Ok(run)),
+        _ => return Err("use report COHORT PREDICTIONS, local COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL, local-extracted COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL EXTRACTION_JSON, or groq COHORT RUN_DIR EMBED_PORT MAX_REQUESTS".into()),
     };
     let cohort: BTreeSet<usize> =
         serde_json::from_reader(BufReader::new(fs::File::open(cohort_file)?))?;
@@ -338,7 +344,16 @@ async fn main() -> Result<(), RunError> {
         }
         Ok(dir) => Path::new(dir),
     };
-    let (embed_port, model_name, model, groq) = match args.as_slice() {
+    let supplied = match args.as_slice() {
+        [mode, _, _, _, _, _, file] if mode == "local-extracted" => Some(Path::new(file)),
+        _ => None,
+    };
+    let normal_args = if supplied.is_some() {
+        &args[..args.len() - 1]
+    } else {
+        args.as_slice()
+    };
+    let (embed_port, model_name, model, groq) = match normal_args {
         [mode, _, _, embed_port, limit] if mode == "groq" => {
             let limit: std::num::NonZeroUsize = limit.parse()?;
             let client = Arc::new(Groq::new(&groq_key()?, limit.get())?);
@@ -349,12 +364,16 @@ async fn main() -> Result<(), RunError> {
                 Some((client, limit.get())),
             )
         }
-        [mode, _, _, embed_port, port, name] if mode == "local" => (
-            embed_port,
-            name.clone(),
-            Arc::new(LocalLlama::new(port.parse()?)?) as Arc<dyn LanguageModel>,
-            None,
-        ),
+        [mode, _, _, embed_port, port, name]
+            if matches!(mode.as_str(), "local" | "local-extracted") =>
+        {
+            (
+                embed_port,
+                name.clone(),
+                Arc::new(LocalLlama::new(port.parse()?)?) as Arc<dyn LanguageModel>,
+                None,
+            )
+        }
         _ => return Err("invalid runner arguments".into()),
     };
     let embed_port = embed_port.parse()?;
@@ -371,7 +390,8 @@ async fn main() -> Result<(), RunError> {
         serde_json::to_vec_pretty(&serde_json::json!({
             "provider": args.first(), "model": model_name, "cohort": cohort,
             "embedding_model": settings.models.local_embedding_model,
-            "embedding_port": embed_port, "groq_limit": groq.as_ref().map(|(_, limit)| limit)
+            "embedding_port": embed_port, "groq_limit": groq.as_ref().map(|(_, limit)| limit),
+            "supplied_extraction": supplied
         }))?,
     )?;
     let db = Db::open(&run_dir.join("run.sqlite"))?;
@@ -395,6 +415,9 @@ async fn main() -> Result<(), RunError> {
             .or_default()
             .push((index, question.clone()));
     }
+    if supplied.is_some() && docs.len() != 1 {
+        return Err("local-extracted requires a cohort from a single document".into());
+    }
     for (doc, selected) in docs {
         if let Err(error) = run_document(
             service.clone(),
@@ -403,6 +426,7 @@ async fn main() -> Result<(), RunError> {
             selected,
             &root.join("documents"),
             output.clone(),
+            supplied,
         )
         .await
         {

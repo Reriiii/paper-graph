@@ -1,5 +1,6 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
 use crate::{
+    chart_answer::country_max_condition,
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
     validate::{REFUSAL, ValidatedAnswer, is_model_refusal},
@@ -423,6 +424,25 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        if purpose.is_none()
+            && let Some(condition) = country_max_condition(question)
+        {
+            let rows = retriever
+                .chart_series(topic, scope)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            let sources = AnswerSources::new(&rows);
+            if let Some(answer) = sources.country_chart_max(&condition)? {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+        }
         if purpose.is_none()
             && let Some((metric, operands)) = count_operands(question)
         {

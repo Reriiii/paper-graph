@@ -1,5 +1,7 @@
 //! Page-preserving PDF extraction for the isolated ingestion worker.
 
+#[cfg(feature = "ocr")]
+mod chart;
 pub(crate) mod layout;
 #[cfg(feature = "ocr")]
 mod ocr;
@@ -271,6 +273,8 @@ pub enum BlockKind {
     },
     /// One extracted table row with its column labels.
     TableRow,
+    /// Printed values read from a single chart series.
+    ChartSeries,
     /// Text recovered from one region of an original embedded image.
     OcrRegion {
         /// Zero-based image position in the source page's paint order.
@@ -468,10 +472,13 @@ fn parse_pdf(
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
         #[cfg(feature = "ocr")]
-        let (text, regions) = ocr
+        let (text, regions, chart) = ocr
             .as_mut()
             .and_then(|ocr| ocr.recover(&pdf, (number - 1) as usize, &text, remaining))
-            .map_or_else(|| (text, Vec::new()), |page| (page.text, page.regions));
+            .map_or_else(
+                || (text, Vec::new(), Vec::new()),
+                |page| (page.text, page.regions, page.chart),
+            );
         remaining = remaining
             .checked_sub(text.len())
             .ok_or(ExtractError::TextTooLarge)?;
@@ -482,6 +489,8 @@ fn parse_pdf(
             .count();
         #[cfg(not(feature = "ocr"))]
         let regions = Vec::new();
+        #[cfg(not(feature = "ocr"))]
+        let chart: Vec<TextBlock> = Vec::new();
         let mut blocks = if regions.is_empty() {
             split_blocks(&text, &mut blocks_left)?
         } else {
@@ -490,6 +499,14 @@ fn parse_pdf(
                 .ok_or(ExtractError::TextTooLarge)?;
             regions
         };
+        for series in chart {
+            if blocks_left == 0 || series.text.len() > remaining {
+                break;
+            }
+            blocks_left -= 1;
+            remaining -= series.text.len();
+            blocks.push(series);
+        }
         // Keep the native text as evidence when a table cannot be reconstructed.
         if !blocks.iter().any(|block| {
             matches!(block.kind, BlockKind::Heading { .. }) && is_reference_title(&block.text)

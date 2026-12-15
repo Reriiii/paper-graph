@@ -27,6 +27,7 @@ pub(super) struct ScanOcr<'a> {
 pub(super) struct RecoveredPage {
     pub(super) text: String,
     pub(super) regions: Vec<TextBlock>,
+    pub(super) chart: Vec<TextBlock>,
 }
 
 impl<'a> ScanOcr<'a> {
@@ -102,9 +103,33 @@ impl<'a> ScanOcr<'a> {
         if text_bytes.saturating_add(regions.len().saturating_sub(1)) != recovered.len() {
             regions.clear();
         }
+        let rgb = raster.to_rgb8();
+        let chart = super::chart::recover(
+            &regions,
+            raster.width(),
+            raster.height(),
+            |x, y| rgb.get_pixel_checked(x, y).map_or([0; 3], |pixel| pixel.0),
+            |[left, top, right, bottom], numeric| {
+                if left >= right
+                    || top >= bottom
+                    || right > raster.width()
+                    || bottom > raster.height()
+                {
+                    return None;
+                }
+                let mut crop = raster.crop_imm(left, top, right - left, bottom - top);
+                if numeric {
+                    crop.invert();
+                    crop = crop.adjust_contrast(42.0);
+                }
+                let result = engine.recognizer().recognize(&crop).ok()?;
+                Some(result.text)
+            },
+        );
         Some(RecoveredPage {
             text: recovered,
             regions,
+            chart,
         })
     }
 }

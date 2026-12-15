@@ -112,7 +112,10 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
         previous_page = page.number;
         for (index, block) in page.blocks.iter().enumerate() {
             let heading = matches!(block.kind, BlockKind::Heading { .. });
-            let isolated = matches!(block.kind, BlockKind::Caption { .. } | BlockKind::TableRow);
+            let isolated = matches!(
+                block.kind,
+                BlockKind::Caption { .. } | BlockKind::TableRow | BlockKind::ChartSeries
+            );
             let position = (page.number, index);
             let reference = doc
                 .reference_start

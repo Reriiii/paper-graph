@@ -7,6 +7,7 @@
 
 pub mod analysis;
 pub mod ask;
+mod chart_answer;
 pub mod compare;
 mod count_difference;
 pub mod link_description;

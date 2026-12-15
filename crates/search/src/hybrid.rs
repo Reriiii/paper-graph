@@ -158,6 +158,25 @@ pub struct Retriever {
 }
 
 impl Retriever {
+    /// Read a bounded set of chart series within the selected sources.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped lookup fails.
+    pub async fn chart_series(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        self.db.call(move |conn| {
+            let sql = format!("SELECT c.* FROM ({CANDIDATES}) c WHERE c.page_start=c.page_end
+                AND c.text LIKE 'Chart: %' AND instr(c.text, char(10) || 'Series: ') > 0 ORDER BY c.id LIMIT 11");
+            let mut statement = conn.prepare(&sql)?;
+            let hits = statement.query_map(params![filter.topic, filter.paper_ids, filter.author, filter.min_year, filter.max_year], read_passage)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(if hits.len() > 10 { Vec::new() } else { hits })
+        }).await
+    }
     /// Fetch a bounded set of labelled operand rows for deterministic comparison.
     /// An overflowing candidate set is ambiguous and is returned as empty.
     ///
