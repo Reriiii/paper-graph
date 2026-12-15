@@ -11,6 +11,10 @@ workspace = true
 name = "benchmark_prepare"
 test = true
 
+[[example]]
+name = "mmlong_eval"
+test = true
+
 [dependencies]
 futures.workspace = true
 time.workspace = true
