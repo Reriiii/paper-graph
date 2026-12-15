@@ -204,6 +204,11 @@ pub(crate) fn is_count_comparison(question: &str) -> bool {
     CountQuestion::parse(question).is_some()
 }
 
+pub(crate) fn count_operands(question: &str) -> Option<(&str, [&str; 2])> {
+    let question = CountQuestion::parse(question)?;
+    Some((question.metric, [question.first, question.second]))
+}
+
 impl AnswerSources<'_> {
     pub(crate) fn verify_count_difference(&self, question: &str) -> Option<ValidatedAnswer> {
         let question = CountQuestion::parse(question)?;

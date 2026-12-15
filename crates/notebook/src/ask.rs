@@ -1,6 +1,6 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
 use crate::{
-    count_difference::is_count_comparison,
+    count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
     validate::{REFUSAL, ValidatedAnswer, is_model_refusal},
 };
@@ -423,6 +423,25 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        if purpose.is_none()
+            && let Some((metric, operands)) = count_operands(question)
+        {
+            let rows = retriever
+                .count_rows(topic, scope, metric, operands)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            let sources = AnswerSources::new(&rows);
+            if let Some(answer) = sources.verify_count_difference(question) {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+        }
         let mut retrieval = if purpose.is_none() {
             Some(
                 retriever

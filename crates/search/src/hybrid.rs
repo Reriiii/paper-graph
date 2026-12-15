@@ -158,6 +158,39 @@ pub struct Retriever {
 }
 
 impl Retriever {
+    /// Fetch a bounded set of labelled operand rows for deterministic comparison.
+    /// An overflowing candidate set is ambiguous and is returned as empty.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped passage search fails.
+    pub async fn count_rows(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        metric: &str,
+        operands: [&str; 2],
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let phrase = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+        if std::iter::once(metric)
+            .chain(operands)
+            .any(|part| part.len() > 100 || !part.chars().any(char::is_alphanumeric))
+        {
+            return Ok(Vec::new());
+        }
+        let expression = format!(
+            "{} AND ({} OR {})",
+            phrase(metric),
+            phrase(operands[0]),
+            phrase(operands[1])
+        );
+        self.db
+            .call(move |conn| {
+                let hits = labelled_keyword_hits(conn, &filter, &expression)?;
+                Ok(if hits.len() > 10 { Vec::new() } else { hits })
+            })
+            .await
+    }
     /// Create a retriever using the same embedding model as ingestion.
     #[must_use]
     pub fn new(db: Db, embedder: Arc<dyn Embedder>, config: RetrievalConfig) -> Self {
@@ -1090,6 +1123,32 @@ fn keyword_hits(
         .collect()
 }
 
+fn labelled_keyword_hits(
+    conn: &Connection,
+    filter: &CandidateFilter,
+    expression: &str,
+) -> rusqlite::Result<Vec<RetrievedPassage>> {
+    let sql = format!(
+        "SELECT c.* FROM ({CANDIDATES}) c JOIN passage_fts ON passage_fts.rowid=c.id
+         WHERE passage_fts MATCH ?6 AND c.page_start=c.page_end
+         AND c.text LIKE 'Table %' AND instr(c.text, char(10) || 'Dataset: ') > 0
+         ORDER BY bm25(passage_fts), c.id LIMIT 11"
+    );
+    conn.prepare(&sql)?
+        .query_map(
+            params![
+                filter.topic,
+                filter.paper_ids,
+                filter.author,
+                filter.min_year,
+                filter.max_year,
+                expression
+            ],
+            read_passage,
+        )?
+        .collect()
+}
+
 struct VectorHit {
     cosine: f32,
     passage: RetrievedPassage,
@@ -1297,6 +1356,29 @@ mod tests {
             Ok(())
         }).await?;
         Ok(Retriever::new(db, Arc::new(HashEmbedder), config))
+    }
+
+    #[tokio::test]
+    async fn count_rows_require_labelled_evidence_in_ready_scoped_sources() -> TestResult {
+        let search = fixture().await?;
+        search.db.call(|conn| {
+            for (id, paper, dataset) in [(7, 1, "Alpha"), (8, 2, "Beta"), (9, 3, "Beta"), (10, 4, "Beta")] {
+                let text = format!("Table 1: Comparison\nDataset: {dataset} | QA Pairs: 200");
+                conn.execute("INSERT INTO passage(id,paper_id,ordinal,page_start,page_end,char_start,char_end,section,text,in_references)
+                    VALUES (?1,?2,?1,5,5,0,?3,'Results',?4,0)", params![id,paper,text.len() as i64,text])?;
+            }
+            Ok(())
+        }).await?;
+        let hits = search
+            .count_rows(TOPIC, &[], "QA pairs", ["Alpha", "Beta"])
+            .await?;
+        assert_eq!(hits.len(), 2);
+        let hits = search
+            .count_rows(TOPIC, &[PaperId::new(1)], "QA pairs", ["Alpha", "Beta"])
+            .await?;
+        assert_eq!(hits.len(), 1);
+        assert!(hits.iter().all(|hit| hit.paper_id == PaperId::new(1)));
+        Ok(())
     }
 
     #[tokio::test]
