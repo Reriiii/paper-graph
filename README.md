@@ -54,6 +54,12 @@ On Windows the default data directory is `%APPDATA%\paper-graph\`. It holds `pap
 
 In OpenAI mode, OpenAI receives the text needed for enabled model operations. With llama.cpp, generation stays on the local machine. The [local vector retrieval guide](specs/006-local-vector-retrieval/quickstart.md) explains how to enable hybrid search with Qwen embeddings. DOI and arXiv imports contact scholarly services and download available PDFs from their resolved hosts. Use **Settings** to check model availability and review usage and the monthly spending limit.
 
+## Document QA benchmark
+
+[MMLongBench-Doc](https://github.com/mayubo2333/MMLongBench-Doc) is Paper Graph’s primary benchmark for optimizing document QA. The reference snapshot is upstream revision `d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384`, with 1,082 questions across 135 PDFs. Use the full snapshot for headline Accuracy and F1, and keep every question in the denominator when a PDF cannot be processed.
+
+For development comparisons, report document coverage, evidence-page retrieval, and answer accuracy by evidence type alongside the headline scores. Label matched subsets and tests that supply annotated evidence pages as diagnostics. QASPER and ScholarQABench are secondary benchmarks for single-paper text QA and cross-paper synthesis.
+
 ## Development
 
 Run `cargo xtask check` for fixture generation, formatting, Clippy, workspace tests, and server and WebAssembly checks. Use `cargo xtask perf` for synthetic search and graph benchmarks.
