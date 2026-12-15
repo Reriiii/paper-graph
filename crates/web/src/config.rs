@@ -26,6 +26,9 @@ const DEFAULT_CONFIG: &str = r#"# Local settings for paper-graph.
 port = 7878 # The HTTP server listens on 127.0.0.1.
 
 [models]
+provider = "openai" # Use "llama_cpp" for local inference without OpenAI calls.
+local_port = 8080
+local_model = "qwen2.5-7b-instruct-q4-k-m"
 answer_model = "gpt-6-luna"
 utility_model = "gpt-6-luna"
 embedding_model = "text-embedding-3-small"

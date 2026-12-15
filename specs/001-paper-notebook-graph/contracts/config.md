@@ -11,7 +11,7 @@ directory), **never** from the TOML, and are never logged or returned by any API
 
 | Env var | Required | Purpose |
 |---|---|---|
-| `OPENAI_API_KEY` | for Q&A, analysis, embeddings | OpenAI access (R5) |
+| `OPENAI_API_KEY` | in OpenAI mode | OpenAI access for Q&A, analysis, and embeddings |
 | `OPENALEX_API_KEY` | optional (recommended) | DOI metadata, references, open-access PDFs (R6) |
 
 ```toml
@@ -19,6 +19,9 @@ directory), **never** from the TOML, and are never logged or returned by any API
 port = 7878                 # bound to 127.0.0.1 only; there is no setting to bind elsewhere (FR-030)
 
 [models]                    # FR-034: change models without changing the product
+provider        = "openai"              # "llama_cpp" uses local generation and keyword search
+local_port      = 8080
+local_model     = "qwen2.5-7b-instruct-q4-k-m"
 answer_model    = "gpt-6-luna"           # cost-efficient default; verify with check_models
 utility_model   = "gpt-6-luna"
 embedding_model = "text-embedding-3-small"
@@ -49,9 +52,11 @@ similar_top_k = 5           # FR-016
 default_similarity_threshold = 0.55
 ```
 
-The built-in Ask models use the [OpenAI catalog's standard rates](https://developers.openai.com/api/docs/models)
+In OpenAI mode, the built-in Ask models use the [OpenAI catalog's standard rates](https://developers.openai.com/api/docs/models)
 when a model has no entry in `[prices]`. Add an entry to override its rate. The picker applies to
 the next question and keeps the configured answer model as the default.
+
+Local mode uses the configured llama.cpp alias for answers and analysis. Both providers retain their settings when you switch. Restart the app to change the active provider. See the [local model guide](../../005-local-qwen-provider/quickstart.md).
 
 Validation on start-up: unknown keys → warning; invalid values → refuse to start, with a message
 naming the key. A missing `OPENAI_API_KEY` doesn't stop start-up: library, keyword search and

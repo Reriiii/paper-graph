@@ -1,4 +1,4 @@
-﻿# Implementation plan
+# Implementation plan
 
 ## Constitution check
 
@@ -6,7 +6,7 @@ Use Rust for application code, retain separate prompt channels and stored source
 
 ## Design
 
-- Add an optional models.local_port and use the existing answer and utility model names as llama.cpp aliases. Local inference bypasses paid budget and embedding calls. Retain the existing OpenAI configuration path for workspaces that choose it.
+- Add models.provider, models.local_port and models.local_model. Keep the OpenAI model fields, prices and credentials independent of the llama.cpp alias. Local inference bypasses paid budget and embedding calls. Retain the existing OpenAI configuration path for workspaces that choose it.
 - Add a LanguageModel implementation for the pinned llama.cpp Responses API. Decode only fields used by the app, handle streaming completion and errors, and request constrained JSON for utility calls.
 - Route the local mode through regular Chat and analysis, including the Release 1 retrieval enhancements. Hide cloud model overrides and prerequisites while local mode is selected.
 - Use the same verified Qwen Q4_K_M weights with partial Vulkan offload on this Windows machine. Run an offline-scored QASPER pilot on a small deterministic slice of the archived index.

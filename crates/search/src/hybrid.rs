@@ -40,6 +40,8 @@ pub struct RetrievalConfig {
     pub refusal_threshold: f64,
     /// Model used to embed the indexed passages and query.
     pub embedding_model: String,
+    /// Search only the text index when the workspace runs without embeddings.
+    pub keyword_only: bool,
 }
 
 impl From<&Settings> for RetrievalConfig {
@@ -51,6 +53,7 @@ impl From<&Settings> for RetrievalConfig {
             top_n: usize::try_from(settings.retrieval.passages_per_answer).unwrap_or(10),
             refusal_threshold: settings.retrieval.refusal_threshold,
             embedding_model: settings.models.embedding_model.clone(),
+            keyword_only: settings.models.is_local(),
         }
     }
 }
@@ -198,14 +201,18 @@ impl Retriever {
         query: &str,
         use_graph: bool,
     ) -> Result<GraphRetrieval, SearchError> {
-        let vector = embed_query(
-            self.embedder.as_ref(),
-            topic,
-            &self.config.embedding_model,
-            query,
-        )
-        .await;
-        let degraded = vector.is_none();
+        let vector = if self.config.keyword_only {
+            None
+        } else {
+            embed_query(
+                self.embedder.as_ref(),
+                topic,
+                &self.config.embedding_model,
+                query,
+            )
+            .await
+        };
+        let degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
         let filter = CandidateFilter::new(topic, scope, None, None);
         let expression = match_expression(query);

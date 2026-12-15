@@ -149,14 +149,30 @@ json_server! {
     "check_models" {
         let app=state()?;
         let s=app.current_settings().await?;
-        let (models,message)=if app.openai_key_configured{
+        let local = s.models.is_local();
+        let (models,message)=if app.openai_key_configured || local {
             match app.model.list_models().await{
-                Ok(models)=>(models,None),
-                Err(_)=>(vec![],Some("Could not check model availability.".into())),
+                Ok(models)=>{
+                    let message=local.then(|| {
+                    if models.iter().any(|model| model.id == s.models.answer())
+                        && models.iter().any(|model| model.id == s.models.utility())
+                    {
+                        "Local answer and utility models are available. Retrieval uses keywords.".into()
+                    } else {
+                        "A configured model alias is missing from llama.cpp.".into()
+                    }
+                    });
+                    (models,message)
+                },
+                Err(_)=>(vec![],Some(if local {
+                    "Could not reach llama.cpp on the configured port."
+                } else {
+                    "Could not check model availability."
+                }.into())),
             }
         }else{(vec![],Some("OpenAI key not configured.".into()))};
         let available=|id:&str|models.iter().any(|m|m.id==id);
-        Ok(ModelCheck{answer_model_ok:available(&s.models.answer_model),utility_model_ok:available(&s.models.utility_model),
+        Ok(ModelCheck{answer_model_ok:available(s.models.answer()),utility_model_ok:available(s.models.utility()),
         embedding_model_ok:available(&s.models.embedding_model),message})
     }
 }

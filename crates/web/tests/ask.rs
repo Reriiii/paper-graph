@@ -6,6 +6,7 @@ use domain::{
     enums::{AnswerFlag, MetadataSource, Outcome, PaperStatus},
     error::AppError,
     ids::{PaperId, TopicId},
+    settings::ModelProvider,
     values::TopicName,
 };
 use llm::{stub::StubLanguageModel, traits::InputMessage};
@@ -63,6 +64,51 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?)
+}
+
+#[tokio::test]
+async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() -> TestResult {
+    let app = TestApp::builder()
+        .settings(|settings| settings.models.provider = ModelProvider::LlamaCpp)
+        .openai_key_configured(false)
+        .stub_model(
+            StubLanguageModel::new().with_stream(["The source discusses a solar flare [S1]."]),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let answer = events(
+        &app,
+        json!({
+            "topic_id": topic, "question": "What does the solar flare source discuss?",
+            "model": "gpt-6.2-sol", "scope_paper_ids": [paper]
+        }),
+    )
+    .await?;
+    assert!(answer.iter().any(|event| matches!(event, AnswerEvent::Completed { outcome: Outcome::Answered, citations, .. } if citations.len() == 1)));
+    let calls = app.stub_model.requests();
+    let [call] = calls.as_slice() else {
+        return Err("expected one local generation".into());
+    };
+    assert_eq!(call.request.context.model, "qwen2.5-7b-instruct-q4-k-m");
+    assert_eq!(app.state.settings.models.answer_model, "gpt-6-luna");
+
+    let refusal = events(
+        &app,
+        json!({
+            "topic_id": topic, "question": "Quasicrystal stoichiometry?",
+            "scope_paper_ids": [paper]
+        }),
+    )
+    .await?;
+    assert!(refusal.iter().any(|event| matches!(
+        event,
+        AnswerEvent::Completed {
+            outcome: Outcome::NotFound,
+            ..
+        }
+    )));
+    assert_eq!(app.stub_model.requests().len(), 1);
+    Ok(())
 }
 
 #[tokio::test]

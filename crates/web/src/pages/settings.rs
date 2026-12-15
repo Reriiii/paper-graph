@@ -45,6 +45,11 @@ fn availability(ok: bool) -> &'static str {
 
 #[component]
 fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
+    let local_port = initial
+        .models
+        .is_local()
+        .then_some(initial.models.local_port);
+    let local_alias = initial.models.local_model.clone();
     let answer = RwSignal::new(initial.models.answer_model);
     let utility = RwSignal::new(initial.models.utility_model);
     let limit = RwSignal::new(initial.budget.monthly_limit_usd.to_string());
@@ -84,27 +89,37 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
     view! {
         <section class="model-settings">
             <h2>"Models and limits"</h2>
+            <p>"Switch providers in " <code>"paper-graph.toml"</code> " and restart Paper Graph."</p>
             <p class="providers">
-                <span class:available=initial.openai_key_configured>"OpenAI key "{presence(initial.openai_key_configured)}</span>
+                {local_port.map_or_else(
+                    || view! { <span class:available=initial.openai_key_configured>"OpenAI key "{presence(initial.openai_key_configured)}</span> }.into_any(),
+                    |port| view! { <span>"Local llama.cpp on port "{port.to_string()}</span> }.into_any(),
+                )}
                 <span class:available=initial.openalex_key_configured>"OpenAlex key "{presence(initial.openalex_key_configured)}</span>
             </p>
-            {(!initial.openai_key_configured).then(|| view! {
+            {(local_port.is_none() && !initial.openai_key_configured).then(|| view! {
                 <p id="openai-setup" tabindex="-1">
                     "Set " <code>"OPENAI_API_KEY"</code> " in the " <code>".env"</code>
                     " file in the folder where you start Paper Graph, then restart the app."
                 </p>
             })}
-            <p>"Embedding model "{initial.models.embedding_model}" ("{initial.models.embedding_dimensions}" dimensions)"</p>
+            {if local_port.is_some() {
+                view! { <p>"Model "{local_alias}". Retrieval uses keywords."</p> }.into_any()
+            } else {
+                view! { <p>"Embedding model "{initial.models.embedding_model}" ("{initial.models.embedding_dimensions}" dimensions)"</p> }.into_any()
+            }}
             <button disabled=move ||check.pending().get() on:click=move |_|{check.dispatch(());}>"Check saved models"</button>
             <p role="status">{move ||check.value().get().map(|result|match result{
                 Ok(m)=>m.message.unwrap_or_else(||format!("Answer {} · Utility {} · Embeddings {}",availability(m.answer_model_ok),availability(m.utility_model_ok),availability(m.embedding_model_ok))),
                 Err(e)=>e.to_string()
             })}</p>
             <form on:submit=move |ev|{ev.prevent_default();save.dispatch(());}>
-                <label>"Answer model"<input required prop:value=move ||answer.get() on:input=move |ev|answer.set(event_target_value(&ev))/></label>
-                <label>"Utility model"<input required prop:value=move ||utility.get() on:input=move |ev|utility.set(event_target_value(&ev))/></label>
-                <p>"Set prices for new models in paper-graph.toml and restart before selecting them here."</p>
-                <label>"Monthly limit in USD (0 for unlimited)"<input required type="number" min=0 step="any" prop:value=move ||limit.get() on:input=move |ev|limit.set(event_target_value(&ev))/></label>
+                {local_port.is_none().then(|| view! {
+                    <label>"Answer model"<input required prop:value=move ||answer.get() on:input=move |ev|answer.set(event_target_value(&ev))/></label>
+                    <label>"Utility model"<input required prop:value=move ||utility.get() on:input=move |ev|utility.set(event_target_value(&ev))/></label>
+                    <p>"Set prices for new models in paper-graph.toml and restart before selecting them here."</p>
+                    <label>"Monthly limit in USD (0 for unlimited)"<input required type="number" min=0 step="any" prop:value=move ||limit.get() on:input=move |ev|limit.set(event_target_value(&ev))/></label>
+                })}
                 <label>"Similar neighbors per paper"<input required type="number" min=1 step=1 prop:value=move ||neighbors.get() on:input=move |ev|neighbors.set(event_target_value(&ev))/></label>
                 <label>"Similarity threshold for new topics"<input required type="number" min=0 max=1 step="any" prop:value=move ||threshold.get() on:input=move |ev|threshold.set(event_target_value(&ev))/></label>
                 <button type="submit" disabled=move ||save.pending().get()>"Save settings"</button>

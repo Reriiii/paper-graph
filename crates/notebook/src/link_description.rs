@@ -48,7 +48,7 @@ impl AskService {
             CallContext {
                 operation: UsageOperation::LinkDescription,
                 topic_id: Some(topic),
-                model: self.settings.models.utility_model.clone(),
+                model: self.settings.models.utility().to_owned(),
             },
             &[],
             question,

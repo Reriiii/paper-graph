@@ -109,6 +109,9 @@ fn retrieval_query<'a>(question: &'a str, history: &[Message]) -> Cow<'a, str> {
 impl AskService {
     /// Prevent an unavailable or over-budget request before asking for an embedding.
     pub async fn check_budget(&self) -> Result<(), AppError> {
+        if self.settings.models.is_local() {
+            return Ok(());
+        }
         if !self.key_configured {
             return Err(ModelError::MissingApiKey.into());
         }
@@ -480,7 +483,7 @@ impl AskService {
                 .await?;
                 let context = CallContext {
                     topic_id: Some(topic),
-                    model: self.settings.models.answer_model.clone(),
+                    model: self.settings.models.answer().to_owned(),
                     operation: if purpose.is_some() {
                         UsageOperation::Analysis
                     } else {

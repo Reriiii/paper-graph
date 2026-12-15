@@ -38,21 +38,21 @@ The diagram captures revision `9aa7e02`. Download the HTML and open it in a brow
 | [Search](crates/search) and [Notebook](crates/notebook) | FTS5 keyword search works locally. Hybrid retrieval combines keyword and vector results when embeddings are available. Chat retrieves within the selected scope, streams an answer, and validates its citations before saving. |
 | [Graph](crates/graph) | Matches bibliography entries to papers in the topic and derives similarity links from available vectors. Rebuilds preserve manual links and user overrides. |
 | [Store](crates/store) | SQLite holds papers, passages, embeddings, the FTS5 index, ingestion jobs, graph data, conversations, notes, citations, and usage. |
-| [LLM](crates/llm) | Wraps OpenAI generation and embeddings and records usage in the local workspace. |
+| [LLM](crates/llm) | Connects to local llama.cpp or OpenAI for generation. It also provides OpenAI embeddings and paid usage accounting. |
 
 ## Configuration and local data
 
-PDF reading, keyword search, and the existing graph work without an OpenAI key. Copy [`.env.example`](.env.example) to `.env` in the directory where you start the app, or set the variables in your environment. Environment variables take precedence.
+PDF reading, keyword search, and the existing graph work without an OpenAI key. To run Chat with local Qwen, follow the [llama.cpp setup and provider switching guide](specs/005-local-qwen-provider/quickstart.md). For cloud or scholarly services, copy [`.env.example`](.env.example) to `.env` in the directory where you start the app, or set the variables in your environment. Environment variables take precedence.
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENAI_API_KEY` | Chat, generated analyses, semantic search, and new similarity links |
+| `OPENAI_API_KEY` | Chat, generated analyses, semantic search, and new similarity links in OpenAI mode |
 | `OPENALEX_API_KEY` | Optional scholarly metadata, reference lookup, and open-access PDF discovery |
 | `PAPER_GRAPH_DATA_DIR` | Override the local workspace path |
 
 On Windows the default data directory is `%APPDATA%\paper-graph\`. It holds `paper-graph.db`, `paper-graph.toml`, original PDFs, and extracted text. The binary's `--data-dir <path>` flag overrides the environment variable.
 
-OpenAI receives the text needed for enabled model operations. DOI and arXiv imports contact scholarly services and download available PDFs from their resolved hosts. Use **Settings** to check model availability and review usage and the monthly spending limit.
+In OpenAI mode, OpenAI receives the text needed for enabled model operations. With llama.cpp, generation stays on the local machine and retrieval uses keywords. DOI and arXiv imports contact scholarly services and download available PDFs from their resolved hosts. Use **Settings** to check model availability and review usage and the monthly spending limit.
 
 ## Development
 

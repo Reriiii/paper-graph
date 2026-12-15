@@ -25,9 +25,10 @@ mod startup {
     use ingest::import::Importer;
     use leptos::config::get_configuration;
     use llm::{
+        local::LocalLlama,
         metered::{Metered, Pricing},
         openai::{OpenAi, install_crypto_provider},
-        traits::LanguageModel,
+        traits::{Embedder, LanguageModel},
     };
     use paper_graph_web::{
         config,
@@ -229,13 +230,27 @@ mod startup {
         let openai_api_key = secrets
             .openai_api_key()
             .filter(|key| !key.trim().is_empty());
-        let openai_key_configured = openai_api_key.is_some();
         let pricing = Pricing::from(&settings);
-        let client = Arc::new(Metered::new(
-            OpenAi::new(openai_api_key.map(str::to_owned)),
-            Arc::new(sink),
-            pricing.clone(),
-        ));
+        let openai_key_configured = openai_api_key.is_some();
+        let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) =
+            if settings.models.is_local() {
+                (
+                    Arc::new(LocalLlama::new(settings.models.local_port)?),
+                    Arc::new(OpenAi::new(None)),
+                )
+            } else {
+                let client = Arc::new(Metered::new(
+                    OpenAi::new(openai_api_key.map(str::to_owned)),
+                    Arc::new(sink),
+                    pricing.clone(),
+                ));
+                let embedder: Arc<dyn Embedder> = if openai_key_configured {
+                    client.clone()
+                } else {
+                    Arc::new(OpenAi::new(None))
+                };
+                (client, embedder)
+            };
 
         let mut leptos_options = get_configuration(None)?.leptos_options;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, u16::try_from(settings.server.port)?));
@@ -275,14 +290,8 @@ mod startup {
             jobs_wake: Arc::default(),
             importer: Arc::new(importer),
             db,
-            model: client.clone(),
-            embedder: if openai_key_configured {
-                client
-            } else {
-                // A credential-free client sends no requests and reports the missing key
-                // before the paid-call budget or pricing checks can fail ingestion.
-                Arc::new(OpenAi::new(None))
-            },
+            model,
+            embedder,
             settings: Arc::new(settings),
             data_dir,
             openai_key_configured,
@@ -293,8 +302,10 @@ mod startup {
         drop(secrets);
         let listener = TcpListener::bind(address).await?;
         runner.recover().await?;
-        if state.openai_key_configured {
+        if state.openai_key_configured && !state.settings.models.is_local() {
             runner.backfill_embeddings().await?;
+        }
+        if state.openai_key_configured || state.settings.models.is_local() {
             tokio::spawn(check_models(state.model.clone(), state.settings.clone()));
         }
 
@@ -319,17 +330,20 @@ mod startup {
 
     async fn check_models(model: Arc<dyn LanguageModel>, settings: Arc<Settings>) {
         let Ok(available) = model.list_models().await else {
-            tracing::warn!("Could not check OpenAI model availability");
+            tracing::warn!("Could not check model availability");
             return;
         };
         let models = &settings.models;
         for (role, name) in [
-            ("answer", &models.answer_model),
-            ("utility", &models.utility_model),
-            ("embedding", &models.embedding_model),
+            ("answer", models.answer()),
+            ("utility", models.utility()),
+            ("embedding", models.embedding_model.as_str()),
         ] {
-            if !available.iter().any(|model| &model.id == name) {
-                tracing::warn!(role, model = %name, "Configured model unavailable to this account");
+            if role == "embedding" && models.is_local() {
+                continue;
+            }
+            if !available.iter().any(|model| model.id == name) {
+                tracing::warn!(role, model = %name, "Configured model unavailable");
             }
         }
     }

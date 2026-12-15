@@ -1,12 +1,13 @@
 //! Settings for the local configuration file, with defaults and startup validation.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU16};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const DEFAULT_CHAT_MODEL: &str = "gpt-6-luna";
 const DEFAULT_EMBEDDING_MODEL: &str = "text-embedding-3-small";
+const DEFAULT_LOCAL_MODEL: &str = "qwen2.5-7b-instruct-q4-k-m";
 const DEFAULT_CHAT_PRICE: Price = Price {
     input: 0.10,
     output: 0.50,
@@ -120,6 +121,12 @@ impl Settings {
                 "must be between 1 and 65535",
             ));
         }
+        if self.models.is_local() && i64::from(self.models.local_port.get()) == self.server.port {
+            errors.push(SettingsError::new(
+                "models.local_port",
+                "must differ from the app port",
+            ));
+        }
 
         for (key, limit) in [
             (
@@ -154,12 +161,18 @@ impl Settings {
                     key,
                     "model name must contain non-whitespace text",
                 ));
-            } else if !self.prices.contains_key(name) {
+            } else if !self.models.is_local() && !self.prices.contains_key(name) {
                 errors.push(SettingsError::new(
                     key,
                     format!("missing price at prices.{name:?}"),
                 ));
             }
+        }
+        if self.models.local_model.trim().is_empty() {
+            errors.push(SettingsError::new(
+                "models.local_model",
+                "model alias must contain non-whitespace text",
+            ));
         }
 
         for (model, price) in &self.prices {
@@ -228,13 +241,31 @@ impl Default for ServerSettings {
     }
 }
 
+/// Backend used for generation and retrieval.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelProvider {
+    /// OpenAI generation and embeddings.
+    #[default]
+    #[serde(rename = "openai")]
+    OpenAi,
+    /// Local llama.cpp generation and keyword retrieval.
+    LlamaCpp,
+}
+
 /// Model names and embedding dimensions.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSettings {
-    /// Model used for answers.
+    /// Active backend. Both providers retain their own configuration.
+    pub provider: ModelProvider,
+    /// Loopback port for llama.cpp.
+    pub local_port: NonZeroU16,
+    /// llama.cpp alias used for both answer and utility generation.
+    pub local_model: String,
+    /// OpenAI model used for answers.
     pub answer_model: String,
-    /// Model used for other language tasks.
+    /// OpenAI model used for other language tasks.
     pub utility_model: String,
     /// Model used to produce embeddings.
     pub embedding_model: String,
@@ -245,10 +276,38 @@ pub struct ModelSettings {
 impl Default for ModelSettings {
     fn default() -> Self {
         Self {
+            provider: ModelProvider::default(),
+            local_port: NonZeroU16::MIN.saturating_add(8079),
+            local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             answer_model: DEFAULT_CHAT_MODEL.to_owned(),
             utility_model: DEFAULT_CHAT_MODEL.to_owned(),
             embedding_model: DEFAULT_EMBEDDING_MODEL.to_owned(),
             embedding_dimensions: 512,
+        }
+    }
+}
+
+impl ModelSettings {
+    /// Whether the local provider is active.
+    pub fn is_local(&self) -> bool {
+        self.provider == ModelProvider::LlamaCpp
+    }
+
+    /// Model sent for the next answer.
+    pub fn answer(&self) -> &str {
+        if self.is_local() {
+            &self.local_model
+        } else {
+            &self.answer_model
+        }
+    }
+
+    /// Model sent for the next utility request.
+    pub fn utility(&self) -> &str {
+        if self.is_local() {
+            &self.local_model
+        } else {
+            &self.utility_model
         }
     }
 }
@@ -381,6 +440,9 @@ mod tests {
         let contract = json!({
             "server": {"port": 7878},
             "models": {
+                "provider": "openai",
+                "local_port": 8080,
+                "local_model": "qwen2.5-7b-instruct-q4-k-m",
                 "answer_model": "gpt-6-luna",
                 "utility_model": "gpt-6-luna",
                 "embedding_model": "text-embedding-3-small",

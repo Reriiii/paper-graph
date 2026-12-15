@@ -593,7 +593,9 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     let blocked = move || {
         paid.with(|status| {
             status.as_ref().and_then(|status| {
-                if status.openai_key_configured == Some(false) {
+                if status.local_model.is_some() {
+                    None
+                } else if status.openai_key_configured == Some(false) {
                     Some("Add an OpenAI API key to send messages. You can still edit your draft.")
                 } else if status.budget_remaining_usd.is_some_and(|usd| usd <= 0.0)
                     && status.budget_limit_usd > 0.0
@@ -811,6 +813,9 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             (_, count) => format!("{count} sources"),
                         }}</span>
                     </button>
+                    <Show
+                        when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some()))
+                        fallback=move || view! {
                     <label><span class="sr-only">"Model"</span>
                         <select disabled=move || busy.get() || blocked().is_some()
                             on:change=move |event| {
@@ -823,6 +828,12 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             }).collect_view()}
                         </select>
                     </label>
+                        }
+                    >
+                        <span class="local-model" title="Local generation with llama.cpp">
+                            {move || paid.get().and_then(|status| status.local_model)}
+                        </span>
+                    </Show>
                 </div>
                 {move || match graph_pair.get() {
                     Some(GraphLaunch::Pair(pair)) => Some(view! {

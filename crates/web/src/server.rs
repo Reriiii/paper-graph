@@ -102,7 +102,7 @@ impl AppState {
         let resolver = MetadataResolver::new(
             sources,
             self.model.clone(),
-            self.settings.models.utility_model.clone(),
+            self.settings.models.utility().to_owned(),
         );
         Ok(Pipeline::new(
             PaperRepo::new(self.db.clone()).with_max_pages(settings.max_pages),
