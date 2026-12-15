@@ -103,6 +103,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
     };
     let mut section = Section::default();
     let mut previous_page = 0;
+    let mut previous_isolated = false;
     let reference_end = bibliography_end(doc).map(|(_, position, _)| position);
     for page in &doc.pages {
         if page.number == 0 || page.number < previous_page {
@@ -111,13 +112,14 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
         previous_page = page.number;
         for (index, block) in page.blocks.iter().enumerate() {
             let heading = matches!(block.kind, BlockKind::Heading { .. });
+            let isolated = matches!(block.kind, BlockKind::Caption { .. } | BlockKind::TableRow);
             let position = (page.number, index);
             let reference = doc
                 .reference_start
                 .as_ref()
                 .is_some_and(|start| position >= (start.page, start.block))
                 && reference_end.is_none_or(|end| position < end);
-            if heading || section.reference != reference {
+            if heading || isolated || previous_isolated || section.reference != reference {
                 batch.append(&section)?;
                 section.base += section.chars.len();
                 section.chars.clear();
@@ -135,6 +137,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                     .push((section.base + section.chars.len(), page.number));
             }
             section.chars.extend(block.text.chars());
+            previous_isolated = isolated;
         }
     }
     batch.append(&section)?;
@@ -328,6 +331,42 @@ mod tests {
 
     fn single(text: &str) -> ExtractedDocument {
         document(vec![vec![block(text, false)]])
+    }
+
+    #[test]
+    fn captions_and_labelled_rows_keep_their_own_citation_ranges() -> Result<(), ChunkError> {
+        let doc = document(vec![
+            vec![
+                block("Results", true),
+                block("A preceding page of results.", false),
+            ],
+            vec![
+                TextBlock {
+                    text: "Figure 2: Samples of nested fractions".into(),
+                    kind: BlockKind::Caption { table: false },
+                },
+                TextBlock {
+                    text: "Table 3: Nesting depth\nModel: Cedar | N3: 34.08".into(),
+                    kind: BlockKind::TableRow,
+                },
+                block("A separate observation about the method.", false),
+            ],
+        ]);
+        let cfg = ChunkConfig::default();
+        let passages = chunk(&doc, &cfg)?;
+        check(&doc, &cfg, &passages);
+        assert!(
+            passages
+                .iter()
+                .any(|hit| hit.text == "Figure 2: Samples of nested fractions"
+                    && hit.page_start == 2
+                    && hit.page_end == 2)
+        );
+        assert!(passages.iter().any(|hit| hit.text
+            == "Table 3: Nesting depth\nModel: Cedar | N3: 34.08"
+            && hit.page_start == 2
+            && hit.page_end == 2));
+        Ok(())
     }
 
     #[test]

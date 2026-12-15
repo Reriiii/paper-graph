@@ -378,6 +378,9 @@ pub struct ScholarlySettings {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct IngestSettings {
+    /// Optional directory with trusted local OCR checkpoints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr_model_dir: Option<String>,
     /// Maximum file size in megabytes.
     pub max_file_mb: i64,
     /// Maximum number of pages per file.
@@ -391,6 +394,7 @@ pub struct IngestSettings {
 impl Default for IngestSettings {
     fn default() -> Self {
         Self {
+            ocr_model_dir: None,
             max_file_mb: 50,
             max_pages: 500,
             extract_timeout_secs: 120,

@@ -1,5 +1,8 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
-use crate::{prompt::AnswerSources, validate::ValidatedAnswer};
+use crate::{
+    prompt::AnswerSources,
+    validate::{REFUSAL, ValidatedAnswer, is_model_refusal},
+};
 use domain::{
     dto::AnswerEvent,
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
@@ -557,8 +560,10 @@ impl AskService {
                     if !checks.buffered {
                         if published {
                             emit(tx, AnswerEvent::Delta { text: delta }).await?;
-                        } else if !"NOT_FOUND".starts_with(text.trim()) {
-                            // Wait only while the prefix could be the refusal sentinel.
+                        } else if !REFUSAL.starts_with(text.trim_start())
+                            && !text.trim_start().starts_with(REFUSAL)
+                        {
+                            // Keep possible refusals buffered until the final checks.
                             emit(tx, AnswerEvent::Delta { text: text.clone() }).await?;
                             published = true;
                         }
@@ -593,7 +598,7 @@ impl AskService {
                             }
                         }
                     }
-                    let retry = !published && text.trim() == "NOT_FOUND";
+                    let retry = !published && is_model_refusal(&text);
                     if !published && !checks.buffered && answer.outcome == Outcome::Answered {
                         emit(tx, AnswerEvent::Delta { text }).await?;
                     }

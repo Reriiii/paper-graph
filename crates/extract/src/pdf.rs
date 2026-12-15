@@ -1,5 +1,12 @@
 //! Page-preserving PDF extraction for the isolated ingestion worker.
 
+mod layout;
+#[cfg(feature = "ocr")]
+mod ocr;
+
+/// Whether this binary includes the local OCR backend.
+pub const OCR_ENABLED: bool = cfg!(feature = "ocr");
+
 use std::fs::File;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,6 +19,7 @@ use thiserror::Error;
 
 // Limit per-block allocation overhead even for millions of tiny paragraphs.
 pub(crate) const MAX_BLOCKS: usize = 100_000;
+pub(crate) const MIN_SCAN_CHARACTERS: usize = 32;
 
 /// Resource budgets for one PDF.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,7 +226,7 @@ pub struct ExtractedPage {
 /// One nonempty unit of page text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextBlock {
-    /// Text with whitespace runs collapsed to single spaces.
+    /// Normalized text or a labelled table row.
     pub text: String,
     /// Structural role inferred from the original lines.
     pub kind: BlockKind,
@@ -234,6 +242,13 @@ pub enum BlockKind {
     },
     /// Ordinary paragraph.
     Body,
+    /// A figure or table caption retaining the printed label.
+    Caption {
+        /// Whether the printed label identifies a table.
+        table: bool,
+    },
+    /// One extracted table row with its column labels.
+    TableRow,
 }
 
 /// Address of a block in an extracted document.
@@ -301,8 +316,21 @@ pub enum ExtractError {
 /// [`ExtractError::NoText`] for insufficient text. Resource violations return
 /// [`ExtractError::TooLarge`], [`ExtractError::TooManyPages`] or [`ExtractError::TextTooLarge`].
 pub fn extract_pdf(path: &Path, limits: &Limits) -> Result<ExtractedDocument, ExtractError> {
+    extract_pdf_with_ocr(path, limits, None)
+}
+
+/// Extract a PDF and optionally recover text from scanned page images.
+///
+/// # Errors
+/// Returns the same errors as [extract_pdf]. An unavailable OCR engine leaves native
+/// text available and an image-only document can still return [ExtractError::NoText].
+pub fn extract_pdf_with_ocr(
+    path: &Path,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+) -> Result<ExtractedDocument, ExtractError> {
     let bytes = read_pdf(path, limits.max_file_bytes)?;
-    catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits))).map_err(|_| {
+    catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits, ocr_model_dir))).map_err(|_| {
         tracing::debug!("PDF parser panicked");
         ExtractError::Malformed
     })?
@@ -338,7 +366,11 @@ fn parser_error(error: pdf_oxide::Error) -> ExtractError {
     ExtractError::Malformed
 }
 
-fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, ExtractError> {
+fn parse_pdf(
+    bytes: Vec<u8>,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+) -> Result<ExtractedDocument, ExtractError> {
     let pdf = PdfDocument::from_bytes(bytes).map_err(parser_error)?;
     if pdf.is_encrypted() {
         return Err(ExtractError::Encrypted);
@@ -357,10 +389,21 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
     // Ignore isolated page numbers and watermarks. Require 50 alphanumerics
     // per page on average, capped at 200 so blank appendices don't disqualify a paper.
     let mut needed = count.clamp(1, 4) * 50;
+    #[cfg(feature = "ocr")]
+    let mut ocr = ocr_model_dir.map(ocr::ScanOcr::new);
+    #[cfg(not(feature = "ocr"))]
+    let _ = ocr_model_dir;
     for number in 1..=page_count {
         let text = pdf
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
+        #[cfg(feature = "ocr")]
+        let text = if let Some(ocr) = &mut ocr {
+            ocr.recover(&pdf, (number - 1) as usize, &text, remaining)
+                .unwrap_or(text)
+        } else {
+            text
+        };
         remaining = remaining
             .checked_sub(text.len())
             .ok_or(ExtractError::TextTooLarge)?;
@@ -369,7 +412,21 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
             .filter(|c| c.is_alphanumeric())
             .take(needed)
             .count();
-        let blocks = split_blocks(&text, &mut blocks_left)?;
+        let mut blocks = split_blocks(&text, &mut blocks_left)?;
+        // Keep the native text as evidence when a table cannot be reconstructed.
+        if !blocks.iter().any(|block| {
+            matches!(block.kind, BlockKind::Heading { .. }) && is_reference_title(&block.text)
+        }) {
+            let table_rows = layout::page_table_rows(&pdf, (number - 1) as usize, &blocks);
+            for row in table_rows {
+                if blocks_left == 0 || row.text.len() > remaining {
+                    break;
+                }
+                blocks_left -= 1;
+                remaining -= row.text.len();
+                blocks.push(row);
+            }
+        }
         pages.push(ExtractedPage { number, blocks });
     }
     if needed != 0 {
@@ -511,19 +568,17 @@ fn split_blocks(text: &str, blocks_left: &mut usize) -> Result<Vec<TextBlock>, E
             }
             text.push_str(word);
         }
-        let heading = heading_level(&text);
-        if text.is_empty() || heading.is_some() {
+        let role = layout::caption_kind(&text)
+            .or_else(|| heading_level(&text).map(|level| BlockKind::Heading { level }));
+        if text.is_empty() || role.is_some() {
             if !body.is_empty() {
                 push(TextBlock {
                     text: std::mem::take(&mut body),
                     kind: BlockKind::Body,
                 })?;
             }
-            if let Some(level) = heading {
-                push(TextBlock {
-                    text,
-                    kind: BlockKind::Heading { level },
-                })?;
+            if let Some(kind) = role {
+                push(TextBlock { text, kind })?;
             }
         } else if body.is_empty() {
             body = text;
@@ -672,6 +727,27 @@ mod tests {
     }
 
     #[test]
+    fn captions_split_from_neighboring_prose_without_becoming_headings() -> Result<(), ExtractError>
+    {
+        let mut budget = MAX_BLOCKS;
+        let blocks = split_blocks(
+            "Nearby prose\nTable 2: Recognition results\nCedar 34.08\nFigure 3. Complex sample\nMore prose",
+            &mut budget,
+        )?;
+        assert_eq!(
+            blocks.iter().map(|block| &block.kind).collect::<Vec<_>>(),
+            [
+                &BlockKind::Body,
+                &BlockKind::Caption { table: true },
+                &BlockKind::Body,
+                &BlockKind::Caption { table: false },
+                &BlockKind::Body,
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn paragraphs_and_titles_break_line_runs() -> Result<(), ExtractError> {
         let mut remaining = MAX_BLOCKS;
         let blocks = split_blocks(
@@ -736,7 +812,7 @@ mod tests {
             .ok_or("missing root")?;
         let info = b"/Info << /Title <FEFF004103A9> /Author (Ada) /CreationDate (D:20240501) >> ";
         bytes.splice(at..at, info.iter().copied());
-        let doc = parse_pdf(bytes, &Limits::default())?;
+        let doc = parse_pdf(bytes, &Limits::default(), None)?;
         assert_eq!(doc.info.title.as_deref(), Some("AΩ"));
         assert_eq!(doc.info.author.as_deref(), Some("Ada"));
         assert_eq!(doc.info.year, Some(2024));

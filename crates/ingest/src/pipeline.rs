@@ -14,7 +14,7 @@ use domain::{
 };
 use extract::{
     pdf::{ExtractError, ExtractedDocument, Limits},
-    subprocess::{ChildCommand, extract_isolated},
+    subprocess::{ChildCommand, extract_with_scan_recovery},
 };
 use futures::future::BoxFuture;
 use llm::traits::Embedder;
@@ -39,6 +39,8 @@ use crate::{
 pub struct ExtractConfig {
     /// Executable and arguments, typically from [`ChildCommand::current`].
     pub command: ChildCommand,
+    /// Optional worker that reads the same PDF and recovers sparse pages.
+    pub scan_command: Option<ChildCommand>,
     /// File, page and text limits.
     pub limits: Limits,
     /// Deadline for a single extraction.
@@ -63,12 +65,9 @@ impl Extractor for Isolated {
         config: &'a ExtractConfig,
         path: &'a Path,
     ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
-        let command = ChildCommand {
-            program: config.command.program.clone(),
-            leading_args: config.command.leading_args.clone(),
-        };
-        Box::pin(extract_isolated(
-            command,
+        Box::pin(extract_with_scan_recovery(
+            config.command.clone(),
+            config.scan_command.clone(),
             path,
             &config.limits,
             config.timeout,
@@ -470,6 +469,7 @@ mod tests {
             PassageRepo::new(db.clone()),
             ExtractConfig {
                 command: ChildCommand::current()?,
+                scan_command: None,
                 limits: Limits::default(),
                 timeout: Duration::from_secs(120),
             },

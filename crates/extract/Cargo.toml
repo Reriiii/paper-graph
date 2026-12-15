@@ -19,6 +19,9 @@ tracing = { workspace = true }
 [dev-dependencies]
 proptest = { workspace = true }
 
+[features]
+ocr = ["pdf_oxide/ocr-tract"]
+
 [[test]]
 name = "subprocess"
 harness = false

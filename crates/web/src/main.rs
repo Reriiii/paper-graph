@@ -20,7 +20,7 @@ mod startup {
     use domain::settings::Settings;
     use extract::{
         pdf::Limits,
-        subprocess::{run_extract_child, run_preview_child},
+        subprocess::{run_extract_child_with_ocr, run_preview_child},
     };
     use ingest::import::Importer;
     use leptos::config::get_configuration;
@@ -51,6 +51,7 @@ mod startup {
         Help,
         Version,
         Extract(PathBuf, Limits),
+        ExtractOcr(PathBuf, Limits, PathBuf),
         PreviewPdf(PathBuf, usize, Limits),
         RestoreAppendix(domain::ids::PaperId, Option<PathBuf>),
     }
@@ -61,6 +62,24 @@ mod startup {
             return None;
         }
         digits.parse().ok().filter(|&n| n > 0)
+    }
+
+    fn extract_limits(args: &[OsString]) -> Option<Limits> {
+        match args {
+            [] => Some(Limits::default()),
+            [size, bytes, pages, count, text, budget]
+                if size == "--max-file-bytes"
+                    && pages == "--max-pages"
+                    && text == "--max-text-bytes" =>
+            {
+                Some(Limits {
+                    max_file_bytes: positive(bytes)?,
+                    max_pages: positive(count)?.try_into().ok()?,
+                    max_text_bytes: positive(budget)?.try_into().ok()?,
+                })
+            }
+            _ => None,
+        }
     }
 
     fn parse(args: &[OsString]) -> Option<Command> {
@@ -89,22 +108,16 @@ mod startup {
                 ));
             }
             [cmd, file, rest @ ..] if cmd == "extract" && is_path(file) => {
-                let limits = match rest {
-                    [] => Limits::default(),
-                    [size, bytes, pages, count, text, budget]
-                        if size == "--max-file-bytes"
-                            && pages == "--max-pages"
-                            && text == "--max-text-bytes" =>
-                    {
-                        Limits {
-                            max_file_bytes: positive(bytes)?,
-                            max_pages: positive(count)?.try_into().ok()?,
-                            max_text_bytes: positive(budget)?.try_into().ok()?,
-                        }
-                    }
-                    _ => return None,
-                };
-                return Some(Command::Extract(file.into(), limits));
+                return Some(Command::Extract(file.into(), extract_limits(rest)?));
+            }
+            [cmd, model_dir, file, rest @ ..]
+                if cmd == "extract-ocr" && is_path(model_dir) && is_path(file) =>
+            {
+                return Some(Command::ExtractOcr(
+                    file.into(),
+                    extract_limits(rest)?,
+                    model_dir.into(),
+                ));
             }
             [cmd, rest @ ..] if cmd == "serve" => rest,
             other => other,
@@ -143,7 +156,20 @@ mod startup {
                 }
             }
             Some(Command::Extract(path, limits)) => {
-                return run_extract_child(&path, &limits, &mut std::io::stdout().lock());
+                return run_extract_child_with_ocr(
+                    &path,
+                    &limits,
+                    None,
+                    &mut std::io::stdout().lock(),
+                );
+            }
+            Some(Command::ExtractOcr(path, limits, models)) => {
+                return run_extract_child_with_ocr(
+                    &path,
+                    &limits,
+                    Some(&models),
+                    &mut std::io::stdout().lock(),
+                );
             }
             Some(Command::PreviewPdf(path, page, limits)) => {
                 return run_preview_child(
@@ -384,6 +410,15 @@ mod startup {
                 command(&["extract", "paper.pdf"]),
                 Some(Command::Extract("paper.pdf".into(), Limits::default()))
             );
+            assert_eq!(
+                command(&["extract-ocr", "local models", "paper.pdf"]),
+                Some(Command::ExtractOcr(
+                    "paper.pdf".into(),
+                    Limits::default(),
+                    "local models".into()
+                ))
+            );
+            assert_eq!(command(&["extract-ocr", "local models"]), None);
             assert!(!USAGE.contains("extract"));
         }
 

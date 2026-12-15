@@ -47,6 +47,7 @@ monthly_limit_usd = 10.0 # Set to 0 to disable the limit.
 crossref_mailto = "" # Optional contact email for Crossref's polite pool.
 
 [ingest]
+# ocr_model_dir = "C:/path/to/ocr-v4" # Optional. Requires the ocr build feature.
 max_file_mb = 50
 max_pages = 500
 extract_timeout_secs = 120

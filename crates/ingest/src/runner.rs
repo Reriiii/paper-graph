@@ -355,6 +355,7 @@ mod tests {
                 PassageRepo::new(db.clone()),
                 ExtractConfig {
                     command: ChildCommand::current()?,
+                    scan_command: None,
                     limits: Limits::default(),
                     timeout: WAIT,
                 },

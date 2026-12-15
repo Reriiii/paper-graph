@@ -208,6 +208,75 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
     Ok(())
 }
 
+#[tokio::test]
+async fn grounding_finds_labelled_table_values_on_the_original_page() -> Result<(), Box<dyn Error>>
+{
+    let db = Db::open_in_memory()?;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Nesting benchmark")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let paper = papers
+        .insert(NewPaper::new(
+            "Benchmark paper",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, paper).await?;
+    let row = "Table 3: Nesting benchmark\nModel: Cedar | Depth three: 34.08";
+    let doc = ExtractedDocument {
+        page_count: 2,
+        pages: vec![
+            ExtractedPage {
+                number: 1,
+                blocks: vec![TextBlock {
+                    text: "Cedar is evaluated against Juniper on an expression benchmark.".into(),
+                    kind: BlockKind::Body,
+                }],
+            },
+            ExtractedPage {
+                number: 2,
+                blocks: vec![
+                    TextBlock {
+                        text: row.into(),
+                        kind: BlockKind::TableRow,
+                    },
+                    TextBlock {
+                        text: "Table 3: Nesting benchmark\nModel: Juniper | Depth three: 24.04"
+                            .into(),
+                        kind: BlockKind::TableRow,
+                    },
+                ],
+            },
+        ],
+        ..Default::default()
+    };
+    PassageRepo::new(db.clone())
+        .replace_for_paper(paper, chunk(&doc, &ChunkConfig::default())?)
+        .await?;
+    papers.set_status(paper, PaperStatus::Ready, None).await?;
+    let retriever = Retriever::new(db, Arc::new(HashEmbedder), RetrievalConfig::default());
+    let result = retriever
+        .retrieve(
+            topic,
+            &[paper],
+            "What is Cedar's depth three score in Table 3?",
+        )
+        .await?;
+    assert!(
+        hits(&result)
+            .iter()
+            .any(|hit| { hit.page_start == 2 && hit.page_end == 2 && hit.text == row })
+    );
+    let missing = retriever
+        .retrieve(topic, &[paper], "Krakatoa eruption longitude")
+        .await?;
+    assert!(hits(&missing).is_empty());
+    Ok(())
+}
+
 const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/grounding/transformers"
@@ -1064,7 +1133,7 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
 
     let model = Arc::new(
         StubLanguageModel::new()
-            .with_stream(["NOT_", "FOUND"])
+            .with_stream(["NOT_", "FOUND", " [S1]"])
             .with_stream(["It used an anneal at 430 kelvin [S2]."]),
     );
     let mut settings = Settings::default();

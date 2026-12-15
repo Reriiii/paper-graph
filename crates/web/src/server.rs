@@ -99,6 +99,20 @@ impl AppState {
     pub fn pipeline(&self, sources: Vec<Arc<dyn ScholarlySource>>) -> std::io::Result<Pipeline> {
         let settings = &self.settings.ingest;
         let limits = Limits::from_settings(settings);
+        let command = ChildCommand::current()?;
+        let scan_command = if let Some(directory) = &settings.ocr_model_dir {
+            if !extract::pdf::OCR_ENABLED {
+                return Err(std::io::Error::other(
+                    "OCR is configured. Build with the paper-graph ocr feature to use it.",
+                ));
+            }
+            Some(ChildCommand {
+                program: command.program.clone(),
+                leading_args: vec!["extract-ocr".into(), directory.into()],
+            })
+        } else {
+            None
+        };
         let resolver = MetadataResolver::new(
             sources,
             self.model.clone(),
@@ -110,7 +124,8 @@ impl AppState {
                 .with_max_file_bytes(limits.max_file_bytes),
             PassageRepo::new(self.db.clone()),
             ExtractConfig {
-                command: ChildCommand::current()?,
+                command,
+                scan_command,
                 limits,
                 timeout: std::time::Duration::from_secs(
                     settings.extract_timeout_secs.unsigned_abs(),

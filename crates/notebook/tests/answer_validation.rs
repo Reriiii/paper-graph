@@ -39,18 +39,27 @@ fn passage(n: i64) -> RetrievedPassage {
 }
 
 #[test]
-fn only_an_exact_refusal_after_trimming_is_not_found() {
+fn treats_the_refusal_token_with_or_without_markers_as_not_found() {
     let hits = [passage(1)];
     let sources = AnswerSources::new(&hits);
-    let refusal = sources.validate("  NOT_FOUND\r\n").expect("valid size");
-    assert_eq!(refusal.outcome, Outcome::NotFound);
-    assert!(refusal.flags.is_empty());
-    assert!(refusal.citations.is_empty());
-    let ordinary = sources
-        .validate("The phrase NOT_FOUND appears here [S1].")
-        .expect("valid size");
-    assert_eq!(ordinary.outcome, Outcome::Answered);
-    assert!(ordinary.flags.is_empty());
+    for text in [
+        "  NOT_FOUND\r\n",
+        "NOT_FOUND [S1]",
+        "NOT_FOUND [S1, S2] [S3].",
+    ] {
+        let refusal = sources.validate(text).expect("valid size");
+        assert_eq!(refusal.outcome, Outcome::NotFound);
+        assert!(refusal.flags.is_empty());
+        assert!(refusal.citations.is_empty());
+    }
+    for text in [
+        "The phrase NOT_FOUND appears here [S1].",
+        "NOT_FOUND is the literal documented token [S1].",
+    ] {
+        let ordinary = sources.validate(text).expect("valid size");
+        assert_eq!(ordinary.outcome, Outcome::Answered);
+        assert!(ordinary.flags.is_empty());
+    }
 }
 
 #[test]

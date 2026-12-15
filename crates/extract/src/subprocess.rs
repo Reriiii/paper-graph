@@ -14,7 +14,7 @@ use tokio::{
     time,
 };
 
-use crate::pdf::{ExtractError, ExtractedDocument, Limits, extract_pdf};
+use crate::pdf::{ExtractError, ExtractedDocument, Limits, extract_pdf_with_ocr};
 use crate::preview::MAX_QUOTE_CHARS;
 pub use crate::preview::run_preview_child;
 
@@ -34,7 +34,17 @@ type ChildOutput = Result<ExtractedDocument, ExtractError>;
 
 /// Write one response. PDF failures travel in JSON, transport failures in the exit code.
 pub fn run_extract_child(path: &Path, limits: &Limits, out: &mut impl Write) -> ExitCode {
-    let result: ChildOutput = extract_pdf(path, limits);
+    run_extract_child_with_ocr(path, limits, None, out)
+}
+
+/// Write one isolated extraction response with an optional local OCR model directory.
+pub fn run_extract_child_with_ocr(
+    path: &Path,
+    limits: &Limits,
+    model_dir: Option<&Path>,
+    out: &mut impl Write,
+) -> ExitCode {
+    let result: ChildOutput = extract_pdf_with_ocr(path, limits, model_dir);
     if serde_json::to_writer(&mut *out, &result).is_ok() && out.flush().is_ok() {
         ExitCode::SUCCESS
     } else {
@@ -43,6 +53,7 @@ pub fn run_extract_child(path: &Path, limits: &Limits, out: &mut impl Write) -> 
 }
 
 /// Executable and arguments preceding the PDF path.
+#[derive(Clone)]
 pub struct ChildCommand {
     /// Path to the executable.
     pub program: PathBuf,
@@ -57,6 +68,42 @@ impl ChildCommand {
             program: std::env::current_exe()?,
             leading_args: vec!["extract".into()],
         })
+    }
+}
+
+/// Keep the native extraction available if optional OCR exceeds the remaining budget or fails.
+pub async fn extract_with_scan_recovery(
+    command: ChildCommand,
+    scan_command: Option<ChildCommand>,
+    path: &Path,
+    limits: &Limits,
+    timeout: Duration,
+) -> ChildOutput {
+    let start = Instant::now();
+    let native = extract_isolated(command, path, limits, timeout).await;
+    let Some(scan_command) = scan_command else {
+        return native;
+    };
+    let needs_scan = match &native {
+        Ok(document) => document.pages.iter().any(|page| {
+            page.blocks
+                .iter()
+                .flat_map(|block| block.text.chars())
+                .filter(|c| c.is_alphanumeric())
+                .take(crate::pdf::MIN_SCAN_CHARACTERS)
+                .count()
+                < crate::pdf::MIN_SCAN_CHARACTERS
+        }),
+        Err(ExtractError::NoText) => true,
+        Err(_) => false,
+    };
+    let remaining = timeout.saturating_sub(start.elapsed());
+    if !needs_scan || remaining.is_zero() {
+        return native;
+    }
+    match extract_isolated(scan_command, path, limits, remaining).await {
+        Ok(document) => Ok(document),
+        Err(_) => native,
     }
 }
 

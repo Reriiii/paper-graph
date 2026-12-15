@@ -8,6 +8,23 @@ use store::conversations::NewCitation;
 
 use crate::prompt::{AnswerSources, preview};
 
+pub(crate) const REFUSAL: &str = "NOT_FOUND";
+
+/// Some models append source markers to the refusal sentinel.
+pub(crate) fn is_model_refusal(output: &str) -> bool {
+    let Some(tail) = output.trim().strip_prefix(REFUSAL) else {
+        return false;
+    };
+    let mut groups = tail.trim().trim_end_matches('.').trim_end().split('[');
+    groups.next() == Some("")
+        && groups.all(|group| {
+            group
+                .trim_end()
+                .strip_suffix(']')
+                .is_some_and(|ids| ids.split(',').map(str::trim).all(is_numeric_marker))
+        })
+}
+
 /// Final text and citation evidence for a completed answer stream.
 #[derive(Debug, PartialEq)]
 pub struct ValidatedAnswer {
@@ -59,7 +76,7 @@ impl AnswerSources<'_> {
         for paragraph in output
             .split("\n\n")
             .map(str::trim)
-            .filter(|p| !p.is_empty() && *p != "NOT_FOUND")
+            .filter(|p| !p.is_empty() && !is_model_refusal(p))
         {
             let numeric = paragraph.split('[').enumerate().any(|(i, part)| {
                 let prose = if i > 0 {
@@ -145,7 +162,7 @@ impl AnswerSources<'_> {
 
     /// Validate the complete answer after joining the streamed deltas.
     pub fn validate(&self, output: &str) -> Result<ValidatedAnswer, domain::error::AppError> {
-        if output.trim() == "NOT_FOUND" {
+        if is_model_refusal(output) {
             return Ok(ValidatedAnswer::not_found());
         }
 
