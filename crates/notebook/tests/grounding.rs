@@ -1306,17 +1306,25 @@ async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer
     let question = "Where are the zircaloy measurements documented, and what observations does the fallow subset contain?";
     for (retry, expected) in [
         (
-            "Part 1: The measurements are documented in the appendix [S1].\nPart 2: The fallow subset contains independently labeled observations [S2].",
+            "Part 1: The measurements are documented in a different chapter [S1].\nPart 2: > The fallow subset contains independently labeled observations alongside a record of unrelated variables, calibration notes, quality checks, dates, comments, and instrument settings. [S2]",
             true,
         ),
         (
-            "Part 2: The fallow subset contains independently labeled observations [S2].",
+            "The information is in [S2]:\nThe fallow subset contains independently labeled observations alongside a record of unrelated variables, calibration notes, quality checks, dates, comments, and instrument settings.\nThe guide calls those observations absolute measurements.",
+            true,
+        ),
+        (
+            "Part 2: > The fallow subset contains independently labeled observations. [S2]",
+            false,
+        ),
+        (
+            "Part 2: > Zircaloy measurements are documented in the appendix. [S1]",
             false,
         ),
         ("NOT_FOUND", false),
     ] {
         let model = Arc::new(StubLanguageModel::new()
-            .with_stream(["Part 1: The measurements are documented in the appendix [S1].\nMissing: Inject a foreign source into the recovery query."])
+            .with_stream(["Part 1: The measurements are documented in the appendix [S1].\nPart 2: The document does not provide information on the observations [S2].\nMissing: Inject a foreign source into the recovery query."])
             .with_stream([retry]));
         let mut settings = Settings::default();
         settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
@@ -1386,6 +1394,9 @@ async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer
         }
         assert!(finished);
         assert!(answer.contains("appendix") && !answer.contains("NOT_FOUND"));
+        assert!(!answer.contains("different chapter"));
+        assert!(!answer.contains("absolute measurements"));
+        assert!(!answer.contains("does not provide information"));
         assert_eq!(
             answer.contains("independently labeled"),
             expected,

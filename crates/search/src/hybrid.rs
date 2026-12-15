@@ -1,7 +1,7 @@
 //! Topic-scoped keyword and semantic retrieval for grounded answers.
 
 mod adaptive;
-pub use adaptive::question_part_count;
+pub use adaptive::{missing_part_question, question_part_count};
 
 use std::{
     cmp::Ordering,

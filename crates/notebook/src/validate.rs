@@ -3,12 +3,21 @@
 use domain::{
     dto::CitationView,
     enums::{AnswerFlag, Outcome},
+    ids::PassageId,
 };
+use std::collections::HashSet;
 use store::conversations::NewCitation;
 
 use crate::prompt::{AnswerSources, preview};
 
 pub(crate) const REFUSAL: &str = "NOT_FOUND";
+const INCOMPLETE_NOTICE: &str =
+    "\n\nSome parts of the question could not be verified in the available passages.";
+
+pub(crate) struct RecoveryClaims<'a> {
+    pub(crate) parts: &'a [usize],
+    pub(crate) new_sources: &'a HashSet<PassageId>,
+}
 
 /// Some models append source markers to the refusal sentinel.
 pub(crate) fn is_model_refusal(output: &str) -> bool {
@@ -39,6 +48,35 @@ pub struct ValidatedAnswer {
 }
 
 impl ValidatedAnswer {
+    /// Append new, independently validated claims without rewriting the first answer.
+    /// Source positions must remain stable for all citations in the first answer.
+    pub(crate) fn append_recovery(&mut self, mut recovered: Self, incomplete: bool) -> bool {
+        if recovered.outcome != Outcome::Answered
+            || self
+                .citations
+                .len()
+                .saturating_add(recovered.citations.len())
+                > 512
+        {
+            return false;
+        }
+        if self.text.ends_with(INCOMPLETE_NOTICE) {
+            self.text
+                .truncate(self.text.len() - INCOMPLETE_NOTICE.len());
+        }
+        self.text.push_str("\n\n");
+        self.text.push_str(&recovered.text);
+        self.citations.append(&mut recovered.citations);
+        for flag in recovered.flags {
+            if !self.flags.contains(&flag) {
+                self.flags.push(flag);
+            }
+        }
+        if incomplete {
+            self.text.push_str(INCOMPLETE_NOTICE);
+        }
+        true
+    }
     /// The retrieval gate and an explicit model refusal use the same result.
     pub fn not_found() -> Self {
         Self {
@@ -71,11 +109,15 @@ impl AnswerSources<'_> {
         output: &str,
         requested_difference: bool,
         expected_parts: usize,
+        recovery: Option<&RecoveryClaims<'_>>,
     ) -> Result<(ValidatedAnswer, Vec<usize>), domain::error::AppError> {
         let mut published = ValidatedAnswer::not_found();
         let mut incomplete = requested_difference;
         let mut covered_parts = vec![false; expected_parts];
-        let mut section = None;
+        let mut section = recovery.and_then(|restriction| match restriction.parts {
+            [part] => Some(*part),
+            _ => None,
+        });
         for line in output
             .lines()
             .map(str::trim)
@@ -93,6 +135,11 @@ impl AnswerSources<'_> {
                             .get("part ".len()..)
                             .and_then(|n| n.parse::<usize>().ok())
                             .and_then(|n| n.checked_sub(1));
+                        if section == Some(0)
+                            && let Some(RecoveryClaims { parts: [part], .. }) = recovery
+                        {
+                            section = Some(*part);
+                        }
                         rest.trim()
                     }
                     _ => line,
@@ -107,10 +154,29 @@ impl AnswerSources<'_> {
                 continue;
             }
             for part in chat_claims(claim) {
+                if expected_parts > 1 && signals_evidence_gap(part) {
+                    incomplete = true;
+                    continue;
+                }
+                if recovery.is_some_and(|restriction| {
+                    !section.is_some_and(|index| restriction.parts.contains(&index))
+                }) || recovery.is_some() && !part.starts_with("> ")
+                {
+                    continue;
+                }
                 let Some(mut checked) = self.check_claim(part)? else {
                     incomplete = true;
                     continue;
                 };
+                if recovery.is_some_and(|restriction| {
+                    !checked.citations.iter().any(|citation| {
+                        citation
+                            .passage_id
+                            .is_some_and(|id| restriction.new_sources.contains(&id))
+                    })
+                }) {
+                    continue;
+                }
                 if let Some(covered) = section.and_then(|index| covered_parts.get_mut(index)) {
                     *covered = true;
                 }
@@ -134,11 +200,21 @@ impl AnswerSources<'_> {
                 }
             }
         }
+        if published.outcome == Outcome::NotFound
+            && let Some(RecoveryClaims {
+                parts: [part],
+                new_sources,
+            }) = recovery
+            && let Some(answer) = self.recover_exact_lines(output, new_sources)?
+        {
+            if let Some(covered) = covered_parts.get_mut(*part) {
+                *covered = true;
+            }
+            published = answer;
+        }
         incomplete |= expected_parts > 1 && covered_parts.contains(&false);
-        if incomplete && published.outcome == Outcome::Answered {
-            published.text.push_str(
-                "\n\nSome parts of the question could not be verified in the available passages.",
-            );
+        if recovery.is_none() && incomplete && published.outcome == Outcome::Answered {
+            published.text.push_str(INCOMPLETE_NOTICE);
         }
         let missing = if expected_parts > 1 {
             covered_parts
@@ -150,6 +226,59 @@ impl AnswerSources<'_> {
             Vec::new()
         };
         Ok((published, missing))
+    }
+
+    // Small readers sometimes put one source marker before a list of copied
+    // lines. Recover only independently checked source text in this case.
+    fn recover_exact_lines(
+        &self,
+        output: &str,
+        new_sources: &HashSet<PassageId>,
+    ) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
+        let cited = self.validate(output)?.citations;
+        let mut eligible = self.passages.iter().enumerate().filter(|(_, source)| {
+            new_sources.contains(&source.passage_id)
+                && cited
+                    .iter()
+                    .any(|citation| citation.passage_id == Some(source.passage_id))
+        });
+        let Some((index, source)) = eligible.next() else {
+            return Ok(None);
+        };
+        if eligible.next().is_some() {
+            return Ok(None);
+        }
+        let marker = format!("S{}", index + 1);
+        for line in output.lines().take(40) {
+            let line = line.trim().trim_start_matches("> ").trim_start();
+            let line = match answer_label(line) {
+                Some((label, rest))
+                    if label
+                        .strip_prefix("part ")
+                        .is_some_and(|part| part.parse::<usize>().is_ok()) =>
+                {
+                    rest.trim().trim_start_matches("> ").trim_start()
+                }
+                _ => line,
+            };
+            let line = line
+                .strip_prefix(&format!("[{marker}]"))
+                .unwrap_or(line)
+                .trim_start();
+            let line = line
+                .split_once(" [S")
+                .map_or(line, |(prefix, _)| prefix)
+                .trim_end();
+            let line = unescape_source(line);
+            if let Some(excerpt) = exact_source_line(&source.text, &line) {
+                let mut answer = self.validate(&format!("> {excerpt} [{marker}]"))?;
+                if let [citation] = answer.citations.as_mut_slice() {
+                    citation.quote = excerpt.chars().take(300).collect();
+                    return Ok(Some(answer));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn check_claim(&self, claim: &str) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
@@ -164,10 +293,11 @@ impl AnswerSources<'_> {
             else {
                 return Ok(None);
             };
-            let Some(source) = self
-                .resolve(marker)
-                .and_then(|passage| complete_quotation(&passage.text, quote))
-            else {
+            let unescaped = unescape_source(quote);
+            let Some(source) = self.resolve(marker).and_then(|passage| {
+                complete_quotation(&passage.text, quote)
+                    .or_else(|| complete_quotation(&passage.text, &unescaped))
+            }) else {
                 return Ok(None);
             };
             let mut checked = self.validate(claim)?;
@@ -301,6 +431,50 @@ impl AnswerSources<'_> {
         self.passages
             .get(digits.parse::<usize>().ok()?.checked_sub(1)?)
     }
+}
+
+fn unescape_source(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+fn exact_source_line<'a>(source: &'a str, line: &str) -> Option<&'a str> {
+    if line.len() > 300
+        || line.split_whitespace().take(6).count() < 6
+        || !line.ends_with(['.', '?', '!'])
+    {
+        return None;
+    }
+    source.match_indices(line).find_map(|(start, actual)| {
+        let prefix = source.get(..start)?;
+        let suffix = source.get(start + actual.len()..)?;
+        ((prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            && (suffix.is_empty() || suffix.starts_with(char::is_whitespace)))
+        .then_some(actual)
+    })
+}
+
+fn signals_evidence_gap(claim: &str) -> bool {
+    if claim.starts_with("> ") {
+        return false;
+    }
+    let lower = claim.to_ascii_lowercase();
+    [
+        "does not provide information",
+        "doesn't provide information",
+        "does not specify",
+        "doesn't specify",
+        "not mentioned in",
+        "not stated in",
+        "not specified in",
+        "cannot be determined from",
+        "could not be verified",
+        "insufficient evidence",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
 }
 
 fn answer_label(line: &str) -> Option<(String, &str)> {

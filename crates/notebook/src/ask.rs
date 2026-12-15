@@ -3,13 +3,13 @@ use crate::{
     chart_answer::country_max_condition,
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
-    validate::{REFUSAL, ValidatedAnswer, is_model_refusal},
+    validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
 };
 use domain::{
     dto::{AnswerEvent, SourceRef},
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
-    ids::{ConversationId, PaperId, TopicId},
+    ids::{ConversationId, PaperId, PassageId, TopicId},
     settings::Settings,
 };
 use futures::StreamExt;
@@ -17,9 +17,10 @@ use llm::traits::{
     CallContext, Embedder, GenerationRequest, InputMessage, LanguageModel, ModelError, TextEvent,
 };
 use search::hybrid::{
-    Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError, question_part_count,
+    Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError, missing_part_question,
+    question_part_count,
 };
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use store::{
     conversations::{ConversationRepo, Message},
     db::Db,
@@ -59,6 +60,8 @@ struct PartialAnswer {
     answer: ValidatedAnswer,
     missing: Vec<usize>,
     previews: Vec<SourceRef>,
+    new_sources: HashSet<PassageId>,
+    question: String,
 }
 
 fn retrieval_error(error: SearchError) -> AppError {
@@ -548,18 +551,37 @@ impl AskService {
                         UsageOperation::Answer
                     },
                 };
-                let mut request = sources.request(context, &turns, question);
+                let requested = first_partial
+                    .as_ref()
+                    .map_or(question, |partial| partial.question.as_str());
+                let mut request = sources.request(context, &turns, requested);
                 if let Some(instructions) = purpose {
                     request.instructions.push('\n');
                     request.instructions.push_str(instructions);
-                } else {
-                    request.instructions.push_str("\nStart with the shortest supported direct answer, using the prefix Answer: and a citation. Then put each additional cited statement on its own line. Every sentence needs its own current source marker. If parts of the question lack evidence, finish with a separate line beginning Missing:. For numerical findings, quote one complete source sentence or labelled table row verbatim, using a line beginning with > and ending with one source marker. Use one line for the whole quote. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
-                    if checks.expected_parts > 1 {
+                } else if checks.expected_parts > 1 {
+                    request.instructions.push_str("\nUse the shortest supported answer. Put each cited statement on its own line, with a current source marker in every sentence. For numerical findings, quote a complete source sentence or labelled table row verbatim on one line beginning with > and ending with a source marker. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
+                    if let Some(partial) = &first_partial {
+                        let markers = sources
+                            .passages
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, passage)| {
+                                partial.new_sources.contains(&passage.passage_id)
+                            })
+                            .map(|(index, _)| format!("[S{}]", index + 1))
+                            .collect::<Vec<_>>()
+                            .join(", ");
                         request.instructions.push_str(&format!(
-                            " Address the {} parts in order. Prefix the first supported statement for each with Part 1:, Part 2:, and so on. If a part cannot be answered, report it in Missing:.",
+                            "\nAnswer only the question supplied in this message. Copy one or two complete sentences or source lines that directly answer it. Do not paraphrase, add list numbering, or infer missing icons or labels. Use > followed by the exact source text and its marker on each line. If the question contains multiple numbered parts, prefix each quotation with the matching Part N: label. Use only these new source markers: {markers}. Write NOT_FOUND if they do not contain a direct answer."
+                        ));
+                    } else {
+                        request.instructions.push_str(&format!(
+                            "\nThe question has {} parts in the order asked. Start every supported line with its part label, such as Part 1: or Part 2:. Keep the original numbers when earlier parts are missing. For an unsupported part, write Missing: Part N on its own line. Example: Part 1: The result is described in the appendix [S1].\nMissing: Part 2",
                             checks.expected_parts
                         ));
                     }
+                } else {
+                    request.instructions.push_str("\nStart with the shortest supported direct answer, using the prefix Answer: and a citation. Then put each additional cited statement on its own line. Every sentence needs its own current source marker. If parts of the question lack evidence, finish with a separate line beginning Missing:. For numerical findings, quote one complete source sentence or labelled table row verbatim, using a line beginning with > and ending with one source marker. Use one line for the whole quote. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
                 }
                 if checks.compared.is_some() {
                     request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
@@ -570,19 +592,29 @@ impl AskService {
                 if checks.requested_difference {
                     request.instructions.push_str(" The requested count difference could not be verified from labelled rows. Report any available count evidence as separate verbatim quotations and mark the difference as missing.");
                 }
+                let recovery = first_partial.as_ref().map(|partial| RecoveryClaims {
+                    parts: &partial.missing,
+                    new_sources: &partial.new_sources,
+                });
                 match self.check_budget().await {
-                    Ok(()) => self.generate_answer(&sources, request, &checks, tx).await,
+                    Ok(()) => {
+                        self.generate_answer(&sources, request, &checks, recovery.as_ref(), tx)
+                            .await
+                    }
                     Err(error) => Err(error),
                 }
             };
 
-            if let Some(partial) = first_partial.take() {
+            if let Some(mut partial) = first_partial.take() {
                 if let Ok((answer, _, missing)) = attempt
                     && answer.outcome == Outcome::Answered
-                    && missing.len() < partial.missing.len()
-                    && missing.iter().all(|part| partial.missing.contains(part))
+                    && partial.missing.iter().any(|part| !missing.contains(part))
+                    && partial.answer.append_recovery(
+                        answer,
+                        partial.missing.iter().any(|part| missing.contains(part)),
+                    )
                 {
-                    return Ok((answer, checks.buffered));
+                    return Ok((partial.answer, checks.buffered));
                 }
                 emit(
                     tx,
@@ -600,6 +632,7 @@ impl AskService {
                 && answer.outcome == Outcome::Answered
                 && !missing.is_empty()
                 && missing.len() < checks.expected_parts
+                && let Some(followup) = missing_part_question(question, &missing)
             {
                 let cited = answer
                     .citations
@@ -609,14 +642,26 @@ impl AskService {
                 let new_hits = retriever
                     .recover_parts(topic, scope, question, sources.passages, &cited, &missing)
                     .await;
-                if let Ok(Some(passages)) = new_hits
-                    && AnswerSources::new(&passages)
+                if let Ok(Some(passages)) = new_hits {
+                    let retry = AnswerSources::new(&passages);
+                    let new_sources: HashSet<_> = retry
                         .passages
                         .iter()
-                        .any(|hit| !previous.contains(&hit.passage_id))
-                {
+                        .filter(|hit| !previous.contains(&hit.passage_id))
+                        .map(|hit| hit.passage_id)
+                        .collect();
+                    let anchors_preserved = previous.iter().enumerate().all(|(index, id)| {
+                        !cited.contains(id)
+                            || retry
+                                .passages
+                                .get(index)
+                                .is_some_and(|hit| hit.passage_id == *id)
+                    });
                     let previews = sources.previews();
-                    if let Some(result) = &mut retrieval {
+                    if !new_sources.is_empty()
+                        && anchors_preserved
+                        && let Some(result) = &mut retrieval
+                    {
                         let degraded =
                             matches!(result.retrieval, Retrieval::Hits { degraded: true, .. });
                         result.retrieval = Retrieval::Hits { passages, degraded };
@@ -624,6 +669,8 @@ impl AskService {
                             answer,
                             missing,
                             previews,
+                            new_sources,
+                            question: followup,
                         });
                         recovered = true;
                         continue;
@@ -666,6 +713,7 @@ impl AskService {
         sources: &AnswerSources<'_>,
         request: GenerationRequest,
         checks: &AnswerChecks,
+        recovery: Option<&RecoveryClaims<'_>>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
         let mut stream = self.model.stream_text(request);
@@ -698,6 +746,7 @@ impl AskService {
                             &text,
                             checks.requested_difference,
                             checks.expected_parts,
+                            recovery,
                         )?
                     } else {
                         (sources.validate(&text)?, Vec::new())

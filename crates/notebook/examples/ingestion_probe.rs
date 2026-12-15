@@ -2,7 +2,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -13,12 +13,20 @@ use domain::{
     values::TopicName,
 };
 use extract::{pdf::Limits, subprocess::ChildCommand};
+use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
 use ingest::{
     embed::{EmbedConfig, embed_paper_local},
     metadata::MetadataResolver,
     pipeline::{ExtractConfig, Pipeline, StageError},
 };
-use llm::stub::{HashEmbedder, StubLanguageModel};
+use llm::{
+    local::LocalLlama,
+    stub::{HashEmbedder, StubLanguageModel},
+    traits::{
+        GenerationRequest, JsonResponse, JsonSchema, LanguageModel, ModelError, ModelInfo,
+        TextEvent,
+    },
+};
 use notebook::ask::AskService;
 use search::hybrid::{Retrieval, RetrievalConfig, Retriever};
 use store::{
@@ -32,13 +40,89 @@ use store::{
 
 type RunError = Box<dyn std::error::Error + Send + Sync>;
 
+#[derive(serde::Serialize)]
+struct ProbeCall {
+    instructions: String,
+    raw_answer: String,
+}
+
+struct ProbeModel {
+    inner: LocalLlama,
+    calls: Mutex<Vec<ProbeCall>>,
+}
+
+impl LanguageModel for ProbeModel {
+    fn stream_text(
+        &self,
+        request: GenerationRequest,
+    ) -> BoxStream<'_, Result<TextEvent, ModelError>> {
+        let index = self.calls.lock().ok().map(|mut calls| {
+            let index = calls.len();
+            calls.push(ProbeCall {
+                instructions: request.instructions.clone(),
+                raw_answer: String::new(),
+            });
+            index
+        });
+        self.inner
+            .stream_text(request)
+            .inspect(move |event| {
+                if let (Some(index), Ok(TextEvent::Delta(text))) = (index, event)
+                    && let Ok(mut calls) = self.calls.lock()
+                    && let Some(call) = calls.get_mut(index)
+                    && call.raw_answer.len().saturating_add(text.len()) <= 1_000_000
+                {
+                    call.raw_answer.push_str(text);
+                }
+            })
+            .boxed()
+    }
+
+    fn generate_json(
+        &self,
+        request: GenerationRequest,
+        schema: JsonSchema,
+    ) -> BoxFuture<'_, Result<JsonResponse, ModelError>> {
+        self.inner.generate_json(request, schema)
+    }
+
+    fn list_models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ModelError>> {
+        self.inner.list_models()
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), RunError> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [mode, run_dir, port, embed_port, question] = args.as_slice()
         && mode == "answer"
     {
-        return answer(Path::new(run_dir), port, embed_port, question.to_owned()).await;
+        return answer(
+            Path::new(run_dir),
+            port,
+            embed_port,
+            question.to_owned(),
+            10,
+            None,
+        )
+        .await;
+    }
+    if let [mode, run_dir, port, embed_port, budget, output, question] = args.as_slice()
+        && mode == "answer"
+    {
+        let budget: i64 = budget.parse()?;
+        if !(1..=10).contains(&budget) {
+            return Err("answer probe passage budget must be between 1 and 10".into());
+        }
+        return answer(
+            Path::new(run_dir),
+            port,
+            embed_port,
+            question.to_owned(),
+            budget,
+            Some(Path::new(output)),
+        )
+        .await;
     }
     let [pdf, digest, worker, models, run_dir, query] = args.as_slice() else {
         return Err(
@@ -141,6 +225,8 @@ async fn answer(
     port: &str,
     embed_port: &str,
     question: String,
+    budget: i64,
+    output: Option<&Path>,
 ) -> Result<(), RunError> {
     let path = run_dir.join("run.sqlite");
     if !path.is_file() || !run_dir.join("retrieval.json").is_file() {
@@ -156,6 +242,7 @@ async fn answer(
         .id;
     let papers = topics.papers_in(topic).await?;
     let mut settings = Settings::default();
+    settings.retrieval.passages_per_answer = budget;
     settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
     let embed_port = embed_port.parse()?;
     settings.models.local_embedding_port = Some(embed_port);
@@ -172,10 +259,14 @@ async fn answer(
         )
         .await?;
     }
+    let model = Arc::new(ProbeModel {
+        inner: LocalLlama::new(port.parse()?)?,
+        calls: Mutex::new(Vec::new()),
+    });
     let service = AskService {
         db,
         settings: Arc::new(settings),
-        model: Arc::new(llm::local::LocalLlama::new(port.parse()?)?),
+        model: model.clone(),
         embedder,
         key_configured: false,
     };
@@ -195,8 +286,30 @@ async fn answer(
         }
     );
     result?;
+    for event in &events {
+        if let AnswerEvent::Completed { citations, .. } = event {
+            for citation in citations {
+                if !passages.current_citation(topic, citation).await? {
+                    return Err(
+                        "the answer contains a citation that no longer resolves in the index"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
     let result = serde_json::to_string_pretty(&events)?;
-    std::fs::write(run_dir.join("answer-events.json"), &result)?;
+    if let Some(path) = output {
+        use std::io::Write;
+        std::fs::File::create_new(path)?.write_all(result.as_bytes())?;
+        let calls = model.calls.lock().map_err(|_| "probe trace unavailable")?;
+        serde_json::to_writer_pretty(
+            std::fs::File::create_new(path.with_extension("model.json"))?,
+            &*calls,
+        )?;
+    } else {
+        std::fs::write(run_dir.join("answer-events.json"), &result)?;
+    }
     println!("{result}");
     Ok(())
 }

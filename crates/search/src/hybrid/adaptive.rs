@@ -22,7 +22,7 @@ const QUERY_GLUE: &[&str] = &[
 
 impl Retriever {
     /// Search only the original clauses whose answers lack validated citations.
-    /// Preserve cited passages ahead of newly retrieved candidates.
+    /// Preserve the original source positions of all cited passages.
     ///
     /// # Errors
     /// Returns a storage error when the scoped search fails.
@@ -37,67 +37,56 @@ impl Retriever {
     ) -> Result<Option<Vec<RetrievedPassage>>, SearchError> {
         let facets = question_facets(question);
         let limit = self.config.top_n.min(SOURCE_LIMIT);
-        let mut selected: Vec<_> = previous
-            .iter()
-            .filter(|hit| cited.contains(&hit.passage_id))
-            .cloned()
-            .collect();
-        if limit <= selected.len() || selected.is_empty() || missing.is_empty() {
+        if limit <= cited.len() || cited.is_empty() || missing.is_empty() || previous.len() > limit
+        {
             return Ok(None);
         }
         let queries: Vec<_> = missing
             .iter()
             .filter_map(|part| facets.get(*part))
-            .cloned()
+            .map(|facet| facet.words.clone())
             .collect();
         let filter = CandidateFilter::new(topic, scope, None, None);
         let previous = previous.to_vec();
+        let cited = cited.clone();
         Ok(self
             .db
             .call(move |conn| {
                 let txn = conn.transaction()?;
                 let seen: HashSet<_> = previous.iter().map(|hit| hit.passage_id).collect();
-                let mut used: HashSet<_> = selected.iter().map(|hit| hit.passage_id).collect();
+                let mut selected: Vec<_> = previous.iter().cloned().map(Some).collect();
+                selected.resize_with(limit, || None);
+                let mut free = previous
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, hit)| (!cited.contains(&hit.passage_id)).then_some(index))
+                    .chain(previous.len()..limit);
+                let mut added_ids = HashSet::new();
                 let mut added = false;
                 for words in queries {
-                    if selected.len() == limit {
-                        break;
-                    }
-                    let expression = match_expression(&words.join(" "));
+                    let variants = recovery_terms(&words);
+                    let expression = match_expression(
+                        &variants
+                            .iter()
+                            .flatten()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
                     let hits = keyword_hits(&txn, &filter, &expression, CANDIDATES_PER_QUERY)?;
-                    let best = hits
-                        .into_iter()
-                        .filter(|hit| {
-                            !seen.contains(&hit.passage_id) && !used.contains(&hit.passage_id)
-                        })
-                        .filter_map(|hit| {
-                            let terms: HashSet<_> =
-                                terms(&hit.text).map(str::to_lowercase).collect();
-                            let overlap = words
-                                .iter()
-                                .filter(|word| terms.contains(*word))
-                                .collect::<HashSet<_>>()
-                                .len();
-                            (overlap >= words.len().min(2)).then_some((overlap, hit))
-                        })
-                        .max_by(|(a, lhs), (b, rhs)| {
-                            a.cmp(b).then_with(|| rhs.passage_id.cmp(&lhs.passage_id))
-                        });
-                    if let Some((_, hit)) = best {
-                        used.insert(hit.passage_id);
-                        selected.push(hit);
+                    let best = best_recovery_hit(hits, &variants, &seen, &added_ids);
+                    if let Some(hit) = best {
+                        let Some(slot) = free.next().and_then(|index| selected.get_mut(index))
+                        else {
+                            break;
+                        };
+                        added_ids.insert(hit.passage_id);
+                        *slot = Some(hit);
                         added = true;
                     }
                 }
                 txn.commit()?;
-                let remaining = limit.saturating_sub(selected.len());
-                selected.extend(
-                    previous
-                        .into_iter()
-                        .filter(|hit| used.insert(hit.passage_id))
-                        .take(remaining),
-                );
-                Ok(added.then_some(selected))
+                Ok(added.then(|| selected.into_iter().flatten().collect()))
             })
             .await?)
     }
@@ -136,7 +125,7 @@ impl Retriever {
             .collect::<HashSet<_>>();
         let seed = previous.to_vec();
         let filter = CandidateFilter::new(topic, scope, None, None);
-        let mut queries = facets;
+        let mut queries: Vec<_> = facets.into_iter().map(|facet| facet.words).collect();
         if recovery {
             queries.push(content_words(query).take(32).collect());
         }
@@ -176,6 +165,79 @@ impl Retriever {
     }
 }
 
+fn recovery_terms(words: &[String]) -> Vec<Vec<String>> {
+    let mut seen = HashSet::new();
+    words
+        .iter()
+        .filter(|word| seen.insert(word.as_str()))
+        .map(|word| {
+            let mut variants = vec![word.clone()];
+            if word.len() >= 4 && word.bytes().all(|b| b.is_ascii_alphabetic()) {
+                if let Some(singular) = word.strip_suffix('s').filter(|base| !base.ends_with('s')) {
+                    variants.push(singular.to_owned());
+                } else if !word.ends_with('s') {
+                    variants.push(format!("{word}s"));
+                }
+            }
+            variants
+        })
+        .collect()
+}
+
+fn best_recovery_hit(
+    hits: Vec<RetrievedPassage>,
+    variants: &[Vec<String>],
+    seen: &HashSet<PassageId>,
+    added: &HashSet<PassageId>,
+) -> Option<RetrievedPassage> {
+    let mut frequencies = vec![0; variants.len()];
+    let scored: Vec<_> = hits
+        .into_iter()
+        .map(|hit| {
+            let terms: HashSet<_> = terms(&hit.text).map(str::to_lowercase).collect();
+            let matches: Vec<_> = variants
+                .iter()
+                .enumerate()
+                .filter_map(|(index, group)| {
+                    group
+                        .iter()
+                        .any(|word| terms.contains(word))
+                        .then_some(index)
+                })
+                .collect();
+            for index in &matches {
+                if let Some(frequency) = frequencies.get_mut(*index) {
+                    *frequency += 1;
+                }
+            }
+            (hit, matches)
+        })
+        .collect();
+    let limit = scored.len() + 1;
+    scored
+        .into_iter()
+        .filter(|(hit, matches)| {
+            matches.len() >= variants.len().min(2)
+                && !seen.contains(&hit.passage_id)
+                && !added.contains(&hit.passage_id)
+        })
+        .map(|(hit, matches)| {
+            // Terms shared by nearly every candidate (for example "watch") have
+            // less discriminating power than the name of a setting or entity.
+            let score = matches
+                .iter()
+                .filter_map(|index| frequencies.get(*index))
+                .map(|frequency| limit as f64 / (*frequency as f64 + 1.0))
+                .sum::<f64>();
+            (score, hit)
+        })
+        .max_by(|(a, lhs), (b, rhs)| {
+            a.total_cmp(b)
+                .then_with(|| rhs.passage_id.cmp(&lhs.passage_id))
+        })
+        .map(|(_, hit)| hit)
+}
+
 fn content_words(text: &str) -> impl Iterator<Item = String> + '_ {
     terms(text)
         .map(str::to_lowercase)
@@ -187,12 +249,43 @@ pub fn question_part_count(query: &str) -> usize {
     question_facets(query).len().max(1)
 }
 
-fn question_facets(query: &str) -> Vec<Vec<String>> {
+struct QuestionFacet<'a> {
+    words: Vec<String>,
+    clause: &'a str,
+}
+
+/// Extract just the original text of the missing question parts for a follow-up.
+#[must_use]
+pub fn missing_part_question(question: &str, missing: &[usize]) -> Option<String> {
+    let facets = question_facets(question);
+    let [first, remaining @ ..] = missing else {
+        return None;
+    };
+    let first_clause = facets.get(*first)?.clause;
+    if remaining.is_empty() {
+        return Some(first_clause.to_owned());
+    }
+    missing
+        .iter()
+        .map(|index| {
+            let clause = facets.get(*index)?.clause;
+            Some(format!("Part {}: {clause}", index + 1))
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|lines| lines.join("\n"))
+}
+
+fn question_facets(query: &str) -> Vec<QuestionFacet<'_>> {
     // Only split explicit clause separators. Ordinary phrases such as
     // "precision and recall" remain part of the original hybrid query.
-    let bounded: String = query.chars().take(1600).collect();
+    let end = query
+        .char_indices()
+        .nth(1600)
+        .map_or(query.len(), |(index, _)| index);
+    let bounded = query.get(..end).unwrap_or_default();
     let lower = bounded.to_ascii_lowercase();
     let mut start = 0;
+    let mut clause_start = 0;
     let mut facets = Vec::new();
     const SEPARATORS: &[&str] = &[
         "?",
@@ -215,15 +308,29 @@ fn question_facets(query: &str) -> Vec<Vec<String>> {
             .take(16)
             .collect::<Vec<_>>();
         if !words.is_empty() {
-            facets.push(words);
+            let clause = bounded
+                .get(clause_start..offset)
+                .unwrap_or_default()
+                .trim()
+                .trim_end_matches(',');
+            facets.push(QuestionFacet { words, clause });
         }
         start = offset + delimiter.len();
+        clause_start = if delimiter.starts_with(" and ") {
+            offset + " and ".len()
+        } else {
+            start
+        };
     }
     let tail = content_words(bounded.get(start..).unwrap_or_default())
         .take(16)
         .collect::<Vec<_>>();
-    if !tail.is_empty() && !facets.contains(&tail) {
-        facets.push(tail);
+    if !tail.is_empty() && !facets.iter().any(|facet| facet.words == tail) {
+        let clause = bounded.get(clause_start..).unwrap_or_default().trim();
+        facets.push(QuestionFacet {
+            words: tail,
+            clause,
+        });
     }
     if facets.len() < 2 {
         facets.clear();
