@@ -52,6 +52,21 @@ fn sparse_window_is_reported_even_when_the_full_pdf_is_unindexable() -> Result<(
     Ok(())
 }
 
+#[test]
+fn page_export_keeps_source_number_in_manifest() -> Result<(), ExtractError> {
+    let path = generated_fixture("valid-3pages.pdf");
+    let limits = Limits::default();
+    let (manifest, bytes) = extract::visual::export_visual_page(&path, 2, &limits)?;
+    assert_eq!(manifest.source_page, 2);
+    let pdf = pdf_oxide::PdfDocument::from_bytes(bytes).map_err(|_| ExtractError::Malformed)?;
+    assert_eq!(pdf.page_count().ok(), Some(1));
+    assert!(
+        pdf.extract_text(0)
+            .is_ok_and(|text| text.contains("PAGE TWO BETA"))
+    );
+    Ok(())
+}
+
 fn generated_fixture(name: &str) -> PathBuf {
     let path = Path::new(FIXTURE_ROOT).join("generated").join(name);
     assert!(

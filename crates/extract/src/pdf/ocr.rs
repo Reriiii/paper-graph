@@ -13,7 +13,7 @@ use pdf_oxide::{
 const MAX_OCR_PAGES: usize = 32;
 const SCAN_BUDGET: Duration = Duration::from_secs(60);
 const MAX_PIXELS: u64 = 12_000_000;
-use super::MIN_SCAN_CHARACTERS;
+use super::{BlockKind, MIN_SCAN_CHARACTERS, TextBlock};
 const MAX_MODEL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DICTIONARY_BYTES: u64 = 128 * 1024;
 
@@ -22,6 +22,11 @@ pub(super) struct ScanOcr<'a> {
     engine: Option<Option<OcrEngine>>,
     remaining: usize,
     started: Instant,
+}
+
+pub(super) struct RecoveredPage {
+    pub(super) text: String,
+    pub(super) regions: Vec<TextBlock>,
 }
 
 impl<'a> ScanOcr<'a> {
@@ -40,7 +45,7 @@ impl<'a> ScanOcr<'a> {
         page: usize,
         native: &str,
         bytes_left: usize,
-    ) -> Option<String> {
+    ) -> Option<RecoveredPage> {
         if self.remaining == 0
             || self.started.elapsed() >= SCAN_BUDGET
             || !sparse(native)
@@ -49,26 +54,74 @@ impl<'a> ScanOcr<'a> {
             return None;
         }
         self.remaining -= 1;
-        let images = pdf.extract_images(page).ok()?;
+        let images = pdf.page_image_handles(page).ok()?;
         let image = images
             .iter()
-            .filter(|image| image.width() >= 300 && image.height() >= 200)
-            .max_by_key(|image| u64::from(image.width()) * u64::from(image.height()))?;
-        if u64::from(image.width()) * u64::from(image.height()) > MAX_PIXELS {
-            return None;
-        }
+            .filter(|image| image.width >= 300 && image.height >= 200)
+            .filter(|image| u64::from(image.width) * u64::from(image.height) <= MAX_PIXELS)
+            .max_by_key(|image| u64::from(image.width) * u64::from(image.height))?;
         let engine = self
             .engine
             .get_or_insert_with(|| load_engine(self.path))
             .as_ref()?;
-        let image = image.to_dynamic_image().ok()?;
-        let result = engine.ocr_image(&image).ok()?;
+        let raster = image.decode().ok()?.to_dynamic_image().ok()?;
+        let result = engine.ocr_image(&raster).ok()?;
         let recovered = result.text_in_reading_order();
         if recovered.len() > bytes_left || sparse(&recovered) {
             return None;
         }
-        Some(recovered)
+        let mut regions: Vec<_> = result
+            .spans
+            .iter()
+            .filter_map(|span| {
+                let rect = span.bounding_rect();
+                let bounds = bounded_pixels(
+                    [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+                    raster.width(),
+                    raster.height(),
+                )?;
+                let text = span.text.trim();
+                (!text.is_empty()).then(|| TextBlock {
+                    text: text.to_owned(),
+                    kind: BlockKind::OcrRegion {
+                        paint_order: image.paint_order,
+                        bounds,
+                    },
+                })
+            })
+            .collect();
+        regions.sort_by_key(|region| match region.kind {
+            BlockKind::OcrRegion {
+                bounds: [left, top, ..],
+                ..
+            } => (top.saturating_add(5) / 10, left, top),
+            _ => (0, 0, 0),
+        });
+        // Keep the plain text when any box was dropped. This preserves indexed content.
+        let text_bytes = regions.iter().map(|block| block.text.len()).sum::<usize>();
+        if text_bytes.saturating_add(regions.len().saturating_sub(1)) != recovered.len() {
+            regions.clear();
+        }
+        Some(RecoveredPage {
+            text: recovered,
+            regions,
+        })
     }
+}
+
+fn bounded_pixels(rect: [f32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
+    if !rect.into_iter().all(f32::is_finite) {
+        return None;
+    }
+    let [left, top, right, bottom] = rect;
+    let bounds = [
+        left.max(0.0) as u32,
+        top.max(0.0) as u32,
+        right.ceil() as u32,
+        bottom.ceil() as u32,
+    ];
+    (bounds[0] < bounds[2] && bounds[1] < bounds[3] && bounds[2] <= width && bounds[3] <= height)
+        .then_some(bounds)
 }
 
 fn sparse(text: &str) -> bool {
@@ -113,5 +166,15 @@ mod tests {
             "The trial compared independently annotated expressions."
         ));
         assert!(load_engine(Path::new("missing-ocr-test-checkpoints")).is_none());
+    }
+
+    #[test]
+    fn ocr_region_coordinates_stay_inside_the_original_raster() {
+        assert_eq!(
+            bounded_pixels([2.5, 3.0, 10.2, 12.0], 20, 20),
+            Some([2, 3, 11, 12])
+        );
+        assert_eq!(bounded_pixels([2.0, 3.0, 25.0, 12.0], 20, 20), None);
+        assert_eq!(bounded_pixels([f32::NAN, 0.0, 1.0, 1.0], 20, 20), None);
     }
 }

@@ -59,6 +59,11 @@ impl Runner {
     /// # Errors
     /// Returns a store error if the queue or paper update failed.
     pub async fn recover(&self) -> Result<(), StoreError> {
+        for job in self.jobs.running_extractions().await? {
+            if self.pipeline.has_ocr_progress(job.paper_id).await {
+                self.jobs.yield_after_progress(job.id).await?;
+            }
+        }
         self.jobs.mark_interrupted().await?;
         self.papers.fail_stranded(INTERRUPTED).await
     }
@@ -158,6 +163,11 @@ impl Runner {
             };
         }
         let failure_reason = match outcome {
+            Err(StageError::OcrPending) if job.stage == JobStage::Extract => {
+                self.jobs.yield_after_progress(job.id).await?;
+                self.wake.notify_one();
+                return Ok(());
+            }
             Ok(Some(JobStage::Extract))
                 if self
                     .jobs
@@ -355,7 +365,7 @@ mod tests {
                 PassageRepo::new(db.clone()),
                 ExtractConfig {
                     command: ChildCommand::current()?,
-                    scan_command: None,
+                    ocr_model_dir: None,
                     limits: Limits::default(),
                     timeout: WAIT,
                 },

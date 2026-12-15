@@ -38,7 +38,7 @@ pub(super) fn caption_kind(line: &str) -> Option<BlockKind> {
     (!description.is_empty()).then_some(BlockKind::Caption { table })
 }
 
-pub(super) fn page_table_rows(
+pub(crate) fn page_table_rows(
     pdf: &PdfDocument,
     page: usize,
     blocks: &[TextBlock],

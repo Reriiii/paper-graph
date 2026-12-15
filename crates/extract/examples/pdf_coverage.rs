@@ -4,7 +4,8 @@ use std::{error::Error, path::Path, process::ExitCode, time::Duration};
 
 use extract::{
     pdf::{Limits, OCR_ENABLED},
-    subprocess::{extract_window_isolated, run_extract_window_child},
+    subprocess::{extract_window_isolated, run_extract_child, run_extract_window_child},
+    visual::export_visual_page,
 };
 
 type RunError = Box<dyn Error + Send + Sync>;
@@ -12,6 +13,43 @@ type RunError = Box<dyn Error + Send + Sync>;
 #[tokio::main]
 async fn main() -> Result<(), RunError> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, pdf, page, output] = args.as_slice()
+        && cmd == "visual"
+    {
+        use std::io::Write;
+        let (manifest, bytes) =
+            export_visual_page(Path::new(pdf), page.parse()?, &Limits::default())?;
+        let mut file = std::fs::File::create_new(output)?;
+        file.write_all(&bytes)?;
+        println!("{}", serde_json::to_string_pretty(&manifest)?);
+        return Ok(());
+    }
+    if let [
+        cmd,
+        pdf,
+        file_flag,
+        bytes,
+        pages_flag,
+        pages,
+        text_flag,
+        text,
+    ] = args.as_slice()
+        && cmd == "extract"
+        && file_flag == "--max-file-bytes"
+        && pages_flag == "--max-pages"
+        && text_flag == "--max-text-bytes"
+    {
+        let limits = Limits {
+            max_file_bytes: bytes.parse()?,
+            max_pages: pages.parse()?,
+            max_text_bytes: text.parse()?,
+        };
+        return worker_status(run_extract_child(
+            Path::new(pdf),
+            &limits,
+            &mut std::io::stdout().lock(),
+        ));
+    }
     if let [
         cmd,
         first,
@@ -42,11 +80,7 @@ async fn main() -> Result<(), RunError> {
             first.parse()?..=last.parse()?,
             &mut std::io::stdout().lock(),
         );
-        return if status == ExitCode::SUCCESS {
-            Ok(())
-        } else {
-            Err("could not write extraction response".into())
-        };
+        return worker_status(status);
     }
 
     let (pdf, first, last, models) = match args.as_slice() {
@@ -110,4 +144,12 @@ async fn main() -> Result<(), RunError> {
 
 fn model_path(value: &str) -> Option<&Path> {
     (value != "-").then(|| Path::new(value))
+}
+
+fn worker_status(status: ExitCode) -> Result<(), RunError> {
+    if status == ExitCode::SUCCESS {
+        Ok(())
+    } else {
+        Err("could not write extraction response".into())
+    }
 }

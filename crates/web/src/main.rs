@@ -20,7 +20,7 @@ mod startup {
     use domain::settings::Settings;
     use extract::{
         pdf::Limits,
-        subprocess::{run_extract_child_with_ocr, run_preview_child},
+        subprocess::{run_extract_child_with_ocr, run_extract_window_child, run_preview_child},
     };
     use ingest::import::Importer;
     use leptos::config::get_configuration;
@@ -52,6 +52,12 @@ mod startup {
         Version,
         Extract(PathBuf, Limits),
         ExtractOcr(PathBuf, Limits, PathBuf),
+        ExtractWindow(
+            PathBuf,
+            Limits,
+            Option<PathBuf>,
+            std::ops::RangeInclusive<u32>,
+        ),
         PreviewPdf(PathBuf, usize, Limits),
         RestoreAppendix(domain::ids::PaperId, Option<PathBuf>),
     }
@@ -86,6 +92,23 @@ mod startup {
         let is_path =
             |value: &OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
         let args = match args {
+            [cmd, first, last, models, file, rest @ ..]
+                if cmd == "extract-window" && is_path(file) =>
+            {
+                let models = if models == "-" {
+                    None
+                } else if is_path(models) {
+                    Some(models.into())
+                } else {
+                    return None;
+                };
+                return Some(Command::ExtractWindow(
+                    file.into(),
+                    extract_limits(rest)?,
+                    models,
+                    positive(first)?.try_into().ok()?..=positive(last)?.try_into().ok()?,
+                ));
+            }
             [cmd, paper, rest @ ..] if cmd == "restore-appendix" => {
                 let paper = domain::ids::PaperId::new(positive(paper)?.try_into().ok()?);
                 let dir = match rest {
@@ -168,6 +191,15 @@ mod startup {
                     &path,
                     &limits,
                     Some(&models),
+                    &mut std::io::stdout().lock(),
+                );
+            }
+            Some(Command::ExtractWindow(path, limits, models, pages)) => {
+                return run_extract_window_child(
+                    &path,
+                    &limits,
+                    models.as_deref(),
+                    pages,
                     &mut std::io::stdout().lock(),
                 );
             }

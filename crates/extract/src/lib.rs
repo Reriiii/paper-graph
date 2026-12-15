@@ -8,3 +8,4 @@ pub mod pdf;
 mod preview;
 pub mod references;
 pub mod subprocess;
+pub mod visual;

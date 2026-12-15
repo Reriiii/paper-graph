@@ -1,6 +1,6 @@
 //! Page-preserving PDF extraction for the isolated ingestion worker.
 
-mod layout;
+pub(crate) mod layout;
 #[cfg(feature = "ocr")]
 mod ocr;
 
@@ -215,6 +215,13 @@ pub struct ExtractedDocument {
     pub reference_start: Option<BlockRef>,
 }
 
+impl ExtractedDocument {
+    /// Refresh the bibliography boundary after replacing recovered pages.
+    pub fn refresh_reference_start(&mut self) {
+        self.reference_start = last_reference_heading(&self.pages);
+    }
+}
+
 /// A page of normalized text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedPage {
@@ -222,6 +229,20 @@ pub struct ExtractedPage {
     pub number: u32,
     /// Paragraphs and headings in reading order.
     pub blocks: Vec<TextBlock>,
+}
+
+impl ExtractedPage {
+    /// Whether this page has too little searchable text for normal indexing.
+    #[must_use]
+    pub fn is_sparse(&self) -> bool {
+        self.blocks
+            .iter()
+            .flat_map(|block| block.text.chars())
+            .filter(|c| c.is_alphanumeric())
+            .take(MIN_SCAN_CHARACTERS)
+            .count()
+            < MIN_SCAN_CHARACTERS
+    }
 }
 
 /// One nonempty unit of page text.
@@ -250,6 +271,13 @@ pub enum BlockKind {
     },
     /// One extracted table row with its column labels.
     TableRow,
+    /// Text recovered from one region of an original embedded image.
+    OcrRegion {
+        /// Zero-based image position in the source page's paint order.
+        paint_order: usize,
+        /// Left, top, right and bottom in the embedded image's pixel coordinates.
+        bounds: [u32; 4],
+    },
 }
 
 /// Address of a block in an extracted document.
@@ -440,12 +468,10 @@ fn parse_pdf(
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
         #[cfg(feature = "ocr")]
-        let text = if let Some(ocr) = &mut ocr {
-            ocr.recover(&pdf, (number - 1) as usize, &text, remaining)
-                .unwrap_or(text)
-        } else {
-            text
-        };
+        let (text, regions) = ocr
+            .as_mut()
+            .and_then(|ocr| ocr.recover(&pdf, (number - 1) as usize, &text, remaining))
+            .map_or_else(|| (text, Vec::new()), |page| (page.text, page.regions));
         remaining = remaining
             .checked_sub(text.len())
             .ok_or(ExtractError::TextTooLarge)?;
@@ -454,7 +480,16 @@ fn parse_pdf(
             .filter(|c| c.is_alphanumeric())
             .take(needed)
             .count();
-        let mut blocks = split_blocks(&text, &mut blocks_left)?;
+        #[cfg(not(feature = "ocr"))]
+        let regions = Vec::new();
+        let mut blocks = if regions.is_empty() {
+            split_blocks(&text, &mut blocks_left)?
+        } else {
+            blocks_left = blocks_left
+                .checked_sub(regions.len())
+                .ok_or(ExtractError::TextTooLarge)?;
+            regions
+        };
         // Keep the native text as evidence when a table cannot be reconstructed.
         if !blocks.iter().any(|block| {
             matches!(block.kind, BlockKind::Heading { .. }) && is_reference_title(&block.text)
@@ -592,7 +627,10 @@ fn heading_level(line: &str) -> Option<u8> {
     level.or_else(|| known_title(title).then_some(1))
 }
 
-fn split_blocks(text: &str, blocks_left: &mut usize) -> Result<Vec<TextBlock>, ExtractError> {
+pub(crate) fn split_blocks(
+    text: &str,
+    blocks_left: &mut usize,
+) -> Result<Vec<TextBlock>, ExtractError> {
     let mut blocks = Vec::new();
     let mut push = |block| {
         *blocks_left = blocks_left

@@ -224,6 +224,35 @@ impl JobRepo {
         self.complete(id, JobStatus::Done, None).await
     }
 
+    /// Queue the running job again after its worker saved partial progress.
+    ///
+    /// # Errors
+    /// Returns a store error if the running job cannot be updated.
+    pub async fn yield_after_progress(&self, id: JobId) -> Result<(), StoreError> {
+        self.complete(id, JobStatus::Queued, None).await
+    }
+
+    /// List interrupted extraction jobs so ingestion can check their OCR checkpoints.
+    ///
+    /// # Errors
+    /// Returns a store error if the rows cannot be read.
+    pub async fn running_extractions(&self) -> Result<Vec<Job>, StoreError> {
+        self.db
+            .call(|db| {
+                let mut statement = db.prepare(
+                    "SELECT id, paper_id, stage, status, attempts, last_error, updated_at
+                 FROM job WHERE stage = 'extract' AND status = 'running' ORDER BY id",
+                )?;
+                let mut rows = statement.query([])?;
+                let mut jobs = Vec::new();
+                while let Some(row) = rows.next()? {
+                    jobs.push(decode_job(row)?);
+                }
+                Ok(jobs)
+            })
+            .await
+    }
+
     /// Marks a running job as failed and stores up to 1,000 Unicode characters of its reason.
     ///
     /// # Errors
@@ -469,6 +498,18 @@ mod tests {
             repo.claim_next().await?.map(|job| job.stage),
             Some(JobStage::Extract)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn yielding_progress_reclaims_the_same_extraction_job() -> Result<(), StoreError> {
+        let (_, repo) = setup().await?;
+        let id = repo.enqueue(PAPER, JobStage::Extract).await?;
+        assert_eq!(repo.claim_next().await?.map(|job| job.id), Some(id));
+        repo.yield_after_progress(id).await?;
+        let next = repo.claim_next().await?;
+        assert_eq!(next.map(|job| (job.id, job.attempts)), Some((id, 2)));
+        assert_eq!(repo.for_paper(PAPER).await?.len(), 1);
         Ok(())
     }
 

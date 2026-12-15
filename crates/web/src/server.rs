@@ -100,19 +100,11 @@ impl AppState {
         let settings = &self.settings.ingest;
         let limits = Limits::from_settings(settings);
         let command = ChildCommand::current()?;
-        let scan_command = if let Some(directory) = &settings.ocr_model_dir {
-            if !extract::pdf::OCR_ENABLED {
-                return Err(std::io::Error::other(
-                    "OCR is configured. Build with the paper-graph ocr feature to use it.",
-                ));
-            }
-            Some(ChildCommand {
-                program: command.program.clone(),
-                leading_args: vec!["extract-ocr".into(), directory.into()],
-            })
-        } else {
-            None
-        };
+        if settings.ocr_model_dir.is_some() && !extract::pdf::OCR_ENABLED {
+            return Err(std::io::Error::other(
+                "OCR is configured. Build with the paper-graph ocr feature to use it.",
+            ));
+        }
         let resolver = MetadataResolver::new(
             sources,
             self.model.clone(),
@@ -125,7 +117,7 @@ impl AppState {
             PassageRepo::new(self.db.clone()),
             ExtractConfig {
                 command,
-                scan_command,
+                ocr_model_dir: settings.ocr_model_dir.as_deref().map(PathBuf::from),
                 limits,
                 timeout: std::time::Duration::from_secs(
                     settings.extract_timeout_secs.unsigned_abs(),
