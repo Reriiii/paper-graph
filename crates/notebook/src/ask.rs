@@ -1,5 +1,6 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
 use crate::{
+    count_difference::is_count_comparison,
     prompt::AnswerSources,
     validate::{REFUSAL, ValidatedAnswer, is_model_refusal},
 };
@@ -14,7 +15,9 @@ use futures::StreamExt;
 use llm::traits::{
     CallContext, Embedder, GenerationRequest, InputMessage, LanguageModel, ModelError, TextEvent,
 };
-use search::hybrid::{Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError};
+use search::hybrid::{
+    Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError, question_part_count,
+};
 use std::{borrow::Cow, sync::Arc};
 use store::{
     conversations::{ConversationRepo, Message},
@@ -46,6 +49,8 @@ struct AnswerChecks {
     buffered: bool,
     compared: Option<[PaperId; 2]>,
     numeric: bool,
+    requested_difference: bool,
+    expected_parts: usize,
     purpose: Option<&'static str>,
 }
 
@@ -429,15 +434,15 @@ impl AskService {
             None
         };
         let checks = AnswerChecks {
-            buffered: retrieval.as_ref().is_some_and(|result| {
-                result.assisted || result.comparison_papers.is_some() || result.detailed_comparison
-            }),
+            buffered: purpose.is_none(),
             compared: retrieval
                 .as_ref()
                 .and_then(|result| result.comparison_papers),
             numeric: retrieval
                 .as_ref()
                 .is_some_and(|result| result.detailed_comparison),
+            requested_difference: purpose.is_none() && is_count_comparison(question),
+            expected_parts: question_part_count(question),
             purpose,
         };
         let analysis_hits = if purpose.is_some() {
@@ -476,7 +481,6 @@ impl AskService {
             let (answer, retry) = if sources.passages.is_empty() {
                 (ValidatedAnswer::not_found(), true)
             } else {
-                self.check_budget().await?;
                 emit(
                     tx,
                     AnswerEvent::Sources {
@@ -484,6 +488,12 @@ impl AskService {
                     },
                 )
                 .await?;
+                if checks.requested_difference
+                    && let Some(answer) = sources.verify_count_difference(question)
+                {
+                    return Ok((answer, checks.buffered));
+                }
+                self.check_budget().await?;
                 let context = CallContext {
                     topic_id: Some(topic),
                     model: self.settings.models.answer().to_owned(),
@@ -497,12 +507,23 @@ impl AskService {
                 if let Some(instructions) = purpose {
                     request.instructions.push('\n');
                     request.instructions.push_str(instructions);
+                } else {
+                    request.instructions.push_str("\nStart with the shortest supported direct answer, using the prefix Answer: and a citation. Then put each additional cited statement on its own line. Every sentence needs its own current source marker. If parts of the question lack evidence, finish with a separate line beginning Missing:. For numerical findings, quote one complete source sentence or labelled table row verbatim, using a line beginning with > and ending with one source marker. Use one line for the whole quote. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
+                    if checks.expected_parts > 1 {
+                        request.instructions.push_str(&format!(
+                            " Address the {} parts in order. Prefix the first supported statement for each with Part 1:, Part 2:, and so on. If a part cannot be answered, report it in Missing:.",
+                            checks.expected_parts
+                        ));
+                    }
                 }
                 if checks.compared.is_some() {
                     request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
                 }
                 if checks.numeric {
                     request.instructions.push_str(" For numerical findings, quote one complete sentence or a complete labeled table excerpt verbatim, including model, variant, dataset, metric, and condition wherever the source states them. Put each quantitative quotation in its own paragraph, on a single line prefixed with > and followed by exactly one current source marker. Do not paraphrase numerical results or include figures in commentary. Use qualitative prose for synthesis and describe gaps when table labels cannot be associated with values.");
+                }
+                if checks.requested_difference {
+                    request.instructions.push_str(" The requested count difference could not be verified from labelled rows. Report any available count evidence as separate verbatim quotations and mark the difference as missing.");
                 }
                 self.generate_answer(&sources, request, &checks, tx).await?
             };
@@ -570,10 +591,12 @@ impl AskService {
                     }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let mut answer = if checks.numeric {
-                        sources.validate_numeric_evidence(&text)?
-                    } else if checks.buffered {
-                        sources.validate_buffered(&text)?
+                    let mut answer = if checks.buffered {
+                        sources.validate_chat(
+                            &text,
+                            checks.requested_difference,
+                            checks.expected_parts,
+                        )?
                     } else {
                         sources.validate(&text)?
                     };

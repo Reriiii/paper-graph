@@ -8,6 +8,7 @@
 pub mod analysis;
 pub mod ask;
 pub mod compare;
+mod count_difference;
 pub mod link_description;
 pub mod prompt;
 pub mod validate;

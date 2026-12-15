@@ -65,99 +65,134 @@ impl ValidatedAnswer {
 }
 
 impl AnswerSources<'_> {
-    /// Publish numeric findings as complete quotations from the cited passage.
-    pub(crate) fn validate_numeric_evidence(
+    /// Publish a concise answer and the individually cited claims that survive validation.
+    pub(crate) fn validate_chat(
         &self,
         output: &str,
+        requested_difference: bool,
+        expected_parts: usize,
     ) -> Result<ValidatedAnswer, domain::error::AppError> {
         let mut published = ValidatedAnswer::not_found();
-        let mut quotes = 0;
-        let mut withheld = false;
-        for paragraph in output
-            .split("\n\n")
+        let mut incomplete = requested_difference;
+        let mut covered_parts = vec![false; expected_parts];
+        let mut section = None;
+        for line in output
+            .lines()
             .map(str::trim)
-            .filter(|p| !p.is_empty() && !is_model_refusal(p))
+            .filter(|line| !line.is_empty())
         {
-            let numeric = paragraph.split('[').enumerate().any(|(i, part)| {
-                let prose = if i > 0 {
-                    if let Some((group, remaining)) = part.split_once(']')
-                        && group.split(',').map(str::trim).all(is_numeric_marker)
-                    {
-                        remaining
-                    } else {
-                        part
+            let claim = if let Some((label, rest)) = answer_label(line) {
+                match label.as_str() {
+                    "missing" => {
+                        incomplete = true;
+                        continue;
                     }
-                } else {
-                    part
-                };
-                prose.chars().any(|ch| ch.is_numeric())
-                    || prose.split(|ch: char| !ch.is_alphabetic()).any(|word| {
-                        word.eq_ignore_ascii_case("percent")
-                            || word.eq_ignore_ascii_case("percentage")
-                    })
-            });
-            let mut answer = self.validate_buffered(paragraph)?;
-            if answer.outcome != Outcome::Answered {
-                withheld = true;
+                    "answer" | "evidence" => rest.trim(),
+                    numbered if numbered.starts_with("part ") => {
+                        section = numbered
+                            .get("part ".len()..)
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .and_then(|n| n.checked_sub(1));
+                        rest.trim()
+                    }
+                    _ => line,
+                }
+            } else {
+                line
+            };
+            if is_model_refusal(claim)
+                || answer_label(claim).is_some_and(|(label, _)| label == "missing")
+            {
+                incomplete = true;
                 continue;
             }
-            if numeric {
-                let quotation = paragraph
-                    .strip_prefix("> ")
-                    .and_then(|text| text.rsplit_once(" ["));
-                let Some((quote, marker)) = quotation else {
-                    withheld = true;
+            for part in chat_claims(claim) {
+                let Some(mut checked) = self.check_claim(part)? else {
+                    incomplete = true;
                     continue;
                 };
-                let Some(passage) = marker
-                    .strip_suffix(']')
-                    .and_then(|marker| self.resolve(marker))
-                else {
-                    withheld = true;
-                    continue;
-                };
-                let Some(source) = complete_quotation(&passage.text, quote) else {
-                    withheld = true;
-                    continue;
-                };
-                let [citation] = answer.citations.as_mut_slice() else {
-                    withheld = true;
-                    continue;
-                };
-                citation.quote = source.chars().take(300).collect();
-                quotes += 1;
-            }
-            if published.outcome == Outcome::NotFound {
-                published = answer;
-            } else {
-                published.text.push_str("\n\n");
-                published.text.push_str(&answer.text);
-                published.citations.extend(answer.citations);
-            }
-            if published.citations.len() > 512 {
-                return Err(domain::error::AppError::ModelUnavailable {
-                    reason: "Too many citations in the response. Try a narrower question.".into(),
-                });
+                if let Some(covered) = section.and_then(|index| covered_parts.get_mut(index)) {
+                    *covered = true;
+                }
+                if published.outcome == Outcome::NotFound {
+                    published = checked;
+                } else {
+                    published.text.push_str("\n\n");
+                    published.text.push_str(&checked.text);
+                    published.citations.append(&mut checked.citations);
+                    for flag in checked.flags {
+                        if !published.flags.contains(&flag) {
+                            published.flags.push(flag);
+                        }
+                    }
+                }
+                if published.citations.len() > 512 {
+                    return Err(domain::error::AppError::ModelUnavailable {
+                        reason: "Too many citations in the response. Try a narrower question."
+                            .into(),
+                    });
+                }
             }
         }
-        if withheld || (published.outcome == Outcome::Answered && quotes == 0) {
-            published.text.push_str("\n\nSome numerical findings could not be verified as complete quotations in the available passages.");
+        incomplete |= expected_parts > 1 && covered_parts.contains(&false);
+        if incomplete && published.outcome == Outcome::Answered {
+            published.text.push_str(
+                "\n\nSome parts of the question could not be verified in the available passages.",
+            );
         }
         Ok(published)
     }
 
-    /// Withhold a buffered draft if its citation markers or paragraph coverage are invalid.
-    pub(crate) fn validate_buffered(
-        &self,
-        output: &str,
-    ) -> Result<ValidatedAnswer, domain::error::AppError> {
-        let answer = self.validate(output)?;
-        if answer.outcome == Outcome::Answered
-            && (answer.citations.is_empty() || !answer.flags.is_empty())
-        {
-            return Ok(ValidatedAnswer::not_found());
+    fn check_claim(&self, claim: &str) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
+        if let Some(quoted) = claim.strip_prefix("> ") {
+            let Some((quote, marker)) = quoted.rsplit_once(" [") else {
+                return Ok(None);
+            };
+            let Some(marker) = marker
+                .trim_end_matches(['.', '!', '?'])
+                .strip_suffix(']')
+                .filter(|id| is_numeric_marker(id))
+            else {
+                return Ok(None);
+            };
+            let Some(source) = self
+                .resolve(marker)
+                .and_then(|passage| complete_quotation(&passage.text, quote))
+            else {
+                return Ok(None);
+            };
+            let mut checked = self.validate(claim)?;
+            if let [citation] = checked.citations.as_mut_slice() {
+                citation.quote = source.chars().take(300).collect();
+                return Ok(Some(checked));
+            }
+            return Ok(None);
         }
-        Ok(answer)
+        let Some(prose) = trailing_citations(claim).and_then(|end| claim.get(..end)) else {
+            return Ok(None);
+        };
+        if !prose.chars().any(char::is_alphabetic) || has_number(prose) {
+            return Ok(None);
+        }
+        let mut checked = self.validate(claim)?;
+        let Some(end) = trailing_citations(&checked.text).filter(|_| !checked.citations.is_empty())
+        else {
+            return Ok(None);
+        };
+        if let Some((statement, markers)) = checked.text.split_at_checked(end)
+            && let Some(mark) = statement
+                .chars()
+                .next_back()
+                .filter(|ch| matches!(*ch, '.' | '!' | '?'))
+            && let Some(statement) = statement.strip_suffix(mark)
+        {
+            checked.text = format!(
+                "{} {}{mark}",
+                statement.trim_end(),
+                markers.trim().trim_end_matches(['.', '!', '?'])
+            );
+        }
+        Ok(Some(checked))
     }
 
     /// Validate the complete answer after joining the streamed deltas.
@@ -259,6 +294,126 @@ impl AnswerSources<'_> {
     }
 }
 
+fn answer_label(line: &str) -> Option<(String, &str)> {
+    let (heading, body) = line.split_once(':')?;
+    let label = heading
+        .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '*' | '_' | '#'))
+        .to_ascii_lowercase();
+    let body = if heading.trim_start().starts_with("**") {
+        body.strip_prefix("**").unwrap_or(body)
+    } else {
+        body
+    };
+    Some((label, body))
+}
+
+fn trailing_citations(claim: &str) -> Option<usize> {
+    let unpunctuated = claim.trim_end_matches(['.', '!', '?', '*']).trim_end();
+    let mut prose = unpunctuated;
+    while let Some((prefix, group)) = prose.rsplit_once('[') {
+        if !group
+            .strip_suffix(']')
+            .is_some_and(|ids| ids.split(',').map(str::trim).all(is_numeric_marker))
+        {
+            break;
+        }
+        prose = prefix.trim_end();
+    }
+    (prose.len() < unpunctuated.len()).then_some(prose.len())
+}
+
+fn has_number(prose: &str) -> bool {
+    prose.split('[').enumerate().any(|(index, part)| {
+        let text = if index > 0
+            && let Some((group, tail)) = part.split_once(']')
+            && group.split(',').map(str::trim).all(is_numeric_marker)
+        {
+            tail
+        } else {
+            part
+        };
+        text.chars().any(char::is_numeric)
+            || text.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "zero"
+                        | "one"
+                        | "two"
+                        | "three"
+                        | "four"
+                        | "five"
+                        | "six"
+                        | "seven"
+                        | "eight"
+                        | "nine"
+                        | "ten"
+                        | "eleven"
+                        | "twelve"
+                        | "thirteen"
+                        | "fourteen"
+                        | "fifteen"
+                        | "sixteen"
+                        | "seventeen"
+                        | "eighteen"
+                        | "nineteen"
+                        | "twenty"
+                        | "thirty"
+                        | "forty"
+                        | "fifty"
+                        | "sixty"
+                        | "seventy"
+                        | "eighty"
+                        | "ninety"
+                        | "percent"
+                        | "percentage"
+                        | "hundred"
+                        | "thousand"
+                        | "million"
+                        | "billion"
+                )
+            })
+    })
+}
+
+fn chat_claims(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        line = line.trim_start();
+        if line.is_empty() {
+            return None;
+        }
+        if line.starts_with("> ") {
+            return Some(std::mem::take(&mut line));
+        }
+        for (index, ch) in line.match_indices(['.', '!', '?']) {
+            let end = index + ch.len();
+            let (prose, after) = line.split_at_checked(end)?;
+            if !after.starts_with(char::is_whitespace) || abbreviation(prose) {
+                continue;
+            }
+            // Some models put citation markers after the sentence punctuation.
+            let mut tail = after.trim_start();
+            while let Some((ids, rest)) = tail.strip_prefix('[').and_then(|s| s.split_once(']')) {
+                if !ids.split(',').map(str::trim).all(is_numeric_marker) {
+                    break;
+                }
+                tail = rest.trim_start();
+            }
+            let (claim, rest) = line.split_at_checked(line.len() - tail.len())?;
+            line = rest;
+            return Some(claim.trim_end());
+        }
+        Some(std::mem::take(&mut line))
+    })
+}
+
+fn abbreviation(claim: &str) -> bool {
+    let word = claim.split_whitespace().next_back().unwrap_or_default();
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "e.g." | "i.e." | "vs." | "fig." | "al." | "dr." | "eq." | "no."
+    )
+}
+
 fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
     if quote.len() > 2500 || quote.contains('\n') {
         return None;
@@ -267,7 +422,7 @@ fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
     for (start, _) in source.match_indices(first).take(128) {
         let before = &source[..start];
         if !before.trim_end_matches([' ', '\t', '\r']).ends_with('\n')
-            && !before.trim_end().ends_with(['.', '?', '!', ':'])
+            && !before.trim_end().ends_with(['.', '?', '!'])
             && !before.trim().is_empty()
         {
             continue;

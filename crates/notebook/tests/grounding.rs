@@ -281,6 +281,190 @@ const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/grounding/transformers"
 );
+
+#[derive(Deserialize)]
+struct EvidenceAnswerCases {
+    case: Vec<EvidenceAnswerCase>,
+}
+
+#[derive(Deserialize)]
+struct EvidenceAnswerCase {
+    id: String,
+    question: String,
+    #[serde(default)]
+    expect_cited: Vec<EvidenceAnswerAnchor>,
+    expected_result: Option<String>,
+    #[serde(default)]
+    must_refuse: bool,
+}
+
+#[derive(Deserialize)]
+struct EvidenceAnswerAnchor {
+    source: String,
+    contains: String,
+}
+
+#[tokio::test]
+async fn grounding_publishes_the_requested_count_difference_and_rejects_other_metrics()
+-> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/grounding/evidence-based-answers");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let source_name = "dataset-comparison.md";
+    let source = fs::read_to_string(dir.join("sources").join(source_name))?;
+    let db = Db::open_in_memory()?;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Dataset comparison")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let paper = papers
+        .insert(NewPaper::new(
+            "Dataset comparison",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, paper).await?;
+    let doc = ExtractedDocument {
+        page_count: 1,
+        pages: vec![ExtractedPage {
+            number: 1,
+            blocks: source
+                .trim()
+                .split("\n\n")
+                .map(|text| TextBlock {
+                    text: text.to_owned(),
+                    kind: if text.starts_with("Table 1:") {
+                        BlockKind::TableRow
+                    } else {
+                        BlockKind::Body
+                    },
+                })
+                .collect(),
+        }],
+        ..Default::default()
+    };
+    PassageRepo::new(db.clone())
+        .replace_for_paper(paper, chunk(&doc, &ChunkConfig::default())?)
+        .await?;
+    papers.set_status(paper, PaperStatus::Ready, None).await?;
+    for case in cases.case {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_stream(["SnapNTell reports 1,818 more for that metric [S1]."])
+                .with_stream(["NOT_FOUND"]),
+        );
+        let service = AskService {
+            db: db.clone(),
+            settings: Arc::new(Settings::default()),
+            model: model.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: true,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(topic, None, case.question, vec![paper], None, &tx)
+            .await?;
+        let (mut answer, mut outcome, mut citations) = (String::new(), None, Vec::new());
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome: final_outcome,
+                    citations: current,
+                    ..
+                } => {
+                    outcome = Some(final_outcome);
+                    citations = current;
+                }
+                _ => (),
+            }
+        }
+        assert!(!answer.contains("1,818"), "{}", case.id);
+        if case.must_refuse {
+            assert_eq!(outcome, Some(Outcome::NotFound), "{}", case.id);
+            assert!(citations.is_empty(), "{}", case.id);
+        } else {
+            let expected = case.expected_result.ok_or("missing expected count")?;
+            assert_eq!(outcome, Some(Outcome::Answered), "{}", case.id);
+            assert!(answer.contains(&expected), "{}", case.id);
+            assert!(model.requests().is_empty(), "{}", case.id);
+            for anchor in case.expect_cited {
+                assert_eq!(anchor.source, source_name);
+                assert!(
+                    citations.iter().any(|citation| {
+                        citation.paper_id == Some(paper)
+                            && citation.page == "1"
+                            && citation.quote.contains(&anchor.contains)
+                    }),
+                    "{}",
+                    case.id
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_publishes_only_supported_parts_and_persists_the_gap()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: Arc::new(StubLanguageModel::new().with_stream([
+            "Part 1: The study discusses the optical pulse. [S1] An uncited claim came later.\n\n",
+            "Part 2: It used 600 training examples [S1].\n\nAnswer: **Missing:** [S1]",
+        ])),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .run(
+            corpus.topic,
+            None,
+            "What optical pulse does Cedar Origin discuss, and what was its training size?".into(),
+            vec![paper],
+            None,
+            &tx,
+        )
+        .await?;
+    let (mut answer, mut started) = (String::new(), None);
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Started {
+                conversation_id,
+                message_id,
+            } => started = Some((conversation_id, message_id)),
+            AnswerEvent::Delta { text } => answer.push_str(&text),
+            _ => (),
+        }
+    }
+    assert!(
+        answer.starts_with("The study discusses the optical pulse [S1]."),
+        "{answer}"
+    );
+    assert!(!answer.contains("uncited claim"), "{answer}");
+    assert!(!answer.contains("600"), "{answer}");
+    assert!(!answer.contains("Missing:"), "{answer}");
+    assert!(answer.contains("could not be verified"), "{answer}");
+    let (conversation_id, message_id) = started.ok_or("missing start")?;
+    let saved = store::conversations::ConversationRepo::new(corpus.db)
+        .get(conversation_id)
+        .await?;
+    let message = saved
+        .messages
+        .iter()
+        .find(|m| m.id == message_id)
+        .ok_or("missing saved answer")?;
+    assert_eq!(message.content, answer);
+    assert_eq!(message.outcome, Some(Outcome::Answered));
+    Ok(())
+}
 const GRAPH_FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/grounding/topic-evidence-graph"
@@ -1134,7 +1318,7 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
     let model = Arc::new(
         StubLanguageModel::new()
             .with_stream(["NOT_", "FOUND", " [S1]"])
-            .with_stream(["It used an anneal at 430 kelvin [S2]."]),
+            .with_stream(["> Measurement protocol used an anneal at 430 kelvin. [S2]"]),
     );
     let mut settings = Settings::default();
     settings.models.embedding_model = "hash".into();

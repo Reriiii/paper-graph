@@ -101,6 +101,11 @@ fn content_words(text: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|word| !STOP.contains(&word.as_str()) && !QUERY_GLUE.contains(&word.as_str()))
 }
 
+/// Count explicit question parts using the same separators as evidence retrieval.
+pub fn question_part_count(query: &str) -> usize {
+    question_facets(query).len().max(1)
+}
+
 fn question_facets(query: &str) -> Vec<Vec<String>> {
     // Only split explicit clause separators. Ordinary phrases such as
     // "precision and recall" remain part of the original hybrid query.

@@ -339,8 +339,7 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
             message_id,
         },
         AnswerEvent::Sources { sources },
-        AnswerEvent::Delta { .. },
-        AnswerEvent::Delta { .. },
+        AnswerEvent::Delta { text },
         AnswerEvent::Completed {
             outcome: Outcome::Answered,
             citations,
@@ -353,6 +352,7 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
     assert_eq!(sources.len(), 1);
     assert_eq!(sources[0].paper_id, paper);
     assert_eq!(flags, &[AnswerFlag::InvalidCitationsRemoved]);
+    assert_eq!(text, "Result [S1]");
     assert_eq!(citations[0].quote, "Solar flare");
     let id = json!({"conversation_id":conversation_id});
     let saved = app
