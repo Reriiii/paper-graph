@@ -60,6 +60,8 @@ In OpenAI mode, OpenAI receives the text needed for enabled model operations. Wi
 
 For development comparisons, report document coverage, evidence-page retrieval, and answer accuracy by evidence type alongside the headline scores. Label matched subsets and tests that supply annotated evidence pages as diagnostics. QASPER and ScholarQABench are secondary benchmarks for single-paper text QA and cross-paper synthesis.
 
+Use the [offline evaluation guide](specs/016-evaluation-reliability/quickstart.md) to prepare both systems' saved predictions with the same versioned export rules before comparing scores. The [replay results](specs/016-evaluation-reliability/results.md) document formatting effects, broken citation references and missing predictions.
+
 ## Development
 
 Run `cargo xtask check` for fixture generation, formatting, Clippy, workspace tests, and server and WebAssembly checks. Use `cargo xtask perf` for synthetic search and graph benchmarks.

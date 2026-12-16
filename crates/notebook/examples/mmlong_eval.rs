@@ -63,6 +63,18 @@ struct Prediction {
     source_batches: usize,
 }
 
+fn record_failure(writer: &mut fs::File, index: usize, stage: &str) -> Result<(), RunError> {
+    writeln!(
+        writer,
+        "{}",
+        serde_json::json!({
+            "index":index, "outcome":Outcome::Error, "failure_stage":stage,
+            "answer":"", "retrieved_pages":[], "cited_pages":[]
+        })
+    )?;
+    Ok(())
+}
+
 fn source_pdf(root: &Path, name: &str) -> Result<PathBuf, RunError> {
     let mut components = Path::new(name).components();
     if !matches!(
@@ -213,7 +225,10 @@ async fn run_questions(
                 )?;
                 count += 1;
             }
-            Err(error) => eprintln!("question {index} failed: {error}"),
+            Err(error) => {
+                eprintln!("question {index} failed: {error}");
+                record_failure(&mut *output.lock().await, index, "question")?;
+            }
         }
     }
     Ok(count)
@@ -242,6 +257,7 @@ async fn replay_index(
         let question = questions.get(index).ok_or("invalid cohort index")?;
         let Some(&paper) = scopes.get(question.question.trim()) else {
             eprintln!("question {index} has no saved paper scope");
+            record_failure(&mut *output.lock().await, index, "scope")?;
             continue;
         };
         run_questions(
@@ -265,18 +281,30 @@ fn diagnostics(
     let mut by_index = BTreeMap::new();
     for prediction in predictions {
         let index = prediction.index;
+        if index >= questions.len() {
+            return Err(format!("out-of-range prediction for question {index}").into());
+        }
         if cohort.contains(&index) && by_index.insert(index, prediction).is_some() {
             return Err(format!("duplicate prediction for question {index}").into());
         }
     }
     let (mut eligible, mut any, mut all, mut cited, mut refused, mut false_abstentions) =
         (0, 0, 0, 0, 0, 0);
+    let (mut answered, mut failed, mut cited_all, mut answers_on_unanswerable) = (0, 0, 0, 0);
     for &index in cohort {
         let question = questions.get(index).ok_or("invalid cohort index")?;
         let prediction = by_index.get(&index);
-        if prediction.is_some_and(|p| p.outcome == Outcome::NotFound) {
-            refused += 1;
-            false_abstentions += usize::from(question.answer_format != "None");
+        match prediction.map(|p| p.outcome) {
+            Some(Outcome::NotFound) => {
+                refused += 1;
+                false_abstentions += usize::from(question.answer_format != "None");
+            }
+            Some(Outcome::Answered) => {
+                answered += 1;
+                answers_on_unanswerable += usize::from(question.answer_format == "None");
+            }
+            Some(Outcome::Error | Outcome::RefusedBudget) => failed += 1,
+            None => {}
         }
         if question.answer_format == "None" {
             continue;
@@ -289,14 +317,21 @@ fn diagnostics(
             continue;
         }
         eligible += 1;
-        if let Some(p) = prediction {
+        if let Some(p) =
+            prediction.filter(|p| matches!(p.outcome, Outcome::Answered | Outcome::NotFound))
+        {
             any += usize::from(pages.iter().any(|page| p.retrieved_pages.contains(page)));
             all += usize::from(pages.iter().all(|page| p.retrieved_pages.contains(page)));
-            cited += usize::from(pages.iter().any(|page| p.cited_pages.contains(page)));
+            if p.outcome == Outcome::Answered {
+                cited += usize::from(pages.iter().any(|page| p.cited_pages.contains(page)));
+                cited_all += usize::from(pages.iter().all(|page| p.cited_pages.contains(page)));
+            }
         }
     }
     Ok(serde_json::json!({
-        "selected": cohort.len(), "predictions": by_index.len(),
+        "selected": cohort.len(), "predictions": answered + refused,
+        "answered": answered, "failed": failed, "cited_all_pages": cited_all,
+        "answers_on_unanswerable": answers_on_unanswerable,
         "missing_predictions": cohort.len() - by_index.len(),
         "missing_question_ids": cohort.iter().filter(|index| !by_index.contains_key(index)).collect::<Vec<_>>(),
         "answerable_with_annotated_pages": eligible, "retrieved_any_page": any,
@@ -379,8 +414,12 @@ async fn main() -> Result<(), RunError> {
         [mode, cohort, run, ..] if matches!(mode.as_str(), "local" | "groq" | "local-extracted" | "local-replay") => (cohort, Ok(run)),
         _ => return Err("use report COHORT PREDICTIONS, local COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL, local-extracted COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL EXTRACTION_JSON, local-replay COHORT RUN_DIR EMBED_PORT MODEL_PORT MODEL INDEX_DB, or groq COHORT RUN_DIR EMBED_PORT MAX_REQUESTS".into()),
     };
-    let cohort: BTreeSet<usize> =
+    let indices: Vec<usize> =
         serde_json::from_reader(BufReader::new(fs::File::open(cohort_file)?))?;
+    let cohort = indices.iter().copied().collect::<BTreeSet<_>>();
+    if indices.len() != cohort.len() {
+        return Err("duplicate cohort index".into());
+    }
     if cohort.is_empty() || cohort.last().is_some_and(|&index| index >= questions.len()) {
         return Err("cohort requires valid question indices".into());
     }
@@ -499,6 +538,7 @@ async fn main() -> Result<(), RunError> {
         return Err("local-extracted requires a cohort from a single document".into());
     }
     for (doc, selected) in docs {
+        let indices = selected.iter().map(|(i, _)| *i).collect::<Vec<_>>();
         if let Err(error) = run_document(
             service.clone(),
             topic,
@@ -511,6 +551,15 @@ async fn main() -> Result<(), RunError> {
         .await
         {
             eprintln!("document {doc} failed: {error}");
+            // A write failure can occur after partial success. Never append duplicate IDs.
+            let saved = read_predictions(&prediction_path)?
+                .into_iter()
+                .map(|p| p.index)
+                .collect::<BTreeSet<_>>();
+            let mut writer = output.lock().await;
+            for index in indices.into_iter().filter(|i| !saved.contains(i)) {
+                record_failure(&mut writer, index, "document")?;
+            }
         }
         if groq
             .as_ref()
@@ -541,6 +590,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn errors_are_neither_predictions_nor_abstentions() -> Result<(), RunError> {
+        let q = Question {
+            doc_id: "test.pdf".into(),
+            question: "What?".into(),
+            evidence_pages: "[1,2]".into(),
+            answer_format: "Str".into(),
+        };
+        let rows = serde_json::from_value(serde_json::json!([
+            {"index":0,"outcome":"error","answer":"","retrieved_pages":[1],"cited_pages":[1]},
+            {"index":1,"outcome":"answered","answer":"7","retrieved_pages":[1,2],"cited_pages":[1,2]}
+        ]))?;
+        let report = diagnostics(&BTreeSet::from([0, 1]), &[q.clone(), q], rows)?;
+        assert_eq!(report["failed"], 1);
+        assert_eq!(report["predictions"], 1);
+        assert_eq!(report["missing_predictions"], 0);
+        assert_eq!(report["abstentions"], 0);
+        assert_eq!(report["retrieved_any_page"], 1);
+        assert_eq!(report["cited_all_pages"], 1);
+        Ok(())
+    }
+
+    #[test]
     fn missing_predictions_stay_in_coverage_denominator() -> Result<(), RunError> {
         let q = Question {
             doc_id: "doc.pdf".into(),
@@ -563,6 +634,8 @@ mod tests {
         assert_eq!(report["retrieved_all_pages"], 0);
         assert_eq!(report["missing_predictions"], 1);
         assert_eq!(report["false_abstentions"], 1);
+        assert_eq!(report["answered"], 0);
+        assert_eq!(report["cited_all_pages"], 0);
         Ok(())
     }
 }
