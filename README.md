@@ -2,6 +2,8 @@
 
 Paper Graph is a local research notebook for papers. Organize PDFs into topics, search their text, ask follow-up questions grounded in your sources, and open citations in a highlighted PDF preview.
 
+[Release notes and known limitations](CHANGELOG.md) · [Document QA evaluation](specs/018-ocr-throughput/full-benchmark.md)
+
 ![Paper Graph workspace with Sources on the left, Chat in the center, and Tools on the right](docs/workspace-overview.png)
 
 ## Run locally

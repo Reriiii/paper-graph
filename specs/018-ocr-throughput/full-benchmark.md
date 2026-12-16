@@ -54,8 +54,7 @@ from 87 to 134. The rerun abstained on 484 shared questions where it retrieved
 an annotated page, including 127 where the baseline had missed every annotated
 page. The answer may still be absent from the retrieved passage even when the
 page matches. The first-line metric can also miss equivalent wording and
-longer answers. Official Accuracy and F1 require the benchmark's separate
-answer-extraction and scoring procedure and were not measured here. The table
+longer answers. The follow-up offline scores below use a separate scoring step. The table
 uses all 844 eligible questions for page hits, including those whose PDFs failed.
 
 Of the 135 PDFs, 126 became ready, eight failed and one was still processing at
@@ -63,6 +62,36 @@ the readiness deadline. The eight failed PDFs match the encrypted files from
 the earlier extraction audit and account for 93 questions. The notebook skipped
 nine questions on the timed-out `digitalmeasurementframework22feb2011v6novideo-110221233835-phpapp01_95.pdf`.
 The offline exporter classified these 102 questions as failures.
+
+## Follow-up scoring and error analysis
+
+Both runs used the 1,082 rows in the [upstream snapshot](https://github.com/mayubo2333/MMLongBench-Doc/tree/d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384)
+and its `eval/eval_score.py` functions. Paper Graph extracted the first answer
+line locally in place of the default GPT-4o extraction stage. Explicit refusals
+were mapped to `Not answerable`. Infrastructure failures received zero and
+counted in the F1 precision denominator. These are diagnostic scores. A direct
+leaderboard comparison requires matching the extraction protocol as well.
+
+| Metric | Native text | Optimized OCR and vision |
+|---|---:|---:|
+| Overall Accuracy | 21.25% | 21.40% |
+| Overall F1 | 5.32% | 6.00% |
+| Answerable Accuracy | 3.37% | 4.02% |
+| Unanswerable Accuracy | 90.13% | 88.34% |
+| Single-page Accuracy | 5.85% | 7.40% |
+| Cross-page Accuracy | 1.61% | 1.08% |
+
+Of the 859 answerable questions, the optimized run attempted 174, declined
+592 and lost 93 to document processing failures. For 401 of the refusals,
+retrieved page ranges covered every annotated page. This measure does not
+establish that the relevant passage or visual relationship reached the model.
+The saved events also cannot distinguish a model refusal from a rejected draft.
+
+All 43 attempted integer answers and 37 attempted list answers scored zero.
+The extractor left units attached to some numbers and dropped later parts of
+multi-part answers. For example, it retained only the first of two requested
+items for question 74 (zero-based). An audit of full responses is needed to
+separate grading losses from answer errors.
 
 ## Artifacts
 
