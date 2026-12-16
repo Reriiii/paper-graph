@@ -1,0 +1,3 @@
+# Research
+
+Use explicit application outcomes and restrict textual abstentions to standalone sentinel values. An explanatory paragraph can mention a sentinel without refusing. Preserve numerical lists and Markdown links. Avoid blind removal of brackets. Bind citation IDs to the actual context array before scoring and flag missing links. A previous release already moved some citations, but the benchmark path bypassed that tool. Use one preparation entry point for new and archived responses. Follow the [serde_json Value API](https://docs.rs/serde_json/1.0.157/serde_json/value/enum.Value.html) for existing JSON records.
