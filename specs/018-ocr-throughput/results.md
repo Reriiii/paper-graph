@@ -1,5 +1,8 @@
 # MMLongBench-Doc OCR timings
 
+See the [completed full benchmark](full-benchmark.md) for application timing,
+coverage and answer diagnostics on 135 PDFs and 1,082 questions.
+
 ## Diagnosis
 
 In the earlier four-CPU Kaggle audit, Rust compilation took 27 min 49 s.
@@ -57,9 +60,8 @@ different backend. Reusing the binary removes compilation from the GPU run.
 The six-page comparison gives a 6.22× extraction speedup (83.9% less
 time) across separate CPU sessions. The app check timed the worker command
 alone, while the earlier probe included a JSON check per invocation.
-The extra six pages were smoke-tested only. No GPU comparison or full
-evaluation of the new configuration was performed. The original GPU
-run already in progress retains its old binary.
+The extra six pages were smoke-tested only. The [CPU and CUDA comparison](../019-ocr-device-comparison/results.md)
+and the [full application benchmark](full-benchmark.md) report the later runs.
 
 Formatting and strict Clippy passed for the workspace, with a separate
 strict Clippy run for the server with ocr-ort. The default workspace
