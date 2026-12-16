@@ -121,11 +121,33 @@ mod tests {
         }
     }
 
+    fn current_link<'a>(html: &'a str, navigation: &str) -> &'a str {
+        let label = format!("aria-label=\"{navigation}\"");
+        assert_eq!(html.matches(&label).count(), 1, "{navigation}");
+        let nav = html
+            .split_once(&label)
+            .and_then(|(_, rest)| rest.split_once("</nav>"))
+            .map(|(nav, _)| nav)
+            .unwrap_or_else(|| panic!("missing or unclosed {navigation}"));
+        let mut current = nav
+            .split("</a>")
+            .filter(|link| link.contains("aria-current=\"page\""));
+        let link = current
+            .next()
+            .unwrap_or_else(|| panic!("no current link in {navigation}"));
+        assert!(
+            current.next().is_none(),
+            "multiple current links in {navigation}"
+        );
+        link
+    }
+
     #[test]
     fn topic_routes_render_one_navigation_with_the_selected_tab_current() {
         for (path, slug, title) in [
             ("/topics/42/library", "library", "Library"),
             ("/topics/42/graph", "graph", "Graph"),
+            ("/topics/42/graph?view=evidence", "graph", "Graph"),
             ("/topics/42/search", "search", "Search"),
             ("/topics/42/notes", "notes", "Notes"),
         ] {
@@ -135,23 +157,26 @@ mod tests {
                 "{path}: {html}"
             );
             assert!(html.contains(&format!(">{title}</h2>")), "{path}: {html}");
-            assert_eq!(
-                html.matches("aria-label=\"Topic navigation\"").count(),
-                1,
-                "{path}"
-            );
-            assert_eq!(html.matches("aria-current=\"page\"").count(), 1, "{path}");
-            let current = html
-                .split("</a>")
-                .find(|link| link.contains(&format!("href=\"/topics/42/{slug}\"")));
+            let current = current_link(&html, "Topic navigation");
             assert!(
-                current.is_some_and(|link| {
-                    link.contains("aria-current=\"page\"")
-                        && link.contains(&format!("aria-label=\"{title}\""))
-                        && link.contains(&format!("<span>{title}</span>"))
-                }),
+                current.contains(&format!("href=\"/topics/42/{slug}\""))
+                    && current.contains(&format!("aria-label=\"{title}\""))
+                    && current.contains(&format!("<span>{title}</span>")),
                 "{path}: {html}"
             );
+        }
+    }
+
+    #[test]
+    fn graph_navigation_marks_only_the_requested_view_current() {
+        for (path, label) in [
+            ("/topics/42/graph", "Paper connections"),
+            ("/topics/42/graph?view=evidence", "Evidence"),
+        ] {
+            let html = render(path);
+            let current = current_link(&html, "Graph views");
+            assert!(current.contains(&format!("href=\"{path}\"")), "{current}");
+            assert!(current.contains(&format!(">{label}")), "{current}");
         }
     }
 
