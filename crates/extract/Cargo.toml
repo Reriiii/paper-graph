@@ -22,6 +22,7 @@ proptest = { workspace = true }
 
 [features]
 ocr = ["pdf_oxide/ocr-tract"]
+ocr-ort = ["pdf_oxide/ocr"]
 
 [[test]]
 name = "subprocess"

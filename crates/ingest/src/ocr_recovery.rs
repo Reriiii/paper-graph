@@ -4,7 +4,7 @@ use std::{
     fs,
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use extract::{
@@ -108,6 +108,7 @@ pub(crate) async fn recover(
     source: &Path,
     models: &Path,
     file: &Path,
+    max_window: usize,
 ) -> Result<ExtractedDocument, StageError> {
     let started = Instant::now();
     let budget_error = || ExtractError::Timeout {
@@ -135,7 +136,7 @@ pub(crate) async fn recover(
                 Ok(doc) => doc,
                 Err(ExtractError::NoText) => {
                     let probe = extractor
-                        .extract_window(config, source, 1, None, remaining()?)
+                        .extract_window(config, source, 1..=1, None, remaining()?)
                         .await?;
                     ExtractedDocument {
                         pages: (1..=probe.page_count)
@@ -159,32 +160,60 @@ pub(crate) async fn recover(
         }
     };
     let mut checkpoint_written = false;
-    while let Some(page) = state.doc.pages.get_mut(state.next) {
+    let mut batch = max_window.clamp(1, 8);
+    while let Some(page) = state.doc.pages.get(state.next) {
         if !page.is_sparse() {
             state.next += 1;
             continue;
         }
+        let first = page.number;
+        let last = state
+            .doc
+            .pages
+            .iter()
+            .skip(state.next)
+            .take(batch)
+            .take_while(|p| p.is_sparse())
+            .last()
+            .map_or(first, |p| p.number);
         let window = match remaining() {
             Ok(time) => {
+                // Leave time to retry a slow group individually. Never accept a
+                // partial group after the worker's internal 60s scan budget.
+                let time = if first == last {
+                    time
+                } else {
+                    (time / 2).min(Duration::from_secs(50))
+                };
                 extractor
-                    .extract_window(config, source, page.number, Some(models), time)
+                    .extract_window(config, source, first..=last, Some(models), time)
                     .await
             }
             Err(error) => Err(error),
         };
-        let mut window = match window {
+        let window = match window {
+            Err(ExtractError::Timeout { .. }) if first != last => {
+                batch = 1;
+                continue;
+            }
             Err(ExtractError::Timeout { .. }) if checkpoint_written => {
                 return Err(StageError::OcrPending);
             }
             result => result?,
         };
-        if window.page_count != state.doc.page_count {
+        if window.page_count != state.doc.page_count
+            || window.pages.iter().map(|page| page.number).ne(first..=last)
+        {
             return Err(ExtractError::Malformed.into());
         }
-        if let Some(recovered) = window.pages.pop() {
-            *page = recovered;
+        for recovered in window.pages {
+            *state
+                .doc
+                .pages
+                .get_mut(state.next)
+                .ok_or(ExtractError::Malformed)? = recovered;
+            state.next += 1;
         }
-        state.next += 1;
         if !valid(&state.doc, &config.limits) {
             return Err(ExtractError::TextTooLarge.into());
         }
@@ -217,7 +246,7 @@ pub(crate) async fn recover(
 pub(crate) fn window<'a>(
     config: &'a ExtractConfig,
     path: &'a Path,
-    page: u32,
+    pages: std::ops::RangeInclusive<u32>,
     models: Option<&'a Path>,
     timeout: std::time::Duration,
 ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
@@ -226,7 +255,7 @@ pub(crate) fn window<'a>(
         path,
         &config.limits,
         timeout,
-        page..=page,
+        pages,
         models,
     ))
 }

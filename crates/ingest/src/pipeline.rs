@@ -56,16 +56,16 @@ pub trait Extractor: Send + Sync {
         path: &'a Path,
     ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>>;
 
-    /// Read a single original page for resumable OCR.
+    /// Read an inclusive range of original pages for resumable OCR.
     fn extract_window<'a>(
         &'a self,
         config: &'a ExtractConfig,
         path: &'a Path,
-        page: u32,
+        pages: std::ops::RangeInclusive<u32>,
         models: Option<&'a Path>,
         timeout: Duration,
     ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
-        crate::ocr_recovery::window(config, path, page, models, timeout)
+        crate::ocr_recovery::window(config, path, pages, models, timeout)
     }
 }
 
@@ -343,6 +343,7 @@ impl Pipeline {
                 &path,
                 models,
                 &checkpoint,
+                extract::pdf::OCR_WINDOW_SIZE,
             )
             .await;
             if matches!(outcome, Err(StageError::Extract(ExtractError::NoText))) {
@@ -458,6 +459,146 @@ mod tests {
 
     struct FixtureExtractor;
 
+    #[derive(Default)]
+    struct WindowRecorder {
+        calls: std::sync::Mutex<Vec<(u32, u32)>>,
+        truncate: bool,
+        timeout: bool,
+    }
+
+    impl Extractor for WindowRecorder {
+        fn extract<'a>(
+            &self,
+            _: &'a ExtractConfig,
+            _: &'a Path,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async {
+                let mut doc = ExtractedDocument {
+                    page_count: 8,
+                    ..Default::default()
+                };
+                for number in 1..=8 {
+                    let mut blocks = vec![];
+                    if number == 6 {
+                        blocks.push(extract::pdf::TextBlock {
+                            kind: extract::pdf::BlockKind::Body,
+                            text: "Preserve this original native text with enough characters."
+                                .into(),
+                        });
+                    }
+                    doc.pages
+                        .push(extract::pdf::ExtractedPage { number, blocks });
+                }
+                Ok(doc)
+            })
+        }
+
+        fn extract_window<'a>(
+            &'a self,
+            _: &'a ExtractConfig,
+            _: &'a Path,
+            pages: std::ops::RangeInclusive<u32>,
+            _: Option<&'a Path>,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async move {
+                self.calls
+                    .lock()
+                    .map_err(|_| ExtractError::Crashed)?
+                    .push((*pages.start(), *pages.end()));
+                if self.timeout && pages.start() != pages.end() {
+                    return Err(ExtractError::Timeout { secs: 1 });
+                }
+                let mut doc = ExtractedDocument {
+                    page_count: 8,
+                    ..Default::default()
+                };
+                for number in pages {
+                    doc.pages.push(extract::pdf::ExtractedPage {
+                        number,
+                        blocks: vec![extract::pdf::TextBlock {
+                            kind: extract::pdf::BlockKind::Body,
+                            text: format!("Recovered a searchable line from image number {number}"),
+                        }],
+                    });
+                }
+                if self.truncate {
+                    doc.pages.pop();
+                }
+                Ok(doc)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn ocr_batches_only_consecutive_sparse_pages_and_retries_slow_groups() -> TestResult {
+        for timeout in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let (pipeline, _) = setup(dir.path(), None).await?;
+            let worker = WindowRecorder {
+                timeout,
+                ..Default::default()
+            };
+            let checkpoint = dir.path().join("checkpoint");
+            let doc = crate::ocr_recovery::recover(
+                &worker,
+                &pipeline.extract,
+                Path::new("test.pdf"),
+                Path::new("models"),
+                &checkpoint,
+                4,
+            )
+            .await?;
+            let calls = worker.calls.into_inner().map_err(|_| "worker failed")?;
+            if timeout {
+                assert_eq!(
+                    calls,
+                    [
+                        (1, 4),
+                        (1, 1),
+                        (2, 2),
+                        (3, 3),
+                        (4, 4),
+                        (5, 5),
+                        (7, 7),
+                        (8, 8)
+                    ]
+                );
+            } else {
+                assert_eq!(calls, [(1, 4), (5, 5), (7, 8)]);
+            }
+            assert!(doc.pages[5].blocks[0].text.starts_with("Preserve"));
+            assert!(doc.pages[7].blocks[0].text.ends_with("number 8"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn incomplete_ocr_window_never_advances_checkpoint() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (pipeline, _) = setup(dir.path(), None).await?;
+        let worker = WindowRecorder {
+            truncate: true,
+            ..Default::default()
+        };
+        let checkpoint = dir.path().join("checkpoint");
+        let result = crate::ocr_recovery::recover(
+            &worker,
+            &pipeline.extract,
+            Path::new("test.pdf"),
+            Path::new("models"),
+            &checkpoint,
+            4,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(StageError::Extract(ExtractError::Malformed))
+        ));
+        assert!(!checkpoint.exists());
+        Ok(())
+    }
+
     struct InterruptedOcr(std::sync::Mutex<Vec<u32>>);
 
     impl Extractor for InterruptedOcr {
@@ -473,14 +614,17 @@ mod tests {
             &'a self,
             _: &'a ExtractConfig,
             _: &'a Path,
-            page: u32,
+            pages: std::ops::RangeInclusive<u32>,
             models: Option<&'a Path>,
             _: Duration,
         ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
             Box::pin(async move {
                 let mut calls = self.0.lock().map_err(|_| ExtractError::Crashed)?;
                 if models.is_some() {
-                    calls.push(page);
+                    if pages.start() == &1 && pages.end() != &1 {
+                        return Err(ExtractError::Timeout { secs: 1 });
+                    }
+                    calls.push(*pages.start());
                     if calls.as_slice() == [1, 2] {
                         return Err(ExtractError::Timeout { secs: 1 });
                     }
@@ -490,13 +634,13 @@ mod tests {
                 }
                 Ok(ExtractedDocument {
                     page_count: 3,
-                    pages: vec![extract::pdf::ExtractedPage {
+                    pages: pages.map(|page| extract::pdf::ExtractedPage {
                         number: page,
                         blocks: models.map(|_| vec![extract::pdf::TextBlock {
                             text: format!("recovered{} a long phrase from the original image on this page", page),
                             kind: extract::pdf::BlockKind::Body,
                         }]).unwrap_or_default(),
-                    }],
+                    }).collect(),
                     ..Default::default()
                 })
             })

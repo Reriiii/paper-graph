@@ -1,14 +1,17 @@
 //! Page-preserving PDF extraction for the isolated ingestion worker.
 
 mod boxed_url;
-#[cfg(feature = "ocr")]
+#[cfg(any(feature = "ocr", feature = "ocr-ort"))]
 mod chart;
 pub(crate) mod layout;
-#[cfg(feature = "ocr")]
+#[cfg(any(feature = "ocr", feature = "ocr-ort"))]
 mod ocr;
 
 /// Whether this binary includes the local OCR backend.
-pub const OCR_ENABLED: bool = cfg!(feature = "ocr");
+pub const OCR_ENABLED: bool = cfg!(any(feature = "ocr", feature = "ocr-ort"));
+
+/// Keep the slower Tract backend on its original single-page deadline.
+pub const OCR_WINDOW_SIZE: usize = if cfg!(feature = "ocr-ort") { 4 } else { 1 };
 
 use std::fs::File;
 use std::io::Read;
@@ -470,16 +473,16 @@ fn parse_pdf(
     // per page on average, capped at 200 so blank appendices don't disqualify a paper.
     let mut needed = count.clamp(1, 4) * 50;
     let mut has_image_region = false;
-    #[cfg(feature = "ocr")]
+    #[cfg(any(feature = "ocr", feature = "ocr-ort"))]
     let mut ocr = ocr_model_dir.map(ocr::ScanOcr::new);
-    #[cfg(not(feature = "ocr"))]
+    #[cfg(not(any(feature = "ocr", feature = "ocr-ort")))]
     let _ = ocr_model_dir;
     for number in selected {
         let text = pdf
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
         let has_native_url = text.contains("https://") || text.contains("http://");
-        #[cfg(feature = "ocr")]
+        #[cfg(any(feature = "ocr", feature = "ocr-ort"))]
         let (text, regions, chart) = ocr
             .as_mut()
             .and_then(|ocr| ocr.recover(&pdf, (number - 1) as usize, &text, remaining))
@@ -495,9 +498,9 @@ fn parse_pdf(
             .filter(|c| c.is_alphanumeric())
             .take(needed)
             .count();
-        #[cfg(not(feature = "ocr"))]
+        #[cfg(not(any(feature = "ocr", feature = "ocr-ort")))]
         let regions = Vec::new();
-        #[cfg(not(feature = "ocr"))]
+        #[cfg(not(any(feature = "ocr", feature = "ocr-ort")))]
         let chart: Vec<TextBlock> = Vec::new();
         let mut blocks = if regions.is_empty() {
             split_blocks(&text, &mut blocks_left)?

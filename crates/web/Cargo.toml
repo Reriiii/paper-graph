@@ -52,6 +52,7 @@ web-sys = { workspace = true, optional = true, features = [
 
 [features]
 ocr = ["ssr", "extract/ocr"]
+ocr-ort = ["ssr", "extract/ocr-ort"]
 ssr = [
     "dep:ingest",
     "dep:scholar",

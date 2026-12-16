@@ -168,6 +168,8 @@ fn load_engine(path: &Path) -> Option<OcrEngine> {
         let recognizer = bounded_file("en_PP-OCRv4_rec_infer.onnx", MAX_MODEL_BYTES)?;
         let dictionary = bounded_file("en_dict.txt", MAX_DICTIONARY_BYTES)?;
         let config = OcrConfig {
+            #[cfg(feature = "ocr-ort")]
+            num_threads: 2,
             det_resize_strategy: DetResizeStrategy::MaxSide { max_side: 640 },
             ..OcrConfig::default()
         };

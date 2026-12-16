@@ -60,6 +60,8 @@ In OpenAI mode, OpenAI receives the text needed for enabled model operations. Wi
 
 For development comparisons, report document coverage, evidence-page retrieval, and answer accuracy by evidence type alongside the headline scores. Label matched subsets and tests that supply annotated evidence pages as diagnostics. QASPER and ScholarQABench are secondary benchmarks for single-paper text QA and cross-paper synthesis.
 
+For scanned documents, the [OCR setup guide](specs/018-ocr-throughput/quickstart.md) covers the portable `ocr` build and the optional `ocr-ort` CPU build. The [paired Kaggle measurements](specs/018-ocr-throughput/results.md) compare extraction time and evidence integrity on the same pages.
+
 Use the [offline evaluation guide](specs/016-evaluation-reliability/quickstart.md) to prepare both systems' saved predictions with the same versioned export rules before comparing scores. The [replay results](specs/016-evaluation-reliability/results.md) document formatting effects, broken citation references and missing predictions.
 
 ## Development
