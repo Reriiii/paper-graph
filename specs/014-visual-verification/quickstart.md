@@ -4,7 +4,7 @@ Run the normal localhost text model. Start a second llama.cpp server with the Qw
 
 ```powershell
 $runtime = 'data/local-qwen/runtime/llama-server.exe'
-$models = 'E:/paper-graph-models/qwen3-vl-2b'
+$models = Join-Path $env:LOCALAPPDATA 'paper-graph/qwen3-vl-2b'
 & $runtime -m "$models/Qwen3VL-2B-Instruct-Q4_K_M.gguf" --mmproj "$models/mmproj-Qwen3VL-2B-Instruct-F16.gguf" --alias qwen3-vl-2b-instruct-q4-k-m --host 127.0.0.1 --port 8082 --image-min-tokens 1024 --image-max-tokens 1024 -c 4096 -t 4 -ngl 0
 ```
 

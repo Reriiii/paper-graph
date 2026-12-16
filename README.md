@@ -5,11 +5,13 @@
 
 **Compare research papers and trace each finding back to the page it came from.**
 
+[v0.1.0 source release](https://github.com/Reriiii/paper-graph/releases/tag/v0.1.0) · [MIT license](LICENSE) · [Rust 1.100.1](rust-toolchain.toml)
+
 [Run locally](#run-locally) · [Try a comparison](#try-a-comparison) · [Model setup](#model-setup) · [How it works](#how-it-works) · [Evaluation](#evaluation)
 
 </div>
 
-![Paper Graph with the topic’s papers on the left, a cited answer in the center and research tools on the right](docs/workspace-overview.png)
+![Paper Graph with four papers on the left, suggested research questions in the center and tools on the right](docs/workspace-overview.png)
 
 Paper Graph is a local research notebook for PDFs. Group papers by topic, explore their citation graph and ask questions across selected papers. Open a citation to read the original passage beside the answer.
 
@@ -24,10 +26,21 @@ cargo install cargo-leptos --locked
 cargo leptos watch
 ```
 
-Open [127.0.0.1:7878](http://127.0.0.1:7878), choose **New topic** and upload two PDFs under **Sources**. Once indexing finishes, open **Tools → Search** and look for a term both papers use.
+Open [127.0.0.1:7878](http://127.0.0.1:7878), choose **New topic** and upload two PDFs under **Sources**. Once indexing finishes, open **Tools → Search** and look for a term both papers use. The default limits are 50 MiB and 500 pages per PDF.
 
 > [!TIP]
 > You can read PDFs, search by keyword and explore indexed evidence without an API key. For chat, choose a [model provider](#model-setup).
+
+<details>
+<summary>Try search with a sample PDF</summary>
+
+With the app running, open a second terminal in the repository and run `cargo xtask fixtures`. This generates [synthetic test files](fixtures/pdf/README.md), including a file over 50 MiB for testing upload limits.
+
+1. Upload `fixtures/pdf/generated/valid-3pages.pdf` and wait for **Ready**.
+2. In **Tools → Search**, choose **Keyword only** and search for `BETA`.
+3. Open the result and look for **PAGE TWO BETA** on the second page.
+
+</details>
 
 ## Try a comparison
 
@@ -65,11 +78,23 @@ Paper Graph creates `paper-graph.toml` on first launch. Edit its `[models]` sect
 
 The [Rust web app](crates/web) runs on Axum and Leptos. A local [SQLite database](crates/store) keeps the search indexes, graph, conversations and notes together.
 
-| Stage | What happens |
-| --- | --- |
-| Import | [Ingestion](crates/ingest) runs [PDF extraction](crates/extract) in a child process, splits text into passages and indexes them with FTS5. [Embeddings](crates/llm) are optional. |
-| Ask | [Search](crates/search) ranks passages within the selected papers using keywords and available vectors. The [notebook](crates/notebook) checks citations against the retrieved passages before saving an answer. |
-| Explore | The [graph](crates/graph) connects papers through references and similarity. The [evidence view](specs/009-interactive-evidence-graph/quickstart.md) links results to passages without calling a model. |
+```mermaid
+flowchart LR
+    PDF[Paper] --> Extract[Extract text and optional OCR]
+    Extract --> Index[(Passages, FTS5 and optional vectors)]
+    Index --> Graph[Topic graph and evidence]
+    Ask[Question and selected papers] --> Rank[Rank passages]
+    Index --> Rank
+    Rank --> Model[Local Qwen or OpenAI]
+    Model --> Check[Check citations]
+    Check --> Answer[Answer with sources or refusal]
+```
+
+**At import time**, [ingestion](crates/ingest) runs [PDF extraction](crates/extract) in a child process. It indexes passages with their page locations and optionally computes [embeddings](crates/llm). The [graph](crates/graph) connects papers through references and similarity.
+
+**At question time**, [hybrid search](crates/search/src/hybrid.rs) combines keyword and vector rankings using reciprocal rank fusion. The [notebook](crates/notebook) checks citations against retrieved passages. A valid citation tells you where to look. Read the passage to decide whether it supports the claim.
+
+**When browsing**, [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) links datasets, metrics and results to indexed passages without a model call.
 
 <details>
 <summary>Architecture diagram and interactive report</summary>
@@ -87,6 +112,8 @@ The [v0.1.0 benchmark report](specs/018-ocr-throughput/full-benchmark.md) covers
 Paper Graph scored **21.40% Accuracy** and **6.00% F1** with [offline answer extraction](specs/016-evaluation-reliability/quickstart.md). This step reads only the first answer line and can miss parts of a response. These scores are unsuitable for direct leaderboard comparisons.
 
 ## Development
+
+Start with the [contributor guide](CONTRIBUTING.md) for workspace checks, focused tests and reproducible bug reports.
 
 | Command | Purpose |
 | --- | --- |

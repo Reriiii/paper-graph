@@ -1,6 +1,6 @@
 # Topic graph evidence safety review
 
-This review covers the new graph projections, evidence and comparison responses, and graph-assisted Chat prompts under the [ingestion safety skill](../../../.agents/skills/ingestion-safety-review/SKILL.md).
+This review covers the new graph projections, evidence and comparison responses, and graph-assisted Chat prompts under Principle III of the [project constitution](../../../.specify/memory/constitution.md).
 
 | Severity | Location | Failure scenario and resolution |
 | --- | --- | --- |

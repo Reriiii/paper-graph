@@ -21,22 +21,13 @@ and [en_dict.txt](https://github.com/PaddlePaddle/PaddleOCR/blob/2172c14bf65ceac
 The expected filenames are `ch_PP-OCRv4_det_infer.onnx`,
 `en_PP-OCRv4_rec_infer.onnx` and `en_dict.txt`.
 
-## Kaggle
+## Kaggle benchmark setup
 
-The private [CPU build](https://www.kaggle.com/code/trnkinquc/paper-graph-ocr-build)
-applies the Rust changes to the existing private source snapshot, compiles the
-app, checks six windows, and exports the binary, library and SHA-256 manifest.
-Refresh the build when the app revision changes. Its source patch is specific
-to the input snapshot. Use a fresh source archive and drop that patch for a
-newer revision that already contains these changes.
-
-The updated GPU notebook is in
-`data/benchmarks/kaggle-suite/paper-graph-multimodal-evaluation/`.
-It consumes the CPU build as a kernel input, verifies the manifest and checks
-for positive OCR region counts on each of the first two survey pages before
-fetching Qwen weights. A successful PDF parse alone cannot validate OCR.
-The original notebook is archived in `ocr-perf/v2/` in the same suite.
-These local benchmark directories are outside Git.
+The [reported run](full-benchmark.md) used private notebooks. To repeat the
+setup, compile the Linux server on CPU with the command above. Transfer the
+server, matching runtime library and a SHA-256 manifest to the GPU session.
+Verify the hashes and check the OCR region count on a known scanned page
+before loading Qwen. A successful PDF parse alone cannot validate OCR.
 
 The GPU notebook keeps one ingestion job and a single generation slot.
 It records setup time, per-document ingestion, observed stage changes,

@@ -6,7 +6,8 @@ build from this release, PP-OCRv4 through ONNX Runtime on CPU, and local
 Qwen2.5-7B for answers, Qwen3-Embedding-0.6B for embeddings, and Qwen3-VL-2B
 for selected visual checks. The three Qwen processes shared one Tesla T4.
 The notebook verified its app and runtime hashes and recovered the expected
-24 and 15 OCR regions in the survey preflight. [Kaggle run](https://www.kaggle.com/code/trnkinquc/paper-graph-mmlongbench-doc-optimized-ocr)
+24 and 15 OCR regions in the survey preflight. The notebook and its raw
+outputs are private. This report records the configuration and aggregate results.
 
 ## Wall time
 

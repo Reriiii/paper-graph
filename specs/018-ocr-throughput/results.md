@@ -21,7 +21,7 @@ They cannot be added to estimate the elapsed time of a multimodal run.
 
 ## Paired CPU experiment
 
-The private [timing notebook](https://www.kaggle.com/code/trnkinquc/paper-graph-ocr-timing)
+The private timing notebook
 used four Kaggle CPUs and the first two pages of each of three slow PDFs.
 It measured wall time including worker startup and JSON checks. The original
 Tract binary was optimized. The first ONNX Runtime probe used unoptimized Rust
@@ -43,7 +43,7 @@ cannot establish full-corpus accuracy or end-to-end speed.
 
 ## Application build
 
-The [CPU build](https://www.kaggle.com/code/trnkinquc/paper-graph-ocr-build)
+The [CPU build](quickstart.md)
 compiled the server in 10 min 56 s. It applied optimization level 2 to
 pdf_oxide, extract, image, moxcms, zune-jpeg, flate2 and miniz_oxide, with
 the rest of the dev profile at level 0. The earlier audit built the entire

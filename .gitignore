@@ -5,6 +5,12 @@
 .claude/settings.local.json
 *.pem
 *.key
+/.codex/
+/.archify/
+/.playwright-cli/
+/.impeccable/config.local.json
+/.impeccable/hook.*.json
+/.impeccable/surfaces/
 
 # --- Local corpus & derived indexes (NotebookLM-style app data) ---
 # Uploaded source documents, extracted text, embeddings / vector stores, caches.
@@ -14,6 +20,16 @@ storage/
 *.sqlite
 *.sqlite3
 *.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.gguf
+*.onnx
+*.safetensors
+/paper-graph.toml
 chroma/
 .lancedb/
 *.faiss

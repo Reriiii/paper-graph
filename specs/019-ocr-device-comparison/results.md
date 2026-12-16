@@ -6,7 +6,7 @@ and complete ordered page blocks matched in every comparison.
 
 ## Matched Kaggle run
 
-The [private comparison](https://www.kaggle.com/code/trnkinquc/paper-graph-ocr-cpu-vs-cuda)
+The [device comparison](quickstart.md)
 ran on 2026-12-16. The host reported four CPUs and two Tesla T4s with
 15,360 MiB each. Only GPU 0 was visible to the probe. Both arms used
 the same Rust executable, two ORT intra-op threads, the same ORT 1.27.0
