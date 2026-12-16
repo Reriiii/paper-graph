@@ -10,7 +10,7 @@ use std::{
 };
 
 use domain::{
-    dto::{AnswerEvent, CitationView, ConnectionEvidence},
+    dto::{AnswerEvent, CitationView, ConnectionEvidence, PAGE_SNAPSHOT_LABEL, PdfVisual},
     enums::{
         ConnectionKind, ConnectionOverrideAction, MetadataSource, Outcome, PaperStatus,
         ReferenceMatchMethod, ReferenceSource,
@@ -48,19 +48,29 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
         &'a self,
         paper: PaperId,
         page: u32,
-        order: usize,
+        visual: PdfVisual,
         property: notebook::visual::VisualProperty,
         question: &'a str,
     ) -> futures::future::BoxFuture<'a, Option<String>> {
         Box::pin(async move {
             use notebook::visual::VisualProperty;
-            if paper != self.0 || page != 3 || order != 0 {
+            if paper != self.0 {
+                return None;
+            }
+            if visual == PdfVisual::Page {
+                return (page == 2
+                    && property == VisualProperty::Fact
+                    && question.contains("label"))
+                .then(|| "Solar input".into());
+            }
+            if page != 3 || visual != PdfVisual::Embedded(0) {
                 return None;
             }
             match property {
                 VisualProperty::Count => Some("2".into()),
                 VisualProperty::Color => Some("yellow".into()),
                 VisualProperty::Label => question.contains("orange").then(|| "Start search".into()),
+                VisualProperty::Fact => None,
             }
         })
     }
@@ -75,6 +85,8 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     let passages = PassageRepo::new(corpus.db.clone());
     let chart = "Chart: Survey by country\nSeries: Local parks are important\nNorthland: 60% | Eastland: 57%";
     let image = format!("{}0.", domain::dto::IMAGE_REGION_PREFIX);
+    let first_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7\nchart 2");
+    let second_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nchart 2");
     let boxed_url = "URL in orange box:\nhttps://example.org/Sample6gb";
     let ambiguous_url = "URL in green box:\nhttps://example.org/green";
     let doc = ExtractedDocument {
@@ -99,14 +111,24 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
                         kind: BlockKind::BoxedUrl,
                         text: "URL in green box:\nhttps://example.org/other".into(),
                     },
+                    TextBlock {
+                        kind: BlockKind::ImageRegion,
+                        text: first_snapshot.clone(),
+                    },
                 ],
             },
             ExtractedPage {
                 number: 3,
-                blocks: vec![TextBlock {
-                    kind: BlockKind::ImageRegion,
-                    text: image.clone(),
-                }],
+                blocks: vec![
+                    TextBlock {
+                        kind: BlockKind::ImageRegion,
+                        text: image.clone(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::ImageRegion,
+                        text: second_snapshot.clone(),
+                    },
+                ],
             },
         ],
         ..Default::default()
@@ -115,13 +137,13 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     assert_eq!(
         ingest::chunk::full_text(&doc),
         format!(
-            "{chart}\n\n{boxed_url}\n\n{ambiguous_url}\n\nURL in green box:\nhttps://example.org/other\n\n{image}"
+            "{chart}\n\n{boxed_url}\n\n{ambiguous_url}\n\nURL in green box:\nhttps://example.org/other\n\n{first_snapshot}\n\n{image}\n\n{second_snapshot}"
         )
     );
     let ids = passages.replace_for_paper(paper, chunks).await?;
     assert_eq!(passages.missing_embeddings(paper).await?.len(), 4);
-    let [chart_id, url_id, _, _, image_id] = ids.as_slice() else {
-        return Err("expected a chart, three URL passages and one image".into());
+    let [chart_id, url_id, _, _, snapshot_id, image_id, _] = ids.as_slice() else {
+        return Err("expected chart, URL, image and snapshot passages".into());
     };
     let model = Arc::new(StubLanguageModel::new());
     let service = AskService {
@@ -150,9 +172,32 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
                 .is_empty()
         );
     }
+    for (scope, page, caption) in [
+        (vec![other], None, Some("figure 7")),
+        (vec![paper, other], Some(2), None),
+        (vec![paper], Some(3), Some("figure 7")),
+        (vec![paper], None, Some("chart 2")),
+    ] {
+        assert!(
+            retriever
+                .page_snapshot(corpus.topic, &scope, page, caption.map(str::to_owned))
+                .await?
+                .is_none()
+        );
+    }
     let photo = "How many children are in the photograph on page 3?";
     let numeric = "What is the percentage-point difference between Northland and Eastland for respondents for whom local parks are important?";
     for (question, scope, expected) in [
+        (
+            "What is the label above the arrow in Figure 7?",
+            vec![paper],
+            Some((*snapshot_id, "2", "Solar input")),
+        ),
+        (
+            "What is the label above the arrow in the diagram on page 2?",
+            vec![paper],
+            Some((*snapshot_id, "2", "Solar input")),
+        ),
         (
             "What is the web address in the orange box on page 2?",
             vec![paper],

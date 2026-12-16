@@ -6,7 +6,7 @@ use super::{
     markdown::Markdown,
 };
 use domain::{
-    dto::{CitationView, image_region_order},
+    dto::{CitationView, PdfVisual},
     ids::{PaperId, PassageId},
 };
 use leptos::{ev::MouseEvent, html, prelude::*};
@@ -282,7 +282,7 @@ fn CitationReader(reader: Reader) -> impl IntoView {
             {move || reader.selected.get().map(|(citation, claim)| {
                 let has_claim = claim.is_some();
                 let source = citation.paper_id.zip(citation.passage_id);
-                let image = image_region_order(&citation.quote).is_some();
+                let image = PdfVisual::from_quote(&citation.quote).is_some();
                 let first_page = citation.page.split(|ch: char| !ch.is_ascii_digit()).next()
                     .and_then(|page| page.parse::<u32>().ok()).filter(|page| *page > 0).unwrap_or(1);
                 view! {

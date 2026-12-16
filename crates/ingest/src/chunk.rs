@@ -501,6 +501,9 @@ mod tests {
         let mut heading = None;
         for page in &doc.pages {
             for (index, block) in page.blocks.iter().enumerate() {
+                if block.kind == BlockKind::ImageRegion {
+                    continue;
+                }
                 if matches!(block.kind, BlockKind::Heading { .. }) {
                     heading = Some((offset, block.text.as_str()));
                 }
@@ -509,6 +512,22 @@ mod tests {
                 });
                 let end = offset + block.text.chars().count();
                 blocks.push((offset..end, i64::from(page.number), heading, reference));
+                offset = end + 2;
+            }
+        }
+        for page in &doc.pages {
+            for block in page
+                .blocks
+                .iter()
+                .filter(|block| block.kind == BlockKind::ImageRegion)
+            {
+                let end = offset + block.text.chars().count();
+                blocks.push((
+                    offset..end,
+                    i64::from(page.number),
+                    Some((offset, domain::dto::IMAGE_REGION_SECTION)),
+                    false,
+                ));
                 offset = end + 2;
             }
         }

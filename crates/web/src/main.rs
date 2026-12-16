@@ -62,7 +62,7 @@ mod startup {
             std::ops::RangeInclusive<u32>,
         ),
         PreviewPdf(PathBuf, usize, Limits),
-        ImageRegion(PathBuf, u32, usize, Limits),
+        ImageRegion(PathBuf, u32, domain::dto::PdfVisual, Limits),
         RestoreAppendix(domain::ids::PaperId, Option<PathBuf>),
     }
 
@@ -126,7 +126,11 @@ mod startup {
                 return Some(Command::ImageRegion(
                     file.into(),
                     positive(page)?.try_into().ok()?,
-                    order.to_str()?.parse().ok()?,
+                    if order == "page" {
+                        domain::dto::PdfVisual::Page
+                    } else {
+                        domain::dto::PdfVisual::Embedded(order.to_str()?.parse().ok()?)
+                    },
                     Limits {
                         max_file_bytes: positive(bytes)?,
                         max_pages: positive(pages)?.try_into().ok()?,

@@ -10,7 +10,7 @@ use axum::{
     routing::get,
 };
 use domain::{
-    dto::{IMAGE_REGION_SECTION, image_region_order},
+    dto::{IMAGE_REGION_SECTION, PdfVisual},
     enums::PaperStatus,
     ids::{PaperId, PassageId},
 };
@@ -63,7 +63,7 @@ async fn serve_citation_image(
     {
         return Err(PDF_NOT_FOUND);
     }
-    let order = image_region_order(&saved.text).ok_or(PDF_NOT_FOUND)?;
+    let visual = PdfVisual::from_quote(&saved.text).ok_or(PDF_NOT_FOUND)?;
     let page = u32::try_from(saved.page_start).map_err(|_| PDF_NOT_FOUND)?;
     let path = FileStore::new(state.db.clone(), state.data_dir.join("files"))
         .path_for(paper)
@@ -74,7 +74,7 @@ async fn serve_citation_image(
         &std::env::current_exe().map_err(|_| PDF_UNAVAILABLE)?,
         &path,
         page,
-        order,
+        visual,
         &Limits::from_settings(&state.settings.ingest),
     )
     .await

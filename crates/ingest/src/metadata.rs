@@ -7,7 +7,7 @@ use domain::{
     ids::PaperId,
     values::{ArxivId, Doi, Identifier, PublicationYear},
 };
-use extract::pdf::{ExtractedDocument, usable_pdf_title};
+use extract::pdf::{BlockKind, ExtractedDocument, usable_pdf_title};
 use llm::traits::{
     CallContext, GenerationRequest, InputMessage, JsonSchema, LanguageModel, generate_typed,
 };
@@ -35,6 +35,9 @@ pub fn find_identifiers(doc: &ExtractedDocument) -> (Option<Doi>, Option<ArxivId
                 .is_some_and(|start| (page.number, index) >= (start.page, start.block))
             {
                 return (doi, arxiv);
+            }
+            if block.kind == BlockKind::ImageRegion {
+                continue;
             }
             let (d, a) = extract::references::identifiers(&block.text);
             doi = doi.or(d);
@@ -148,6 +151,7 @@ impl MetadataResolver {
             .first()?
             .blocks
             .iter()
+            .filter(|block| block.kind != BlockKind::ImageRegion)
             .flat_map(|block| block.text.chars().chain(['\n']))
             .take(PAGE_CHARS)
             .collect();

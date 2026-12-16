@@ -465,9 +465,16 @@ mod tests {
             PaperStatus::Ready
         );
         let passages = PassageRepo::new(lib.db.clone()).for_paper(paper).await?;
-        assert!(passages.iter().any(|passage| !passage.is_reference));
+        assert!(passages.iter().any(|passage| passage.embedding.is_some()));
+        assert!(
+            passages.iter().any(
+                |passage| passage.section.as_deref() == Some(domain::dto::IMAGE_REGION_SECTION)
+            )
+        );
         for passage in passages {
-            let expected = (!passage.is_reference).then_some(EMBEDDING_DIMS);
+            let expected = (!passage.is_reference
+                && passage.section.as_deref() != Some(domain::dto::IMAGE_REGION_SECTION))
+            .then_some(EMBEDDING_DIMS);
             assert_eq!(passage.embedding.as_ref().map(Vec::len), expected);
         }
         assert!(stop.send(()).is_ok());

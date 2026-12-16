@@ -4,10 +4,12 @@ use crate::{
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
     validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
-    visual::{ImageVerifier, VisualProperty, boxed_url_question, visual_question},
+    visual::{
+        ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
+    },
 };
 use domain::{
-    dto::{AnswerEvent, SourceRef, image_region_order, pdf_url_label},
+    dto::{AnswerEvent, PdfVisual, SourceRef, pdf_url_label},
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
     ids::{ConversationId, PaperId, PassageId, TopicId},
@@ -80,6 +82,39 @@ async fn emit(tx: &Sender<AnswerEvent>, event: AnswerEvent) -> Result<(), AppErr
     tx.send(event)
         .await
         .map_err(|_| ModelError::Cancelled.into())
+}
+
+async fn verified_visual_answer(
+    verifier: &dyn ImageVerifier,
+    passage: RetrievedPassage,
+    property: VisualProperty,
+    question: &str,
+    tx: &Sender<AnswerEvent>,
+) -> Result<Option<ValidatedAnswer>, AppError> {
+    let (Some(visual), Ok(page)) = (
+        PdfVisual::from_quote(&passage.text),
+        u32::try_from(passage.page_start),
+    ) else {
+        return Ok(None);
+    };
+    let Some(text) = verifier
+        .verify(passage.paper_id, page, visual, property, question)
+        .await
+        .and_then(|observed| property.answer(&observed))
+    else {
+        return Ok(None);
+    };
+    let passages = [passage];
+    let sources = AnswerSources::new(&passages);
+    let answer = sources.validate(&text)?;
+    emit(
+        tx,
+        AnswerEvent::Sources {
+            sources: sources.previews(),
+        },
+    )
+    .await?;
+    Ok(Some(answer))
 }
 
 // A conjunction alone can introduce a new topic. Require a question about a
@@ -436,6 +471,7 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        let mut missing_embedded_count = false;
         if purpose.is_none()
             && let Some((page, color)) = boxed_url_question(question)
         {
@@ -476,22 +512,10 @@ impl AskService {
                 .await
                 .map_err(|error| retrieval_error(SearchError::Store(error)))?;
             if let Some(passage) = passage {
-                if let Some(order) = image_region_order(&passage.text)
-                    && let Some(observed) = verifier
-                        .verify(passage.paper_id, page, order, property, question)
-                        .await
-                    && let Some(text) = property.answer(&observed)
+                if let Some(answer) =
+                    verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
+                        .await?
                 {
-                    let passages = [passage];
-                    let sources = AnswerSources::new(&passages);
-                    let answer = sources.validate(&text)?;
-                    emit(
-                        tx,
-                        AnswerEvent::Sources {
-                            sources: sources.previews(),
-                        },
-                    )
-                    .await?;
                     return Ok((answer, true));
                 }
                 let mut refusal = ValidatedAnswer::not_found();
@@ -499,11 +523,7 @@ impl AskService {
                     "I couldn’t verify the requested detail in the original PDF image.".into();
                 return Ok((refusal, true));
             }
-            if property == VisualProperty::Count {
-                let mut refusal = ValidatedAnswer::not_found();
-                refusal.text = "I couldn’t verify a count from a single original PDF image. Select one paper and specify its PDF page.".into();
-                return Ok((refusal, true));
-            }
+            missing_embedded_count = property == VisualProperty::Count;
         }
         if purpose.is_none()
             && let Some((labels, condition)) = chart_gap_question(question)
@@ -562,6 +582,24 @@ impl AskService {
                 .await?;
                 return Ok((answer, true));
             }
+        }
+        if purpose.is_none()
+            && let Some(verifier) = &self.image_verifier
+            && let Some(target) = visual_page_question(question)
+            && let Some(passage) = retriever
+                .page_snapshot(topic, scope, target.page, target.caption)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?
+            && let Some(answer) =
+                verified_visual_answer(verifier.as_ref(), passage, target.property, question, tx)
+                    .await?
+        {
+            return Ok((answer, true));
+        }
+        if missing_embedded_count {
+            let mut refusal = ValidatedAnswer::not_found();
+            refusal.text = "I couldn’t verify a count from the original PDF. Select one paper and specify its PDF page.".into();
+            return Ok((refusal, true));
         }
         let mut retrieval = if purpose.is_none() {
             Some(

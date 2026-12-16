@@ -202,7 +202,10 @@ pub(crate) async fn recover(
             .pages
             .iter()
             .flat_map(|page| &page.blocks)
-            .any(|block| block.kind == extract::pdf::BlockKind::ImageRegion)
+            .any(|block| {
+                block.kind == extract::pdf::BlockKind::ImageRegion
+                    && domain::dto::image_region_order(&block.text).is_some()
+            })
     {
         return Err(ExtractError::NoText.into());
     }

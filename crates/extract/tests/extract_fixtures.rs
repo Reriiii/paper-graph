@@ -46,8 +46,8 @@ fn sparse_window_is_reported_even_when_the_full_pdf_is_unindexable() -> Result<(
         window
             .pages
             .first()
-            .map(|page| (page.number, page.blocks.len())),
-        Some((1, 0))
+            .map(|page| (page.number, page.is_sparse())),
+        Some((1, true))
     );
     Ok(())
 }

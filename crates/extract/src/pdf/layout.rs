@@ -14,30 +14,30 @@ const MAX_COLUMNS: usize = 16;
 const MAX_ROW_CHARS: usize = 1200;
 
 pub(super) fn caption_kind(line: &str) -> Option<BlockKind> {
+    let (kind, _) = caption_parts(line)?;
+    Some(BlockKind::Caption {
+        table: kind.eq_ignore_ascii_case("table"),
+    })
+}
+
+pub(super) fn caption_key(line: &str) -> Option<String> {
+    let (kind, label) = caption_parts(line)?;
+    domain::dto::visual_caption_key(kind, label)
+}
+
+fn caption_parts(line: &str) -> Option<(&str, &str)> {
     let (keyword, rest) = line.split_once(' ')?;
-    let table = keyword.eq_ignore_ascii_case("table");
-    if !table && !keyword.eq_ignore_ascii_case("figure") && !keyword.eq_ignore_ascii_case("fig.") {
-        return None;
-    }
     let rest = rest.trim_start();
     let label = rest
         .split(|ch: char| ch.is_whitespace() || matches!(ch, ':' | '–' | '—'))
         .next()?;
-    let label_text = label.trim_end_matches('.');
-    if label_text.len() > 12
-        || !label_text.chars().any(|ch| ch.is_ascii_digit())
-        || !label_text
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
-    {
-        return None;
-    }
+    domain::dto::visual_caption_key(keyword, label)?;
     let tail = rest.get(label.len()..)?.trim_start();
     if !(label.ends_with('.') || tail.starts_with([':', '–', '—'])) {
         return None;
     }
     let description = tail.trim_start_matches([':', '–', '—']).trim();
-    (!description.is_empty()).then_some(BlockKind::Caption { table })
+    (!description.is_empty()).then_some((keyword, label))
 }
 
 pub(crate) fn page_table_rows(

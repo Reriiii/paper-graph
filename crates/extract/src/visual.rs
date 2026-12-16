@@ -2,7 +2,13 @@
 
 use std::path::Path;
 
-use pdf_oxide::{PdfDocument, PdfImageHandle, editor::DocumentEditor};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use domain::dto::PdfVisual;
+use pdf_oxide::{
+    PdfDocument, PdfImageHandle,
+    editor::DocumentEditor,
+    rendering::{RenderOptions, render_page},
+};
 use serde::Serialize;
 
 use crate::pdf::{ExtractError, Limits, MAX_BLOCKS, layout, read_pdf, split_blocks};
@@ -44,7 +50,7 @@ pub(crate) fn dominant_image(pdf: &PdfDocument, index: usize) -> Option<PdfImage
 pub(crate) fn read_image_region(
     path: &Path,
     page: u32,
-    order: usize,
+    visual: PdfVisual,
     limits: &Limits,
 ) -> Result<Option<String>, ExtractError> {
     let index = page.checked_sub(1).ok_or(ExtractError::InvalidPageWindow)? as usize;
@@ -63,14 +69,31 @@ pub(crate) fn read_image_region(
     if index >= pages {
         return Err(ExtractError::InvalidPageWindow);
     }
-    let Some(handle) = dominant_image(&pdf, index).filter(|image| image.paint_order == order)
-    else {
-        return Ok(None);
+    let uri = match visual {
+        PdfVisual::Embedded(order) => {
+            let Some(handle) =
+                dominant_image(&pdf, index).filter(|image| image.paint_order == order)
+            else {
+                return Ok(None);
+            };
+            handle
+                .decode()
+                .and_then(|image| image.to_base64_data_uri())
+                .map_err(|_| ExtractError::Malformed)?
+        }
+        PdfVisual::Page => {
+            let mut options = RenderOptions::with_dpi(160).as_jpeg(90);
+            options.max_output_pixels = 2_000_000;
+            options.render_annotations = false;
+            let image = render_page(&pdf, index, &options).map_err(|_| ExtractError::Malformed)?;
+            if image.data.is_empty() || image.data.len() > MAX_IMAGE_DATA_BYTES / 2 {
+                return Ok(None);
+            }
+            let mut uri = "data:image/jpeg;base64,".to_owned();
+            STANDARD.encode_string(image.data, &mut uri);
+            uri
+        }
     };
-    let image = handle.decode().map_err(|_| ExtractError::Malformed)?;
-    let uri = image
-        .to_base64_data_uri()
-        .map_err(|_| ExtractError::Malformed)?;
     Ok((uri.len() <= MAX_IMAGE_DATA_BYTES).then_some(uri))
 }
 
@@ -229,6 +252,24 @@ mod tests {
                 .starts_with("data:image/png;base64,")
         );
         assert!(dominant_image(&illustrated_pdf(true)?, 0).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn vector_page_is_available_as_a_bounded_original_visual()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/pdf/generated/paper-title.pdf");
+        let limits = Limits::default();
+        assert!(read_image_region(&path, 1, PdfVisual::Embedded(0), &limits)?.is_none());
+        let rendered = read_image_region(&path, 1, PdfVisual::Page, &limits)?
+            .ok_or("expected a rendered PDF page")?;
+        assert!(rendered.starts_with("data:image/jpeg;base64,/9j/"));
+        assert!(rendered.len() < MAX_IMAGE_DATA_BYTES);
+        assert!(matches!(
+            read_image_region(&path, 99, PdfVisual::Page, &limits),
+            Err(ExtractError::InvalidPageWindow)
+        ));
         Ok(())
     }
 }

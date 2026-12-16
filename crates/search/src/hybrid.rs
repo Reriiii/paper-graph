@@ -169,9 +169,10 @@ impl Retriever {
             .page_evidence(
                 topic,
                 scope,
-                page,
+                Some(page),
                 domain::dto::IMAGE_REGION_SECTION,
-                String::new(),
+                domain::dto::IMAGE_REGION_PREFIX.to_owned(),
+                None,
             )
             .await?;
         Ok(if hits.len() == 1 {
@@ -192,20 +193,61 @@ impl Retriever {
         self.page_evidence(
             topic,
             scope,
-            page,
+            Some(page),
             domain::dto::BOXED_URL_SECTION,
             format!("URL in {color} box:\n"),
+            None,
         )
         .await
+    }
+
+    /// Resolve the one page snapshot at an explicit location or a unique printed caption.
+    pub async fn page_snapshot(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: Option<u32>,
+        caption: Option<String>,
+    ) -> Result<Option<RetrievedPassage>, StoreError> {
+        if page.is_none() && caption.is_none() {
+            return Ok(None);
+        }
+        let hits = self
+            .page_evidence(
+                topic,
+                scope,
+                page,
+                domain::dto::IMAGE_REGION_SECTION,
+                domain::dto::PAGE_SNAPSHOT_LABEL.to_owned(),
+                caption.clone(),
+            )
+            .await?;
+        let [hit] = hits.as_slice() else {
+            return Ok(None);
+        };
+        let unique = caption.is_none_or(|caption| {
+            hit.text
+                .lines()
+                .skip(1)
+                .filter(|line| *line == caption)
+                .count()
+                == 1
+        });
+        Ok(if unique {
+            hits.into_iter().next()
+        } else {
+            None
+        })
     }
 
     async fn page_evidence(
         &self,
         topic: TopicId,
         scope: &[PaperId],
-        page: u32,
+        page: Option<u32>,
         section: &'static str,
         prefix: String,
+        caption: Option<String>,
     ) -> Result<Vec<RetrievedPassage>, StoreError> {
         let filter = CandidateFilter::new(topic, scope, None, None);
         self.db
@@ -219,13 +261,21 @@ impl Retriever {
                  SELECT p.id, p.paper_id, b.title, b.year, p.page_start, p.page_end,
                     p.section, p.text, p.char_start, p.char_end
                  FROM passage p JOIN selected b ON b.id=p.paper_id
-                 WHERE p.page_start=?3 AND p.page_end=?3 AND p.section=?4 AND p.in_references=0
-                    AND (?5='' OR substr(p.text,1,length(?5))=?5)
+                 WHERE (?3 IS NULL OR p.page_start=?3) AND p.page_start=p.page_end
+                    AND p.section=?4 AND p.in_references=0 AND substr(p.text,1,length(?5))=?5
+                    AND (?6 IS NULL OR instr(p.text||char(10),char(10)||?6||char(10))>0)
                     AND (SELECT count(*) FROM selected)=1 ORDER BY p.id LIMIT 2",
                 )?;
                 let hits = statement
                     .query_map(
-                        params![filter.topic, filter.paper_ids, page, section, prefix],
+                        params![
+                            filter.topic,
+                            filter.paper_ids,
+                            page,
+                            section,
+                            prefix,
+                            caption
+                        ],
                         read_passage,
                     )?
                     .collect::<Result<Vec<_>, _>>()?;

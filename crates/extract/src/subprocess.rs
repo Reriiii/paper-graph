@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use domain::dto::PdfVisual;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
@@ -23,15 +24,15 @@ pub use crate::preview::run_preview_child;
 
 static IMAGE_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-/// Write the canonical image data URL for one stored provenance anchor.
+/// Write the canonical image data URL for one visual asset.
 pub fn run_image_child(
     path: &Path,
     page: u32,
-    order: usize,
+    visual: PdfVisual,
     limits: &Limits,
     out: &mut impl Write,
 ) -> ExitCode {
-    match crate::visual::read_image_region(path, page, order, limits) {
+    match crate::visual::read_image_region(path, page, visual, limits) {
         Ok(None) => ExitCode::SUCCESS,
         Ok(Some(uri))
             if out
@@ -45,23 +46,27 @@ pub fn run_image_child(
     }
 }
 
-/// Decode an original PDF image behind the process boundary.
+/// Decode an embedded image or render one PDF page behind the process boundary.
 pub async fn image_region_isolated(
     program: &Path,
     path: &Path,
     page: u32,
-    order: usize,
+    visual: PdfVisual,
     limits: &Limits,
 ) -> Result<Option<String>, ExtractError> {
     let Ok(_permit) = IMAGE_WORKERS.try_acquire() else {
         return Ok(None);
     };
     let timeout = Duration::from_secs(15);
+    let selector = match visual {
+        PdfVisual::Embedded(order) => order.to_string(),
+        PdfVisual::Page => "page".to_owned(),
+    };
     let mut child = isolated_command(program)
         .arg("image-region")
         .arg(path)
         .arg(page.to_string())
-        .arg(order.to_string())
+        .arg(selector)
         .arg(limits.max_file_bytes.to_string())
         .arg(limits.max_pages.to_string())
         .stdin(Stdio::null())

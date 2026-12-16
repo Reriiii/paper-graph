@@ -279,7 +279,7 @@ pub enum BlockKind {
     ChartSeries,
     /// URL text enclosed by a colored rectangle on the original page.
     BoxedUrl,
-    /// Location of one original embedded image eligible for targeted inspection.
+    /// Location of an embedded image or original page for visual inspection.
     ImageRegion,
     /// Text recovered from one region of an original embedded image.
     OcrRegion {
@@ -549,6 +549,27 @@ fn parse_pdf(
                     kind: BlockKind::ImageRegion,
                 });
             }
+        }
+        if blocks_left > 0 && remaining >= domain::dto::PAGE_SNAPSHOT_LABEL.len() {
+            let mut label = domain::dto::PAGE_SNAPSHOT_LABEL.to_owned();
+            for caption in blocks
+                .iter()
+                .filter(|block| matches!(block.kind, BlockKind::Caption { .. }))
+                .filter_map(|block| layout::caption_key(block.text.lines().next()?))
+                .take(12)
+            {
+                if label.len() + caption.len() + 1 > remaining {
+                    break;
+                }
+                label.push('\n');
+                label.push_str(&caption);
+            }
+            remaining -= label.len();
+            blocks_left -= 1;
+            blocks.push(TextBlock {
+                text: label,
+                kind: BlockKind::ImageRegion,
+            });
         }
         pages.push(ExtractedPage { number, blocks });
     }

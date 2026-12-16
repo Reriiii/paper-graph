@@ -51,6 +51,9 @@ pub fn reference_text(doc: &ExtractedDocument) -> Option<String> {
                 found = page.number == start.page && index == start.block;
                 continue;
             }
+            if block.kind == BlockKind::ImageRegion {
+                continue;
+            }
             if matches!(block.kind, BlockKind::Heading { .. }) && ends_section(&block.text) {
                 break 'pages;
             }
