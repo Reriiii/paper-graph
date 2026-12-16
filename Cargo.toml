@@ -80,6 +80,11 @@ lib-features = ["hydrate"]
 lib-default-features = false
 lib-profile-release = "wasm-release"
 
+[profile.dev]
+# Keep repeated dependency builds and Windows linker inputs small. Tests inherit this profile.
+debug = 0
+incremental = false
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"

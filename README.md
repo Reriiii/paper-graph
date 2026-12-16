@@ -64,6 +64,8 @@ For development comparisons, report document coverage, evidence-page retrieval, 
 
 Run `cargo xtask check` for fixture generation, formatting, Clippy, workspace tests, and server and WebAssembly checks. Use `cargo xtask perf` for synthetic search and graph benchmarks.
 
+Development and test builds omit debug symbols and incremental caches to reduce disk usage. `cargo clean --profile dev` clears generated artifacts from `target/debug`. Cargo recompiles them on the next build. To get source line numbers for debugging in a separate cache, run `cargo --config "profile.dev.debug='line-tables-only'" build -p paper-graph --features ocr --target-dir target/debug-symbols`.
+
 - [Configuration reference](specs/001-paper-notebook-graph/contracts/config.md)
 - [Notebook validation guide](specs/001-paper-notebook-graph/quickstart.md)
 - [Chat workspace validation guide](specs/002-chat-workspace/quickstart.md)
