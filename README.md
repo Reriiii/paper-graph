@@ -1,78 +1,96 @@
+<div align="center">
+  <img src="docs/brand-mark.svg" width="72" height="72" alt="">
+
 # Paper Graph
 
-Paper Graph is a local research notebook for papers. Organize PDFs into topics, search their text, ask follow-up questions grounded in your sources, and open citations in a highlighted PDF preview.
+**Compare research papers and trace each finding back to the page it came from.**
 
-[Release notes and known limitations](CHANGELOG.md) · [Document QA evaluation](specs/018-ocr-throughput/full-benchmark.md)
+[Run locally](#run-locally) · [Try a comparison](#try-a-comparison) · [Model setup](#model-setup) · [How it works](#how-it-works) · [Evaluation](#evaluation)
 
-![Paper Graph workspace with Sources on the left, Chat in the center, and Tools on the right](docs/workspace-overview.png)
+</div>
+
+![Paper Graph with the topic’s papers on the left, a cited answer in the center and research tools on the right](docs/workspace-overview.png)
+
+Paper Graph is a local research notebook for PDFs. Group papers by topic, explore their citation graph and ask questions across selected papers. Open a citation to read the original passage beside the answer.
 
 ## Run locally
 
-Install Rust with [rustup](https://rustup.rs/). The repository pins the toolchain and WebAssembly target in [rust-toolchain.toml](rust-toolchain.toml). Windows builds require Visual Studio Build Tools with the **Desktop development with C++** workload.
+Install [Rust with rustup](https://rustup.rs/) and Git. On Windows, install Visual Studio Build Tools with **Desktop development with C++**. The [toolchain file](rust-toolchain.toml) pins Rust and the WebAssembly target.
 
-```powershell
+```sh
 git clone https://github.com/Reriiii/paper-graph.git
 cd paper-graph
 cargo install cargo-leptos --locked
 cargo leptos watch
 ```
 
-Open [localhost:7878](http://127.0.0.1:7878), create a topic, and add a paper.
+Open [127.0.0.1:7878](http://127.0.0.1:7878), choose **New topic** and upload two PDFs under **Sources**. Once indexing finishes, open **Tools → Search** and look for a term both papers use.
 
-## Research workflow
+> [!TIP]
+> You can read PDFs, search by keyword and explore indexed evidence without an API key. For chat, choose a [model provider](#model-setup).
 
-- **Sources** accepts PDF uploads and DOI or arXiv imports. Attach a PDF to a metadata-only entry to make its text searchable. For an encrypted paper, choose **Add unlocked PDF** and supply an unlocked copy.
-- **Chat** supports follow-ups over all ready papers or a selected subset. Click an inline citation to read the passage beside the claim or open its highlighted PDF. The active conversation, draft, and model choice return when you refresh or revisit the topic in the same tab.
-- **Tools** opens Search, Graph, and Notes. Find passages by keyword or semantic similarity, explore paper relationships, or save an answer, summary, overview, or comparison. Graph circles grow with the number of papers in the current view that cite them.
+## Try a comparison
 
-On desktop, use the panel icons to hide or show Sources and Tools. Drag either divider to resize it, or focus it and use the arrow keys. Double-click to restore the default width. On a phone, use the pane buttons above Chat.
+Suppose two papers report different scores on the same benchmark. Are they measuring the same thing?
 
-## Architecture
+1. Open **Graph → Evidence** and search for the benchmark or metric.
+2. Under **Cross-paper results**, check each paper’s method, unit and test conditions. If no comparison appears, open the matching passages directly.
+3. With chat enabled, select the papers in **Sources** and try this prompt.
 
-![Paper Graph architecture showing the research notebook, local web server, PDF ingestion and extraction, passage retrieval, citation graph, SQLite storage, and external services](docs/architecture-overview.png)
+   > Which results use the same dataset, split and metric? Give the value and page for each paper. Flag any missing conditions that prevent a fair comparison.
 
-The diagram captures revision `9aa7e02`. Download the HTML and open it in a browser to explore the data flows and source evidence. [Interactive Archify report](docs/architecture.html)
+4. Check each citation in the PDF before saving the comparison to **Notes**.
 
-| Component | Responsibility |
+## Model setup
+
+Paper Graph creates `paper-graph.toml` on first launch. Edit its `[models]` section, restart the app and open **Settings → Check saved models**.
+
+| Goal | Setup |
 | --- | --- |
-| [Web](crates/web) | Axum serves the loopback app and its API. Leptos renders the pages and hydrates the interface through WebAssembly. |
-| [Ingest](crates/ingest), [Extract](crates/extract), and [Scholar](crates/scholar) | A durable job queue drives PDF extraction in a child process, scholarly metadata lookup, passage chunking, optional embeddings, and graph refresh. |
-| [Search](crates/search) and [Notebook](crates/notebook) | FTS5 keyword search works locally. Hybrid retrieval combines keyword and vector results when embeddings are available. Chat retrieves within the selected scope, streams an answer, and validates its citations before saving. |
-| [Graph](crates/graph) | Matches bibliography entries to papers in the topic and derives similarity links from available vectors. Rebuilds preserve manual links and user overrides. |
-| [Store](crates/store) | SQLite holds papers, passages, embeddings, the FTS5 index, ingestion jobs, graph data, conversations, notes, citations, and usage. |
-| [LLM](crates/llm) | Connects to local llama.cpp or OpenAI for generation and embeddings. It also provides paid usage accounting in OpenAI mode. |
+| Run chat locally | Start [Qwen with llama.cpp](specs/005-local-qwen-provider/quickstart.md) on port `8080` and set `provider = "llama_cpp"`. |
+| Add semantic search to local chat | Start [Qwen3-Embedding](specs/006-local-vector-retrieval/quickstart.md) and set `local_embedding_port = 8081`. |
+| Inspect charts and figures locally | Start [Qwen3-VL](specs/014-visual-verification/quickstart.md) and set `local_vision_port = 8082`. Ask about a specific figure or PDF page. |
+| Use OpenAI | Keep the default `provider = "openai"` and supply `OPENAI_API_KEY` through the environment or a local `.env` file. See [`.env.example`](.env.example). |
 
-## Configuration and local data
+> [!IMPORTANT]
+> OpenAI mode sends text to OpenAI for enabled model operations and can incur charges. Review usage and the monthly spending limit in **Settings**. Local Qwen mode skips OpenAI calls.
 
-PDF reading, keyword search, and the existing graph work without an OpenAI key. To run Chat with local Qwen, follow the [llama.cpp setup and provider switching guide](specs/005-local-qwen-provider/quickstart.md). For cloud or scholarly services, copy [`.env.example`](.env.example) to `.env` in the directory where you start the app, or set the variables in your environment. Environment variables take precedence.
+### Files and imports
 
-| Variable | Purpose |
+- On Windows, `%APPDATA%\paper-graph\` holds the configuration, SQLite database, PDFs and extracted text. Set `PAPER_GRAPH_DATA_DIR` to use another directory. The server’s `--data-dir` flag takes precedence.
+- DOI and arXiv imports contact external services. `OPENALEX_API_KEY` is optional. If an entry says **Metadata only**, attach a PDF to make its contents searchable. For encrypted files, choose **Add unlocked PDF**.
+- Scanned pages require [optional OCR](specs/018-ocr-throughput/quickstart.md). The default build reads embedded PDF text.
+
+## How it works
+
+The [Rust web app](crates/web) runs on Axum and Leptos. A local [SQLite database](crates/store) keeps the search indexes, graph, conversations and notes together.
+
+| Stage | What happens |
 | --- | --- |
-| `OPENAI_API_KEY` | Chat, generated analyses, semantic search, and new similarity links in OpenAI mode |
-| `OPENALEX_API_KEY` | Optional scholarly metadata, reference lookup, and open-access PDF discovery |
-| `PAPER_GRAPH_DATA_DIR` | Override the local workspace path |
+| Import | [Ingestion](crates/ingest) runs [PDF extraction](crates/extract) in a child process, splits text into passages and indexes them with FTS5. [Embeddings](crates/llm) are optional. |
+| Ask | [Search](crates/search) ranks passages within the selected papers using keywords and available vectors. The [notebook](crates/notebook) checks citations against the retrieved passages before saving an answer. |
+| Explore | The [graph](crates/graph) connects papers through references and similarity. The [evidence view](specs/009-interactive-evidence-graph/quickstart.md) links results to passages without calling a model. |
 
-On Windows the default data directory is `%APPDATA%\paper-graph\`. It holds `paper-graph.db`, `paper-graph.toml`, original PDFs, and extracted text. The binary's `--data-dir <path>` flag overrides the environment variable.
+<details>
+<summary>Architecture diagram and interactive report</summary>
 
-In OpenAI mode, OpenAI receives the text needed for enabled model operations. With llama.cpp, generation stays on the local machine. The [local vector retrieval guide](specs/006-local-vector-retrieval/quickstart.md) explains how to enable hybrid search with Qwen embeddings. DOI and arXiv imports contact scholarly services and download available PDFs from their resolved hosts. Use **Settings** to check model availability and review usage and the monthly spending limit.
+![Paper Graph data flow from the browser through ingestion, retrieval and storage to model providers](docs/architecture-overview.png)
 
-## Document QA benchmark
+This diagram captures revision `9aa7e02`. Download the [interactive report](docs/architecture.html) and open it in a browser to explore that snapshot.
 
-[MMLongBench-Doc](https://github.com/mayubo2333/MMLongBench-Doc) is Paper Graph’s primary benchmark for optimizing document QA. The reference snapshot is upstream revision `d73f0dc0be7e0a2ff6a403d5fe65fcd96461f384`, with 1,082 questions across 135 PDFs. Use the full snapshot for headline Accuracy and F1, and keep every question in the denominator when a PDF cannot be processed.
+</details>
 
-For development comparisons, report document coverage, evidence-page retrieval, and answer accuracy by evidence type alongside the headline scores. Label matched subsets and tests that supply annotated evidence pages as diagnostics. QASPER and ScholarQABench are secondary benchmarks for single-paper text QA and cross-paper synthesis.
+## Evaluation
 
-For scanned documents, the [OCR setup guide](specs/018-ocr-throughput/quickstart.md) covers the portable `ocr` build and the optional `ocr-ort` CPU build. The [paired Kaggle measurements](specs/018-ocr-throughput/results.md) compare extraction time and evidence integrity on the same pages.
+The [v0.1.0 benchmark report](specs/018-ocr-throughput/full-benchmark.md) covers 1,082 [MMLongBench-Doc](https://github.com/mayubo2333/MMLongBench-Doc) questions across 135 PDFs. The system retrieved at least one annotated page for **643 of 844** answerable questions with page labels, yet declined **592 of 859** answerable questions overall.
 
-Use the [offline evaluation guide](specs/016-evaluation-reliability/quickstart.md) to prepare both systems' saved predictions with the same versioned export rules before comparing scores. The [replay results](specs/016-evaluation-reliability/results.md) document formatting effects, broken citation references and missing predictions.
+Paper Graph scored **21.40% Accuracy** and **6.00% F1** with [offline answer extraction](specs/016-evaluation-reliability/quickstart.md). This step reads only the first answer line and can miss parts of a response. These scores are unsuitable for direct leaderboard comparisons.
 
 ## Development
 
-Run `cargo xtask check` for fixture generation, formatting, Clippy, workspace tests, and server and WebAssembly checks. Use `cargo xtask perf` for synthetic search and graph benchmarks.
+| Command | Purpose |
+| --- | --- |
+| `cargo xtask check` | Generate fixtures, check formatting, run Clippy and tests, and check the server and WebAssembly client. |
+| `cargo xtask perf` | Measure search and graph performance on synthetic data. |
 
-Development and test builds omit debug symbols and incremental caches to reduce disk usage. `cargo clean --profile dev` clears generated artifacts from `target/debug`. Cargo recompiles them on the next build. To get source line numbers for debugging in a separate cache, run `cargo --config "profile.dev.debug='line-tables-only'" build -p paper-graph --features ocr --target-dir target/debug-symbols`.
-
-- [Configuration reference](specs/001-paper-notebook-graph/contracts/config.md)
-- [Notebook validation guide](specs/001-paper-notebook-graph/quickstart.md)
-- [Chat workspace validation guide](specs/002-chat-workspace/quickstart.md)
-- [Lab Notebook design system](DESIGN.md)
+[Configuration reference](specs/001-paper-notebook-graph/contracts/config.md) · [Workspace validation](specs/002-chat-workspace/quickstart.md) · [Design system](DESIGN.md) · [Release notes](CHANGELOG.md)
