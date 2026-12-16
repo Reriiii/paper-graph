@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 base64 = "0.23.1"
 domain = { path = "../domain" }
+ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "cuda"], optional = true }
 pdf_oxide = { workspace = true, features = ["rendering"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -23,6 +24,11 @@ proptest = { workspace = true }
 [features]
 ocr = ["pdf_oxide/ocr-tract"]
 ocr-ort = ["pdf_oxide/ocr"]
+ocr-bench = ["ocr-ort", "dep:ort"]
+
+[[example]]
+name = "ocr_device"
+required-features = ["ocr-bench"]
 
 [[test]]
 name = "subprocess"

@@ -63,10 +63,21 @@ impl<'a> ScanOcr<'a> {
             .max_by_key(|image| u64::from(image.width) * u64::from(image.height))?;
         let engine = self
             .engine
-            .get_or_insert_with(|| load_engine(self.path))
+            .get_or_insert_with(|| {
+                #[cfg(feature = "ocr-bench")]
+                let start = Instant::now();
+                let loaded = load_engine(self.path);
+                #[cfg(feature = "ocr-bench")]
+                eprintln!("ocr_setup_us {}", start.elapsed().as_micros());
+                loaded
+            })
             .as_ref()?;
         let raster = image.decode().ok()?.to_dynamic_image().ok()?;
+        #[cfg(feature = "ocr-bench")]
+        let start = Instant::now();
         let result = engine.ocr_image(&raster).ok()?;
+        #[cfg(feature = "ocr-bench")]
+        eprintln!("ocr_image_us {} {}", page + 1, start.elapsed().as_micros());
         let recovered = result.text_in_reading_order();
         if recovered.len() > bytes_left || sparse(&recovered) {
             return None;
