@@ -537,6 +537,80 @@ struct EvidenceAnswerAnchor {
 }
 
 #[tokio::test]
+async fn grounding_recovers_only_the_requested_quantity_in_scoped_chat()
+-> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/quantity");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let source = fs::read_to_string(dir.join("sources/survey.md"))?;
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 3,
+                page_end: 3,
+                char_start: 0,
+                char_end: i64::try_from(source.len())?,
+                section: Some("Survey".into()),
+                text: source,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    for case in cases.case {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_stream(["Answer: 3,857 adult volunteers【S1】.".to_owned()]),
+        );
+        let service = AskService {
+            db: corpus.db.clone(),
+            settings: Arc::new(Settings::default()),
+            model: model.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: true,
+            image_verifier: None,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(corpus.topic, None, case.question, vec![paper], None, &tx)
+            .await?;
+        let mut text = String::new();
+        let mut completed = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text: delta } => text.push_str(&delta),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => completed = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = completed.ok_or("missing completion")?;
+        assert_eq!(model.requests().len(), 1, "{}", case.id);
+        assert!(!text.contains("3,857"), "no unvalidated streaming");
+        if case.must_refuse {
+            assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
+            assert!(citations.is_empty());
+        } else {
+            assert_eq!(outcome, Outcome::Answered, "{}", case.id);
+            let [citation] = citations.as_slice() else {
+                return Err("expected one citation".into());
+            };
+            assert_eq!(citation.paper_id, Some(paper));
+            assert_eq!(citation.page, "3");
+            assert!(text.contains(&citation.quote));
+            for anchor in case.expect_cited {
+                assert_eq!(anchor.source, "survey.md");
+                assert!(citation.quote.contains(&anchor.contains));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_publishes_the_requested_count_difference_and_rejects_other_metrics()
 -> Result<(), Box<dyn Error>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

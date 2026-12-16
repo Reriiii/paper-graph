@@ -52,7 +52,8 @@ enum TurnScope {
     GraphPair([PaperId; 2]),
 }
 
-struct AnswerChecks {
+struct AnswerChecks<'a> {
+    question: &'a str,
     buffered: bool,
     compared: Option<[PaperId; 2]>,
     numeric: bool,
@@ -612,6 +613,7 @@ impl AskService {
             None
         };
         let checks = AnswerChecks {
+            question,
             buffered: purpose.is_none(),
             compared: retrieval
                 .as_ref()
@@ -858,7 +860,7 @@ impl AskService {
         &self,
         sources: &AnswerSources<'_>,
         request: GenerationRequest,
-        checks: &AnswerChecks,
+        checks: &AnswerChecks<'_>,
         recovery: Option<&RecoveryClaims<'_>>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
@@ -893,6 +895,7 @@ impl AskService {
                             checks.requested_difference,
                             checks.expected_parts,
                             recovery,
+                            checks.compared.is_none().then_some(checks.question),
                         )?
                     } else {
                         (sources.validate(&text)?, Vec::new())

@@ -1,0 +1,284 @@
+//! A short amount is a lookup hint only. Publish the original evidence, never
+//! the model's paraphrase or an inferred unit.
+use super::{AnswerSources, answer_label, is_numeric_marker};
+
+impl AnswerSources<'_> {
+    pub(super) fn quantity_quote(&self, question: &str, output: &str) -> Option<String> {
+        if output.len() > 512 || question.len() > 512 || output.trim().contains('\n') {
+            return None;
+        }
+        let (heading, answer) = answer_label(output.trim())?;
+        if heading != "answer" {
+            return None;
+        }
+        let (prose, marker) = answer.trim().trim_end_matches('.').rsplit_once(" [")?;
+        let marker = marker.strip_suffix(']')?;
+        if !is_numeric_marker(marker) || prose.contains(['[', ']', '>', '<']) {
+            return None;
+        }
+        let source = self.resolve(marker)?;
+        let quote = find_sentence(question, prose, &source.text)?;
+        Some(format!("> {quote} [{marker}]"))
+    }
+}
+
+// Only accept unsigned decimal literals with unambiguous thousands grouping.
+// Retain the percent sign. Converting to a float could lose precision or units.
+fn quantity(token: &str) -> Option<String> {
+    let token = token.trim_end_matches(['.', ',', ';']);
+    let number = token.strip_suffix('%').unwrap_or(token);
+    let (whole, fraction) = match number.split_once('.') {
+        Some((integer, decimal)) if digits(decimal) => (integer, Some(decimal)),
+        Some(_) => return None,
+        None => (number, None),
+    };
+    let mut groups = whole.split(',');
+    let first = groups.next()?;
+    if !digits(first)
+        || (whole.contains(',') && first.len() > 3)
+        || !groups.all(|g| g.len() == 3 && digits(g))
+    {
+        return None;
+    }
+    let mut normalized = whole.replace(',', "");
+    if let Some(decimal) = fraction {
+        normalized.push('.');
+        normalized.push_str(decimal);
+    }
+    if token.ends_with('%') {
+        normalized.push('%');
+    }
+    Some(normalized)
+}
+
+fn digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn anchors(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|s| {
+        !s.is_empty()
+            && !matches!(
+                *s,
+                "what"
+                    | "is"
+                    | "are"
+                    | "was"
+                    | "were"
+                    | "the"
+                    | "of"
+                    | "on"
+                    | "in"
+                    | "a"
+                    | "an"
+                    | "at"
+                    | "for"
+                    | "from"
+                    | "how"
+                    | "many"
+                    | "much"
+                    | "did"
+                    | "does"
+                    | "do"
+                    | "to"
+                    | "this"
+                    | "that"
+                    | "it"
+                    | "its"
+                    | "their"
+                    | "has"
+                    | "had"
+                    | "have"
+                    | "contains"
+                    | "contain"
+                    | "contained"
+                    | "total"
+                    | "size"
+                    | "number"
+                    | "percentage"
+                    | "percent"
+            )
+    })
+}
+
+fn find_sentence<'a>(question: &str, prose: &str, source: &'a str) -> Option<&'a str> {
+    if source.len() > 32_768 {
+        return None;
+    }
+    let question = question.to_ascii_lowercase().replace("data set", "dataset");
+    if question.contains(['+', '/', '=', '−'])
+        || question.split_whitespace().any(|w| {
+            matches!(
+                w,
+                "difference"
+                    | "ratio"
+                    | "between"
+                    | "compare"
+                    | "more"
+                    | "less"
+                    | "than"
+                    | "sum"
+                    | "both"
+                    | "combined"
+                    | "or"
+                    | "and"
+            )
+        })
+    {
+        return None;
+    }
+    let prose = prose
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .replace("data set", "dataset");
+    let mut tokens = prose
+        .split_whitespace()
+        .filter(|s| s.chars().any(char::is_numeric));
+    let token = tokens.next()?;
+    let target = quantity(token)?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    let (before, after) = prose.split_once(token)?;
+    let descriptors = anchors(before).chain(anchors(after)).collect::<Vec<_>>();
+    let required = anchors(&question).collect::<Vec<_>>();
+    if required.is_empty()
+        || (question
+            .split_whitespace()
+            .any(|w| w.starts_with("percent"))
+            && !target.ends_with('%'))
+    {
+        return None;
+    }
+    let mut found = None;
+    let mut start = 0;
+    for (pos, mark) in source.match_indices(['.', '!', '?', '\n']) {
+        let end = pos + mark.len();
+        if mark != "\n"
+            && source
+                .get(end..)
+                .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(char::is_whitespace))
+        {
+            continue;
+        }
+        let sentence = source.get(start..end)?.trim();
+        let prefix = source.get(..start)?;
+        start = end;
+        if mark == "\n"
+            || sentence.len() > 300
+            || sentence.contains(['[', ']', '<', '>', '`', '|'])
+            || sentence.split_whitespace().take(5).count() < 5
+        {
+            continue;
+        }
+        let mut numbers = sentence
+            .split_whitespace()
+            .filter(|s| s.chars().any(char::is_numeric));
+        let Some(value) = numbers.next() else {
+            continue;
+        };
+        if quantity(value).as_ref() != Some(&target) {
+            continue;
+        }
+        let lower = sentence.to_ascii_lowercase().replace("data set", "dataset");
+        let words = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .collect::<Vec<_>>();
+        if words.iter().any(|w| {
+            matches!(
+                *w,
+                "not"
+                    | "never"
+                    | "no"
+                    | "neither"
+                    | "instead"
+                    | "versus"
+                    | "respectively"
+                    | "vs"
+                    | "except"
+                    | "without"
+                    | "only"
+                    | "approximately"
+                    | "about"
+            )
+        }) {
+            continue;
+        }
+        let header = prefix
+            .get(prefix.ceil_char_boundary(prefix.len().saturating_sub(160))..)?
+            .to_ascii_lowercase()
+            .replace("data set", "dataset");
+        // A dataset size can be stated with "It contains..." after the dataset heading.
+        let matches = |word: &&str| {
+            words.contains(word)
+                || (*word == "dataset" && header.split_whitespace().any(|w| w == "dataset"))
+                || (word.len() >= 5
+                    && words
+                        .iter()
+                        .any(|actual| actual.strip_suffix("ed") == Some(*word)))
+        };
+        if !required.iter().all(matches) || !descriptors.iter().all(matches) {
+            continue;
+        }
+        // Multi-quantity sentences require an explicit noun phrase immediately
+        // after the requested value. Never pluck one cell out of a row of numbers.
+        if numbers.next().is_some() {
+            let suffix = after.trim();
+            let tail = lower.split_once(value)?.1.trim_start();
+            if suffix.split_whitespace().count() < 2
+                || words
+                    .iter()
+                    .any(|word| matches!(*word, "and" | "but" | "while" | "whereas" | "or"))
+                || !tail.strip_prefix(suffix).is_some_and(|rest| {
+                    matches!(
+                        rest.split_whitespace().next(),
+                        Some("from" | "across" | "in")
+                    )
+                })
+            {
+                continue;
+            }
+        }
+        if found.replace(sentence).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grounding_quantities_must_be_unique_and_qualified() {
+        let question = "What percentage of Cedar volunteers returned?";
+        let good = "In Cedar, 84.2% of volunteers returned.";
+        assert_eq!(find_sentence(question, "84.2%", good), Some(good));
+        for bad in [
+            "In Juniper, 84.2% of volunteers returned.",
+            "In Cedar, 184.2% of volunteers returned.",
+            "In Cedar, 84.2 of volunteers returned.",
+            "In Cedar, 84.2% of volunteers did not return.",
+            "In Cedar, 84.2% of volunteers returned. In Cedar, 84.2% of volunteers returned.",
+            "In Cedar, 84.2% of volunteers returned [S2].",
+            "In Cedar, 84.2% of volunteers returned after 50 days.",
+            "In Cedar, -84.2% of volunteers returned.",
+        ] {
+            assert_eq!(find_sentence(question, "84.2%", bad), None, "{bad}");
+        }
+        assert_eq!(quantity("38,57"), None);
+        assert_eq!(quantity("3,857").as_deref(), Some("3857"));
+        assert_eq!(quantity("3,857%").as_deref(), Some("3857%"));
+        assert_eq!(quantity("1e3"), None);
+        assert_eq!(
+            find_sentence(
+                "How many adult volunteers did Juniper enroll?",
+                "3857 adult volunteers",
+                "Cedar enrolled 3857 adult volunteers and Juniper enrolled 220 adult volunteers."
+            ),
+            None
+        );
+    }
+}
