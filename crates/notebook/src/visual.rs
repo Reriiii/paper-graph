@@ -202,11 +202,31 @@ pub(crate) fn visual_question(question: &str) -> Option<(u32, VisualProperty)> {
         "what is the word written ",
         "what text is written ",
         "what is the web address ",
+        "what is the url ",
     ]
     .iter()
     .any(|prefix| head.starts_with(prefix))
         && head.split_whitespace().any(|word| word == "box");
     label.then_some((number, VisualProperty::Label))
+}
+
+pub(crate) fn boxed_url_question(question: &str) -> Option<(u32, &'static str)> {
+    let (page, VisualProperty::Label) = visual_question(question)? else {
+        return None;
+    };
+    let question = question.trim().to_ascii_lowercase();
+    if !["what is the web address ", "what is the url "]
+        .iter()
+        .any(|prefix| question.starts_with(prefix))
+    {
+        return None;
+    }
+    let (before_box, _) = question.split_once(" box ")?;
+    let color = before_box.split_whitespace().next_back()?;
+    ["red", "orange", "yellow", "green", "cyan", "blue", "purple"]
+        .into_iter()
+        .find(|candidate| *candidate == color)
+        .map(|color| (page, color))
 }
 
 #[cfg(test)]

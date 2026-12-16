@@ -21,4 +21,5 @@ Direct visual embedding retrieval and unrestricted chart and vector-figure inter
 - Recover the response label for a given percentage when adjacent chart labels and the chart caption explicitly bind the value to the topic. Decline ties and ambiguous charts.
 - Preserve a cited numerical statement when it reproduces a complete source excerpt, including when the model omits the quotation marker.
 - Answer page-directed color and visible label questions using the same original-image citation as visual counts. Require agreement between two local readings and abstain when the requested item is absent or unclear.
+- Resolve page-directed requests for a URL in a colored box when the URL is enclosed by a matching filled rectangle. Cite the exact page and abstain if several URLs match.
 - Compare the updated answer path with the earlier Release 8 build on the fixed control and a larger held-out cohort. Keep local models, source files, and scoring criteria identical in both arms.

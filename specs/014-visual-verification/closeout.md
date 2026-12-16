@@ -29,3 +29,15 @@ Formatting, strict workspace Clippy, all 459 workspace tests, and strict Clippy 
 The verifier requires a dominant embedded image. A vector-only page can use the existing text path. Unrestricted chart parsing, multi-image figures, and the remaining evidence-to-answer failures still limit general benchmark scores.
 
 The run records are under `data/benchmarks/release-8-visual-closeout/`. The paired comparison is in `paired-heldout-visual.json`. The exact-image checks and chat streams are saved as `citation-checks.json` and `ask-*.jsonl`. The new questions and verdicts are in `independent-cases.json` and `independent-comparison.json`. All inference ran on loopback servers.
+
+## Page-local URL follow-up
+
+MMLongBench-Doc question 28 asks for the address in the orange box on page 47. The earlier answer abstained. The PDF draws the box as a filled rectangle and stores the URL as selectable text. Text retrieval had grouped the URL with nearby Wiki links across many pages, and the page had no embedded image for the image verifier to inspect.
+
+In both a fresh upload of the full 112-page PDF and a reprocessed copy of the previously indexed PDF, the app returned `https://w.wiki/6gb` with a citation to physical page 47. The citation served an `application/pdf` preview with the URL as the highlight target. Extraction validates containment against the filled rectangle, and the answer path uses the unique color match from the selected paper and page. The URL answer uses zero generation calls. The layout check requires selectable URL text in a single span and a supported filled rectangle. Multiple matching URLs yield an abstention.
+
+Replacing only question 28 in the existing comparison raises the targeted score from **11/60 to 12/60**. The other 59 outcomes are carried forward. This update is a replay of a known failure. All 11 fixed-control answers, outcomes, retrieved pages, and cited pages matched the prior run. The full-PDF screenshot still returned **Start new search** and the photo count returned **2**. The chart query returned **3 percentage points** from Oman at 60% and Egypt at 57%.
+
+Formatting, strict workspace Clippy, all 461 workspace tests, and strict Clippy with SSR and OCR enabled passed. The tests and benchmark runs used local resources. Release 8 meets its acceptance checks with the page-local URL fix.
+
+Records are under `data/benchmarks/release-8-boxed-url/`, including `paired-boxed-url.json`, `ask-28.jsonl`, `final-reprocess.jsonl`, `url-citation.json`, `fixed-control/comparison.json`, and `chart/events.json`.

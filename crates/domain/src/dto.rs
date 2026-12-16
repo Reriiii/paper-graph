@@ -216,6 +216,29 @@ pub struct CitationView {
 /// Reserved section for generated image provenance instead of searchable prose.
 pub const IMAGE_REGION_SECTION: &str = "[paper-graph original image]";
 
+/// Reserved section for URL evidence verified against PDF page geometry.
+pub const BOXED_URL_SECTION: &str = "[paper-graph boxed URL]";
+
+/// Read an HTTP(S) label that can be displayed verbatim as Markdown code.
+pub fn pdf_url_label(text: &str) -> Option<&str> {
+    let tail = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    let host = tail.split(['/', '?', '#']).next()?;
+    (text.len() <= 200
+        && host.contains('.')
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":/?#%+&=._~-".contains(&byte)))
+    .then_some(text)
+}
+
 /// Marker stored with a visual passage to identify the exact original region.
 pub const IMAGE_REGION_PREFIX: &str = "Original PDF image region ";
 

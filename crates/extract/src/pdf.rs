@@ -1,5 +1,6 @@
 //! Page-preserving PDF extraction for the isolated ingestion worker.
 
+mod boxed_url;
 #[cfg(feature = "ocr")]
 mod chart;
 pub(crate) mod layout;
@@ -276,6 +277,8 @@ pub enum BlockKind {
     TableRow,
     /// Printed values read from a single chart series.
     ChartSeries,
+    /// URL text enclosed by a colored rectangle on the original page.
+    BoxedUrl,
     /// Location of one original embedded image eligible for targeted inspection.
     ImageRegion,
     /// Text recovered from one region of an original embedded image.
@@ -475,6 +478,7 @@ fn parse_pdf(
         let text = pdf
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
+        let has_native_url = text.contains("https://") || text.contains("http://");
         #[cfg(feature = "ocr")]
         let (text, regions, chart) = ocr
             .as_mut()
@@ -523,6 +527,15 @@ fn parse_pdf(
                 blocks_left -= 1;
                 remaining -= row.text.len();
                 blocks.push(row);
+            }
+        }
+        if has_native_url {
+            let urls = boxed_url::extract(&pdf, (number - 1) as usize);
+            let bytes = urls.iter().map(|row| row.text.len()).sum::<usize>();
+            if urls.len() <= blocks_left && bytes <= remaining {
+                remaining -= bytes;
+                blocks_left -= urls.len();
+                blocks.extend(urls);
             }
         }
         if let Some(image) = crate::visual::dominant_image(&pdf, (number - 1) as usize) {

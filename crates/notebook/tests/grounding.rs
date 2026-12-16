@@ -75,15 +75,31 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     let passages = PassageRepo::new(corpus.db.clone());
     let chart = "Chart: Survey by country\nSeries: Local parks are important\nNorthland: 60% | Eastland: 57%";
     let image = format!("{}0.", domain::dto::IMAGE_REGION_PREFIX);
+    let boxed_url = "URL in orange box:\nhttps://example.org/Sample6gb";
+    let ambiguous_url = "URL in green box:\nhttps://example.org/green";
     let doc = ExtractedDocument {
         page_count: 3,
         pages: vec![
             ExtractedPage {
                 number: 2,
-                blocks: vec![TextBlock {
-                    kind: BlockKind::ChartSeries,
-                    text: chart.into(),
-                }],
+                blocks: vec![
+                    TextBlock {
+                        kind: BlockKind::ChartSeries,
+                        text: chart.into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::BoxedUrl,
+                        text: boxed_url.into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::BoxedUrl,
+                        text: ambiguous_url.into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::BoxedUrl,
+                        text: "URL in green box:\nhttps://example.org/other".into(),
+                    },
+                ],
             },
             ExtractedPage {
                 number: 3,
@@ -98,12 +114,14 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     let chunks = chunk(&doc, &ChunkConfig::default())?;
     assert_eq!(
         ingest::chunk::full_text(&doc),
-        format!("{chart}\n\n{image}")
+        format!(
+            "{chart}\n\n{boxed_url}\n\n{ambiguous_url}\n\nURL in green box:\nhttps://example.org/other\n\n{image}"
+        )
     );
     let ids = passages.replace_for_paper(paper, chunks).await?;
-    assert_eq!(passages.missing_embeddings(paper).await?.len(), 1);
-    let [chart_id, image_id] = ids.as_slice() else {
-        return Err("expected chart and image".into());
+    assert_eq!(passages.missing_embeddings(paper).await?.len(), 4);
+    let [chart_id, url_id, _, _, image_id] = ids.as_slice() else {
+        return Err("expected a chart, three URL passages and one image".into());
     };
     let model = Arc::new(StubLanguageModel::new());
     let service = AskService {
@@ -114,9 +132,37 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         key_configured: true,
         image_verifier: Some(Arc::new(FixtureImageVerifier(paper))),
     };
+    let retriever = Retriever::new(
+        corpus.db.clone(),
+        Arc::new(HashEmbedder),
+        RetrievalConfig::from(service.settings.as_ref()),
+    );
+    for (scope, page, color) in [
+        (vec![other], 2, "orange"),
+        (vec![paper, other], 2, "orange"),
+        (vec![paper], 3, "orange"),
+        (vec![paper], 2, "yellow"),
+    ] {
+        assert!(
+            retriever
+                .boxed_urls(corpus.topic, &scope, page, color)
+                .await?
+                .is_empty()
+        );
+    }
     let photo = "How many children are in the photograph on page 3?";
     let numeric = "What is the percentage-point difference between Northland and Eastland for respondents for whom local parks are important?";
     for (question, scope, expected) in [
+        (
+            "What is the web address in the orange box on page 2?",
+            vec![paper],
+            Some((*url_id, "2", "https://example.org/Sample6gb")),
+        ),
+        (
+            "What is the URL in the green box on page 2?",
+            vec![paper],
+            None,
+        ),
         (photo, vec![paper], Some((*image_id, "3", "**2**"))),
         (
             "What is the color of the pin in the map on page 3?",

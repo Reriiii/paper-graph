@@ -23,6 +23,8 @@ Upload the original slide deck or reprocess an existing ready PDF from the paper
 
 The same setup supports prompts such as **What is the color of Kailali in the map of page 12?** and **What is the word written in the orange box on page 17?** The app publishes a result when two local readings of the original embedded image agree. If the first reading has no verifiable result, the app abstains immediately.
 
+For a PDF with selectable URL text inside a filled box, select that source and ask **What is the web address in the orange box on page 47?** New uploads index the box and URL together. For existing sources, open the paper details and choose **Reprocess** to index that layout evidence. The app can return a unique match without a vision model or an answer generation call.
+
 For a survey with a structured country chart, ask **What is the percentage-point difference between Oman and Egypt for respondents for whom traditional values mean a lot?** The patterned question identifies the two countries and the chart series. The answer gives both percentages and their absolute difference.
 
 ## Verification

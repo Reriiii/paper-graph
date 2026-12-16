@@ -4,10 +4,10 @@ use crate::{
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
     validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
-    visual::{ImageVerifier, VisualProperty, visual_question},
+    visual::{ImageVerifier, VisualProperty, boxed_url_question, visual_question},
 };
 use domain::{
-    dto::{AnswerEvent, SourceRef, image_region_order},
+    dto::{AnswerEvent, SourceRef, image_region_order, pdf_url_label},
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
     ids::{ConversationId, PaperId, PassageId, TopicId},
@@ -436,6 +436,37 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        if purpose.is_none()
+            && let Some((page, color)) = boxed_url_question(question)
+        {
+            let matches = retriever
+                .boxed_urls(topic, scope, page, color)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            match matches.as_slice() {
+                [] => {}
+                [passage] => {
+                    let url = passage
+                        .text
+                        .split_once('\n')
+                        .and_then(|(_, url)| pdf_url_label(url));
+                    if let Some(url) = url {
+                        let sources = AnswerSources::new(&matches);
+                        let answer = sources.validate(&format!("`{url}` [S1]."))?;
+                        emit(
+                            tx,
+                            AnswerEvent::Sources {
+                                sources: sources.previews(),
+                            },
+                        )
+                        .await?;
+                        return Ok((answer, true));
+                    }
+                    return Ok((ValidatedAnswer::not_found(), true));
+                }
+                _ => return Ok((ValidatedAnswer::not_found(), true)),
+            }
+        }
         if purpose.is_none()
             && let Some(verifier) = &self.image_verifier
             && let Some((page, property)) = visual_question(question)

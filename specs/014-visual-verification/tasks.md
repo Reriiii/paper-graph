@@ -11,3 +11,4 @@
 - [x] T009 Run the fixed and held-out controls, recheck Release 8 safeguards, and record readiness.
 - [x] T010 Demonstrate a held-out accuracy gain before starting Release 9.
 - [x] T011 Verify colors and visible labels against the cited original image.
+- [x] T012 Verify a URL against the filled rectangle on its original PDF page.

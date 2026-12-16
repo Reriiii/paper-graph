@@ -165,6 +165,48 @@ impl Retriever {
         scope: &[PaperId],
         page: u32,
     ) -> Result<Option<RetrievedPassage>, StoreError> {
+        let hits = self
+            .page_evidence(
+                topic,
+                scope,
+                page,
+                domain::dto::IMAGE_REGION_SECTION,
+                String::new(),
+            )
+            .await?;
+        Ok(if hits.len() == 1 {
+            hits.into_iter().next()
+        } else {
+            None
+        })
+    }
+
+    /// Read up to two geometrically verified URLs in the requested color on one selected PDF.
+    pub async fn boxed_urls(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: u32,
+        color: &str,
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        self.page_evidence(
+            topic,
+            scope,
+            page,
+            domain::dto::BOXED_URL_SECTION,
+            format!("URL in {color} box:\n"),
+        )
+        .await
+    }
+
+    async fn page_evidence(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: u32,
+        section: &'static str,
+        prefix: String,
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
         let filter = CandidateFilter::new(topic, scope, None, None);
         self.db
             .call(move |conn| {
@@ -178,24 +220,16 @@ impl Retriever {
                     p.section, p.text, p.char_start, p.char_end
                  FROM passage p JOIN selected b ON b.id=p.paper_id
                  WHERE p.page_start=?3 AND p.page_end=?3 AND p.section=?4 AND p.in_references=0
-                    AND (SELECT count(*) FROM selected)=1 LIMIT 2",
+                    AND (?5='' OR substr(p.text,1,length(?5))=?5)
+                    AND (SELECT count(*) FROM selected)=1 ORDER BY p.id LIMIT 2",
                 )?;
                 let hits = statement
                     .query_map(
-                        params![
-                            filter.topic,
-                            filter.paper_ids,
-                            page,
-                            domain::dto::IMAGE_REGION_SECTION
-                        ],
+                        params![filter.topic, filter.paper_ids, page, section, prefix],
                         read_passage,
                     )?
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok(if hits.len() == 1 {
-                    hits.into_iter().next()
-                } else {
-                    None
-                })
+                Ok(hits)
             })
             .await
     }

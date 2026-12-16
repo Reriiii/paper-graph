@@ -123,10 +123,12 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                 continue;
             }
             let heading = matches!(block.kind, BlockKind::Heading { .. });
-            let isolated = matches!(
-                block.kind,
-                BlockKind::Caption { .. } | BlockKind::TableRow | BlockKind::ChartSeries
-            );
+            let boxed_url = block.kind == BlockKind::BoxedUrl;
+            let isolated = boxed_url
+                || matches!(
+                    block.kind,
+                    BlockKind::Caption { .. } | BlockKind::TableRow | BlockKind::ChartSeries
+                );
             let position = (page.number, index);
             let reference = doc
                 .reference_start
@@ -139,9 +141,13 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                 section.chars.clear();
                 section.reference = reference;
                 if heading {
-                    section.title = Some(&block.text);
+                    section.title = match block.text.as_str() {
+                        domain::dto::BOXED_URL_SECTION | domain::dto::IMAGE_REGION_SECTION => None,
+                        title => Some(title),
+                    };
                 }
             }
+            section.boxed_url = boxed_url;
             if !section.pages.is_empty() {
                 section.chars.extend(SEPARATOR.chars());
             }
@@ -189,6 +195,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
 #[derive(Default)]
 struct Section<'a> {
     title: Option<&'a str>,
+    boxed_url: bool,
     reference: bool,
     base: usize,
     chars: Vec<char>,
@@ -216,7 +223,11 @@ struct Batch<'a> {
 
 impl Batch<'_> {
     fn append(&mut self, section: &Section<'_>) -> Result<(), ChunkError> {
-        let target = self.config.target_tokens.max(1).saturating_mul(4);
+        let target = if section.boxed_url {
+            section.chars.len().max(1)
+        } else {
+            self.config.target_tokens.max(1).saturating_mul(4)
+        };
         let overlap = if self.config.overlap_tokens < self.config.target_tokens {
             self.config.overlap_tokens.saturating_mul(4)
         } else {
@@ -267,7 +278,11 @@ impl Batch<'_> {
                 page_end: section.page_at(section.base + end - 1)?,
                 char_start: offset(section.base + start)?,
                 char_end: offset(section.base + end)?,
-                section: section.title.map(str::to_owned),
+                section: if section.boxed_url {
+                    Some(domain::dto::BOXED_URL_SECTION.to_owned())
+                } else {
+                    section.title.map(str::to_owned)
+                },
                 text: chars
                     .get(start..end)
                     .ok_or(ChunkError::TooManyPassages)?
@@ -373,6 +388,37 @@ mod tests {
 
     fn single(text: &str) -> ExtractedDocument {
         document(vec![vec![block(text, false)]])
+    }
+
+    #[test]
+    fn only_generated_blocks_get_visual_evidence_sections() -> Result<(), ChunkError> {
+        let doc = document(vec![vec![
+            block(domain::dto::BOXED_URL_SECTION, true),
+            block("URL in orange box:\nhttps://example.org/ordinary", false),
+            block(domain::dto::IMAGE_REGION_SECTION, true),
+            block("Original PDF image region 1.", false),
+            TextBlock {
+                kind: BlockKind::BoxedUrl,
+                text: "URL in orange box:\nhttps://example.org/boxed".into(),
+            },
+        ]]);
+        let passages = chunk(&doc, &ChunkConfig::default())?;
+        let evidence: Vec<_> = passages
+            .iter()
+            .filter_map(|p| {
+                p.section
+                    .as_deref()
+                    .map(|section| (section, p.text.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            evidence,
+            [(
+                domain::dto::BOXED_URL_SECTION,
+                "URL in orange box:\nhttps://example.org/boxed"
+            )]
+        );
+        Ok(())
     }
 
     #[test]

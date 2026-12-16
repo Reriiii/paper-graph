@@ -139,7 +139,16 @@ async fn serve_citation_pdf(
             .unsigned_abs()
             .min(10),
     );
-    match preview_isolated(&path, page, &saved.text, &limits, timeout).await {
+    let excerpt = if saved.section.as_deref() == Some(domain::dto::BOXED_URL_SECTION) {
+        saved
+            .text
+            .split_once('\n')
+            .and_then(|(_, text)| domain::dto::pdf_url_label(text))
+            .unwrap_or(&saved.text)
+    } else {
+        &saved.text
+    };
+    match preview_isolated(&path, page, excerpt, &limits, timeout).await {
         Ok(Some(bytes)) => {
             let mut response = bytes.into_response();
             inline_pdf_headers(
