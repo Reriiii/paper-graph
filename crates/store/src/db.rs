@@ -17,6 +17,7 @@ use tokio::task::{self, JoinError};
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_topic_evidence_graph.sql"),
+    include_str!("../migrations/0003_local_passage_vectors.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 static NEXT_INCIDENT: AtomicU64 = AtomicU64::new(1);
@@ -242,17 +243,17 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn fresh_database_has_version_two_and_all_tables() -> Result<(), StoreError> {
+    async fn fresh_database_has_version_three_and_all_tables() -> Result<(), StoreError> {
         Db::open_in_memory()?
             .call(|connection| {
-                assert_eq!(schema_version(connection)?, 2);
+                assert_eq!(schema_version(connection)?, 3);
                 let tables: i64 = connection.query_one(
                     "SELECT count(*) FROM pragma_table_list
                      WHERE schema = 'main' AND type = 'table' AND strict = 1",
                     [],
                     |row| row.get(0),
                 )?;
-                assert_eq!(tables, 19);
+                assert_eq!(tables, 20);
                 let fts_type: String = connection.query_one(
                     "SELECT type FROM pragma_table_list WHERE schema = 'main' AND name = 'passage_fts'",
                     [],
@@ -316,7 +317,7 @@ mod tests {
 
         Db::open(&path)?
             .call(move |connection| {
-                assert_eq!(schema_version(connection)?, 2);
+                assert_eq!(schema_version(connection)?, 3);
                 assert_graph_schema(connection)?;
                 let rows = connection
                     .prepare(
@@ -550,7 +551,7 @@ mod tests {
         let reopened = Db::open(&path)?;
         let topic: String = reopened
             .call(|connection| {
-                assert_eq!(schema_version(connection)?, 2);
+                assert_eq!(schema_version(connection)?, 3);
                 Ok(connection
                     .query_one("SELECT name FROM topic WHERE id = 1", [], |row| row.get(0))?)
             })
@@ -593,7 +594,7 @@ mod tests {
             error,
             StoreError::NewerSchema {
                 found: 99,
-                supported: 2
+                supported: 3
             }
         ));
         assert_eq!(std::fs::read(&path)?, original);
@@ -620,7 +621,7 @@ mod tests {
             error,
             StoreError::NewerSchema {
                 found: 99,
-                supported: 2
+                supported: 3
             }
         ));
         assert_eq!(std::fs::read(&path)?, original_db);

@@ -1,0 +1,22 @@
+[[case]]
+id = "matched-qa-pair-counts"
+question = "How many more QA pairs does SnapNTell have compared to ViQuAE?"
+expect_cited = [
+    { source = "dataset-comparison.md", contains = "QA Pairs: 75,680" },
+    { source = "dataset-comparison.md", contains = "QA Pairs: 3,700" },
+]
+expected_result = "71,980"
+
+[[case]]
+id = "compared-to-prefix"
+question = "Compared to ViQuAE, how many more QA pairs does SnapNTell have?"
+expect_cited = [
+    { source = "dataset-comparison.md", contains = "QA Pairs: 75,680" },
+    { source = "dataset-comparison.md", contains = "QA Pairs: 3,700" },
+]
+expected_result = "71,980"
+
+[[case]]
+id = "unrelated-measurement"
+question = "How many more training hours does SnapNTell have compared to ViQuAE?"
+must_refuse = true

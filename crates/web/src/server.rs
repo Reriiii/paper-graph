@@ -78,12 +78,31 @@ impl AppState {
     }
     /// Use the settings in effect when the request starts.
     pub async fn ask_service(&self) -> Result<notebook::ask::AskService, domain::error::AppError> {
+        let settings = self.current_settings().await?;
+        let image_verifier = if settings.models.is_local()
+            && let Some(port) = settings.models.local_vision_port
+        {
+            let worker =
+                std::env::current_exe().map_err(|_| domain::error::AppError::ModelUnavailable {
+                    reason: "The local PDF worker is unavailable.".into(),
+                })?;
+            Some(Arc::new(notebook::visual::LocalImageVerifier {
+                files: FileStore::new(self.db.clone(), self.data_dir.join("files")),
+                worker,
+                limits: Limits::from_settings(&settings.ingest),
+                client: llm::local::LocalLlama::new(port)?,
+                model: settings.models.local_vision_model.clone(),
+            }) as Arc<dyn notebook::visual::ImageVerifier>)
+        } else {
+            None
+        };
         Ok(notebook::ask::AskService {
             db: self.db.clone(),
-            settings: self.current_settings().await?,
+            settings,
             model: self.model.clone(),
             embedder: self.embedder.clone(),
             key_configured: self.openai_key_configured,
+            image_verifier,
         })
     }
     /// Settings in force for the next model request.
@@ -99,10 +118,16 @@ impl AppState {
     pub fn pipeline(&self, sources: Vec<Arc<dyn ScholarlySource>>) -> std::io::Result<Pipeline> {
         let settings = &self.settings.ingest;
         let limits = Limits::from_settings(settings);
+        let command = ChildCommand::current()?;
+        if settings.ocr_model_dir.is_some() && !extract::pdf::OCR_ENABLED {
+            return Err(std::io::Error::other(
+                "OCR is configured. Build with the paper-graph ocr feature to use it.",
+            ));
+        }
         let resolver = MetadataResolver::new(
             sources,
             self.model.clone(),
-            self.settings.models.utility_model.clone(),
+            self.settings.models.utility().to_owned(),
         );
         Ok(Pipeline::new(
             PaperRepo::new(self.db.clone()).with_max_pages(settings.max_pages),
@@ -110,7 +135,8 @@ impl AppState {
                 .with_max_file_bytes(limits.max_file_bytes),
             PassageRepo::new(self.db.clone()),
             ExtractConfig {
-                command: ChildCommand::current()?,
+                command,
+                ocr_model_dir: settings.ocr_model_dir.as_deref().map(PathBuf::from),
                 limits,
                 timeout: std::time::Duration::from_secs(
                     settings.extract_timeout_secs.unsigned_abs(),
@@ -122,9 +148,15 @@ impl AppState {
             Default::default(),
             self.embedder.clone(),
             EmbedConfig {
-                model: self.settings.models.embedding_model.clone(),
+                model: self
+                    .settings
+                    .models
+                    .local_vector_model()
+                    .unwrap_or(&self.settings.models.embedding_model)
+                    .to_owned(),
             },
         )
+        .with_local_vectors(self.settings.models.local_vector_model().is_some())
         .with_graph_limit(usize::try_from(self.settings.graph.similar_top_k).unwrap_or(5)))
     }
 

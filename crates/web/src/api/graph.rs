@@ -6,6 +6,7 @@ use domain::{
     },
     enums::ConnectionKind,
     error::AppError,
+    evidence_graph::EvidenceGraph,
     ids::{ConnectionId, PaperId, TopicId},
 };
 use leptos::{prelude::server, server_fn::codec::Json};
@@ -26,6 +27,28 @@ pub struct GraphFilter {
     pub kinds: Option<Vec<ConnectionKind>>,
     pub year_range: Option<(i32, i32)>,
     pub author: Option<String>,
+}
+
+json_server! {
+    /// Return source-linked evidence and comparable measurements from this topic.
+    fn get_evidence_graph(topic_id:TopicId, query:Option<String>)->EvidenceGraph;
+    "get_evidence_graph" {
+        use domain::search::{SearchFilter, SearchMode};
+        use search::{hybrid::RetrievalConfig, service::SearchService};
+        let app=state()?;
+        let query=query.as_deref().map(str::trim).filter(|text| !text.is_empty());
+        let ranked = if let Some(query)=query {
+            let configuration=RetrievalConfig::from(app.settings.as_ref());
+            let matches=SearchService::new(app.db.clone(),configuration,None)
+                .search(topic_id,query,SearchMode::Keyword,&SearchFilter::default(),50).await?;
+            Some(matches.hits.into_iter().map(|hit| (hit.passage_id,hit.snippet)).collect())
+        } else {
+            store::topics::TopicRepo::new(app.db.clone()).get(topic_id).await?;
+            None
+        };
+        let (sources,limited)=store::evidence_graph::topic_sources(&app.db,topic_id,ranked).await?;
+        Ok(graph::results::assemble(sources,limited))
+    }
 }
 
 json_server! {

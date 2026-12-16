@@ -26,6 +26,13 @@ const DEFAULT_CONFIG: &str = r#"# Local settings for paper-graph.
 port = 7878 # The HTTP server listens on 127.0.0.1.
 
 [models]
+provider = "openai" # Use "llama_cpp" for local inference without OpenAI calls.
+local_port = 8080
+local_model = "qwen2.5-7b-instruct-q4-k-m"
+# local_embedding_port = 8081 # Start the local Qwen3-Embedding server to enable hybrid retrieval.
+local_embedding_model = "qwen3-embedding-0.6b-q8"
+# local_vision_port = 8082 # Optional local image verification.
+local_vision_model = "qwen3-vl-2b-instruct-q4-k-m"
 answer_model = "gpt-6-luna"
 utility_model = "gpt-6-luna"
 embedding_model = "text-embedding-3-small"
@@ -42,6 +49,7 @@ monthly_limit_usd = 10.0 # Set to 0 to disable the limit.
 crossref_mailto = "" # Optional contact email for Crossref's polite pool.
 
 [ingest]
+# ocr_model_dir = "C:/path/to/ocr-v4" # Optional. Requires the ocr build feature.
 max_file_mb = 50
 max_pages = 500
 extract_timeout_secs = 120

@@ -10,9 +10,13 @@ pub(crate) fn paid_status(version: RwSignal<usize>) -> Resource<BannerStatus> {
         move || version.get(),
         |_| async {
             let (settings, usage) = futures::join!(get_settings(), usage_summary(String::new()));
+            let settings = settings.ok();
             let usage = usage.ok();
             BannerStatus {
-                openai_key_configured: settings.ok().map(|s| s.openai_key_configured),
+                local_model: settings
+                    .as_ref()
+                    .and_then(|s| s.models.is_local().then(|| s.models.local_model.clone())),
+                openai_key_configured: settings.map(|s| s.openai_key_configured),
                 budget_limit_usd: usage.as_ref().map_or(0.0, |u| u.limit_usd),
                 budget_remaining_usd: usage.and_then(|u| u.remaining_usd),
                 ..BannerStatus::default()
@@ -34,6 +38,8 @@ pub(crate) fn PaidStatus(version: RwSignal<usize>) -> impl IntoView {
 /// The known state of paid features, with an unknown status by default.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct BannerStatus {
+    /// Model displayed in Ask when this workspace generates locally.
+    pub local_model: Option<String>,
     /// Whether the OpenAI API key is configured, when known.
     pub openai_key_configured: Option<bool>,
     /// Whether all configured models are available, when checked.
@@ -58,13 +64,16 @@ pub enum BannerMessage {
 /// Returns the warnings corresponding to the known status.
 pub fn banner_messages(status: &BannerStatus) -> Vec<BannerMessage> {
     let mut messages = Vec::new();
-    if status.openai_key_configured == Some(false) {
+    if status.local_model.is_none() && status.openai_key_configured == Some(false) {
         messages.push(BannerMessage::MissingOpenAiKey);
     }
     if status.models_ok == Some(false) {
         messages.push(BannerMessage::ModelUnavailable);
     }
-    if status.budget_limit_usd > 0.0 && status.budget_remaining_usd.is_some_and(|usd| usd <= 0.0) {
+    if status.local_model.is_none()
+        && status.budget_limit_usd > 0.0
+        && status.budget_remaining_usd.is_some_and(|usd| usd <= 0.0)
+    {
         messages.push(BannerMessage::SpendingLimitReached);
     }
     messages
@@ -115,6 +124,7 @@ mod tests {
                 models_ok: Some(true),
                 budget_remaining_usd: Some(2.5),
                 budget_limit_usd: 10.0,
+                ..BannerStatus::default()
             })
             .is_empty()
         );
@@ -176,6 +186,7 @@ mod tests {
                 models_ok: Some(false),
                 budget_remaining_usd: Some(0.0),
                 budget_limit_usd: 5.0,
+                ..BannerStatus::default()
             }),
             vec![
                 BannerMessage::MissingOpenAiKey,

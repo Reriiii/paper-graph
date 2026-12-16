@@ -20,14 +20,18 @@ mod startup {
     use domain::settings::Settings;
     use extract::{
         pdf::Limits,
-        subprocess::{run_extract_child, run_preview_child},
+        subprocess::{
+            run_extract_child_with_ocr, run_extract_window_child, run_image_child,
+            run_preview_child,
+        },
     };
     use ingest::import::Importer;
     use leptos::config::get_configuration;
     use llm::{
+        local::LocalLlama,
         metered::{Metered, Pricing},
         openai::{OpenAi, install_crypto_provider},
-        traits::LanguageModel,
+        traits::{Embedder, LanguageModel},
     };
     use paper_graph_web::{
         config,
@@ -50,7 +54,15 @@ mod startup {
         Help,
         Version,
         Extract(PathBuf, Limits),
+        ExtractOcr(PathBuf, Limits, PathBuf),
+        ExtractWindow(
+            PathBuf,
+            Limits,
+            Option<PathBuf>,
+            std::ops::RangeInclusive<u32>,
+        ),
         PreviewPdf(PathBuf, usize, Limits),
+        ImageRegion(PathBuf, u32, domain::dto::PdfVisual, Limits),
         RestoreAppendix(domain::ids::PaperId, Option<PathBuf>),
     }
 
@@ -62,10 +74,45 @@ mod startup {
         digits.parse().ok().filter(|&n| n > 0)
     }
 
+    fn extract_limits(args: &[OsString]) -> Option<Limits> {
+        match args {
+            [] => Some(Limits::default()),
+            [size, bytes, pages, count, text, budget]
+                if size == "--max-file-bytes"
+                    && pages == "--max-pages"
+                    && text == "--max-text-bytes" =>
+            {
+                Some(Limits {
+                    max_file_bytes: positive(bytes)?,
+                    max_pages: positive(count)?.try_into().ok()?,
+                    max_text_bytes: positive(budget)?.try_into().ok()?,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn parse(args: &[OsString]) -> Option<Command> {
         let is_path =
             |value: &OsString| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-");
         let args = match args {
+            [cmd, first, last, models, file, rest @ ..]
+                if cmd == "extract-window" && is_path(file) =>
+            {
+                let models = if models == "-" {
+                    None
+                } else if is_path(models) {
+                    Some(models.into())
+                } else {
+                    return None;
+                };
+                return Some(Command::ExtractWindow(
+                    file.into(),
+                    extract_limits(rest)?,
+                    models,
+                    positive(first)?.try_into().ok()?..=positive(last)?.try_into().ok()?,
+                ));
+            }
             [cmd, paper, rest @ ..] if cmd == "restore-appendix" => {
                 let paper = domain::ids::PaperId::new(positive(paper)?.try_into().ok()?);
                 let dir = match rest {
@@ -74,6 +121,22 @@ mod startup {
                     _ => return None,
                 };
                 return Some(Command::RestoreAppendix(paper, dir));
+            }
+            [cmd, file, page, order, bytes, pages] if cmd == "image-region" && is_path(file) => {
+                return Some(Command::ImageRegion(
+                    file.into(),
+                    positive(page)?.try_into().ok()?,
+                    if order == "page" {
+                        domain::dto::PdfVisual::Page
+                    } else {
+                        domain::dto::PdfVisual::Embedded(order.to_str()?.parse().ok()?)
+                    },
+                    Limits {
+                        max_file_bytes: positive(bytes)?,
+                        max_pages: positive(pages)?.try_into().ok()?,
+                        ..Limits::default()
+                    },
+                ));
             }
             [cmd, file, page, bytes, pages] if cmd == "preview-pdf" && is_path(file) => {
                 let limits = Limits {
@@ -88,22 +151,16 @@ mod startup {
                 ));
             }
             [cmd, file, rest @ ..] if cmd == "extract" && is_path(file) => {
-                let limits = match rest {
-                    [] => Limits::default(),
-                    [size, bytes, pages, count, text, budget]
-                        if size == "--max-file-bytes"
-                            && pages == "--max-pages"
-                            && text == "--max-text-bytes" =>
-                    {
-                        Limits {
-                            max_file_bytes: positive(bytes)?,
-                            max_pages: positive(count)?.try_into().ok()?,
-                            max_text_bytes: positive(budget)?.try_into().ok()?,
-                        }
-                    }
-                    _ => return None,
-                };
-                return Some(Command::Extract(file.into(), limits));
+                return Some(Command::Extract(file.into(), extract_limits(rest)?));
+            }
+            [cmd, model_dir, file, rest @ ..]
+                if cmd == "extract-ocr" && is_path(model_dir) && is_path(file) =>
+            {
+                return Some(Command::ExtractOcr(
+                    file.into(),
+                    extract_limits(rest)?,
+                    model_dir.into(),
+                ));
             }
             [cmd, rest @ ..] if cmd == "serve" => rest,
             other => other,
@@ -142,7 +199,29 @@ mod startup {
                 }
             }
             Some(Command::Extract(path, limits)) => {
-                return run_extract_child(&path, &limits, &mut std::io::stdout().lock());
+                return run_extract_child_with_ocr(
+                    &path,
+                    &limits,
+                    None,
+                    &mut std::io::stdout().lock(),
+                );
+            }
+            Some(Command::ExtractOcr(path, limits, models)) => {
+                return run_extract_child_with_ocr(
+                    &path,
+                    &limits,
+                    Some(&models),
+                    &mut std::io::stdout().lock(),
+                );
+            }
+            Some(Command::ExtractWindow(path, limits, models, pages)) => {
+                return run_extract_window_child(
+                    &path,
+                    &limits,
+                    models.as_deref(),
+                    pages,
+                    &mut std::io::stdout().lock(),
+                );
             }
             Some(Command::PreviewPdf(path, page, limits)) => {
                 return run_preview_child(
@@ -152,6 +231,9 @@ mod startup {
                     std::io::stdin().lock(),
                     std::io::stdout().lock(),
                 );
+            }
+            Some(Command::ImageRegion(path, page, order, limits)) => {
+                return run_image_child(&path, page, order, &limits, &mut std::io::stdout().lock());
             }
             None => {
                 eprintln!("{USAGE}");
@@ -229,13 +311,31 @@ mod startup {
         let openai_api_key = secrets
             .openai_api_key()
             .filter(|key| !key.trim().is_empty());
-        let openai_key_configured = openai_api_key.is_some();
         let pricing = Pricing::from(&settings);
-        let client = Arc::new(Metered::new(
-            OpenAi::new(openai_api_key.map(str::to_owned)),
-            Arc::new(sink),
-            pricing.clone(),
-        ));
+        let openai_key_configured = openai_api_key.is_some();
+        let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) =
+            if settings.models.is_local() {
+                let embedder: Arc<dyn Embedder> = match settings.models.local_embedding_port {
+                    Some(port) => Arc::new(LocalLlama::new(port)?),
+                    None => Arc::new(OpenAi::new(None)),
+                };
+                (
+                    Arc::new(LocalLlama::new(settings.models.local_port)?),
+                    embedder,
+                )
+            } else {
+                let client = Arc::new(Metered::new(
+                    OpenAi::new(openai_api_key.map(str::to_owned)),
+                    Arc::new(sink),
+                    pricing.clone(),
+                ));
+                let embedder: Arc<dyn Embedder> = if openai_key_configured {
+                    client.clone()
+                } else {
+                    Arc::new(OpenAi::new(None))
+                };
+                (client, embedder)
+            };
 
         let mut leptos_options = get_configuration(None)?.leptos_options;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, u16::try_from(settings.server.port)?));
@@ -275,14 +375,8 @@ mod startup {
             jobs_wake: Arc::default(),
             importer: Arc::new(importer),
             db,
-            model: client.clone(),
-            embedder: if openai_key_configured {
-                client
-            } else {
-                // A credential-free client sends no requests and reports the missing key
-                // before the paid-call budget or pricing checks can fail ingestion.
-                Arc::new(OpenAi::new(None))
-            },
+            model,
+            embedder,
             settings: Arc::new(settings),
             data_dir,
             openai_key_configured,
@@ -293,8 +387,13 @@ mod startup {
         drop(secrets);
         let listener = TcpListener::bind(address).await?;
         runner.recover().await?;
-        if state.openai_key_configured {
+        if state.openai_key_configured && !state.settings.models.is_local() {
             runner.backfill_embeddings().await?;
+        } else if let Some(name) = state.settings.models.local_vector_model() {
+            let queued = runner.backfill_vectors(Some(name)).await?;
+            tracing::info!(queued, "Queued local vector backfill");
+        }
+        if state.openai_key_configured || state.settings.models.is_local() {
             tokio::spawn(check_models(state.model.clone(), state.settings.clone()));
         }
 
@@ -319,17 +418,20 @@ mod startup {
 
     async fn check_models(model: Arc<dyn LanguageModel>, settings: Arc<Settings>) {
         let Ok(available) = model.list_models().await else {
-            tracing::warn!("Could not check OpenAI model availability");
+            tracing::warn!("Could not check model availability");
             return;
         };
         let models = &settings.models;
         for (role, name) in [
-            ("answer", &models.answer_model),
-            ("utility", &models.utility_model),
-            ("embedding", &models.embedding_model),
+            ("answer", models.answer()),
+            ("utility", models.utility()),
+            ("embedding", models.embedding_model.as_str()),
         ] {
-            if !available.iter().any(|model| &model.id == name) {
-                tracing::warn!(role, model = %name, "Configured model unavailable to this account");
+            if role == "embedding" && models.is_local() {
+                continue;
+            }
+            if !available.iter().any(|model| model.id == name) {
+                tracing::warn!(role, model = %name, "Configured model unavailable");
             }
         }
     }
@@ -363,6 +465,15 @@ mod startup {
                 command(&["extract", "paper.pdf"]),
                 Some(Command::Extract("paper.pdf".into(), Limits::default()))
             );
+            assert_eq!(
+                command(&["extract-ocr", "local models", "paper.pdf"]),
+                Some(Command::ExtractOcr(
+                    "paper.pdf".into(),
+                    Limits::default(),
+                    "local models".into()
+                ))
+            );
+            assert_eq!(command(&["extract-ocr", "local models"]), None);
             assert!(!USAGE.contains("extract"));
         }
 

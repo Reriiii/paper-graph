@@ -149,14 +149,42 @@ json_server! {
     "check_models" {
         let app=state()?;
         let s=app.current_settings().await?;
-        let (models,message)=if app.openai_key_configured{
-            match app.model.list_models().await{
-                Ok(models)=>(models,None),
-                Err(_)=>(vec![],Some("Could not check model availability.".into())),
+        let local = s.models.is_local();
+        let answer_models = if local || app.openai_key_configured {
+            app.model.list_models().await.ok()
+        } else {
+            None
+        };
+        let available = |id: &str| answer_models.as_ref().is_some_and(|models| models.iter().any(|model| model.id == id));
+        let answer_model_ok = available(s.models.answer());
+        let utility_model_ok = available(s.models.utility());
+        let local_embedding = s.models.local_vector_model();
+        let embedding_model_ok = if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
+            use llm::traits::LanguageModel;
+            match llm::local::LocalLlama::new(port) {
+                Ok(client) => client.list_models().await.is_ok_and(|models| models.iter().any(|model| model.id == alias)),
+                Err(_) => false,
             }
-        }else{(vec![],Some("OpenAI key not configured.".into()))};
-        let available=|id:&str|models.iter().any(|m|m.id==id);
-        Ok(ModelCheck{answer_model_ok:available(&s.models.answer_model),utility_model_ok:available(&s.models.utility_model),
-        embedding_model_ok:available(&s.models.embedding_model),message})
+        } else {
+            !local && available(&s.models.embedding_model)
+        };
+        let message = if local {
+            Some(if !answer_model_ok || !utility_model_ok {
+                "Check the llama.cpp generation server and its model alias."
+            } else if embedding_model_ok {
+                "Local generation and embedding servers are available."
+            } else if local_embedding.is_some() {
+                "Local generation is available. Check the embedding server. Keyword retrieval is available."
+            } else {
+                "Local generation is available. Retrieval uses keywords."
+            }.into())
+        } else if !app.openai_key_configured {
+            Some("OpenAI key not configured.".into())
+        } else if answer_models.is_none() {
+            Some("Could not check model availability.".into())
+        } else {
+            None
+        };
+        Ok(ModelCheck { answer_model_ok, utility_model_ok, embedding_model_ok, message })
     }
 }

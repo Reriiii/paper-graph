@@ -1,5 +1,8 @@
 //! Topic-scoped keyword and semantic retrieval for grounded answers.
 
+mod adaptive;
+pub use adaptive::{missing_part_question, question_part_count};
+
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashMap, HashSet},
@@ -38,6 +41,10 @@ pub struct RetrievalConfig {
     pub refusal_threshold: f64,
     /// Model used to embed the indexed passages and query.
     pub embedding_model: String,
+    /// Search only the text index when the workspace runs without embeddings.
+    pub keyword_only: bool,
+    /// Select the local vector namespace, if configured.
+    pub local_vector_model: Option<String>,
 }
 
 impl From<&Settings> for RetrievalConfig {
@@ -48,7 +55,14 @@ impl From<&Settings> for RetrievalConfig {
             rrf_k: 60,
             top_n: usize::try_from(settings.retrieval.passages_per_answer).unwrap_or(10),
             refusal_threshold: settings.retrieval.refusal_threshold,
-            embedding_model: settings.models.embedding_model.clone(),
+            embedding_model: settings
+                .models
+                .local_vector_model()
+                .unwrap_or(&settings.models.embedding_model)
+                .to_owned(),
+            keyword_only: settings.models.is_local()
+                && settings.models.local_vector_model().is_none(),
+            local_vector_model: settings.models.local_vector_model().map(str::to_owned),
         }
     }
 }
@@ -118,6 +132,8 @@ pub struct GraphRetrieval {
     pub assisted: bool,
     /// Identified papers in a two-paper comparison.
     pub comparison_papers: Option<[PaperId; 2]>,
+    /// Whether the question asks for a detailed research comparison.
+    pub detailed_comparison: bool,
 }
 
 /// Failures that prevent retrieval.
@@ -142,6 +158,184 @@ pub struct Retriever {
 }
 
 impl Retriever {
+    /// Resolve an image citation for the only ready source in the current selection.
+    pub async fn image_region(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: u32,
+    ) -> Result<Option<RetrievedPassage>, StoreError> {
+        let hits = self
+            .page_evidence(
+                topic,
+                scope,
+                Some(page),
+                domain::dto::IMAGE_REGION_SECTION,
+                domain::dto::IMAGE_REGION_PREFIX.to_owned(),
+                None,
+            )
+            .await?;
+        Ok(if hits.len() == 1 {
+            hits.into_iter().next()
+        } else {
+            None
+        })
+    }
+
+    /// Read up to two geometrically verified URLs in the requested color on one selected PDF.
+    pub async fn boxed_urls(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: u32,
+        color: &str,
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        self.page_evidence(
+            topic,
+            scope,
+            Some(page),
+            domain::dto::BOXED_URL_SECTION,
+            format!("URL in {color} box:\n"),
+            None,
+        )
+        .await
+    }
+
+    /// Resolve the one page snapshot at an explicit location or a unique printed caption.
+    pub async fn page_snapshot(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: Option<u32>,
+        caption: Option<String>,
+    ) -> Result<Option<RetrievedPassage>, StoreError> {
+        if page.is_none() && caption.is_none() {
+            return Ok(None);
+        }
+        let hits = self
+            .page_evidence(
+                topic,
+                scope,
+                page,
+                domain::dto::IMAGE_REGION_SECTION,
+                domain::dto::PAGE_SNAPSHOT_LABEL.to_owned(),
+                caption.clone(),
+            )
+            .await?;
+        let [hit] = hits.as_slice() else {
+            return Ok(None);
+        };
+        let unique = caption.is_none_or(|caption| {
+            hit.text
+                .lines()
+                .skip(1)
+                .filter(|line| *line == caption)
+                .count()
+                == 1
+        });
+        Ok(if unique {
+            hits.into_iter().next()
+        } else {
+            None
+        })
+    }
+
+    async fn page_evidence(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        page: Option<u32>,
+        section: &'static str,
+        prefix: String,
+        caption: Option<String>,
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        self.db
+            .call(move |conn| {
+                let mut statement = conn.prepare(
+                    "WITH selected AS (
+                    SELECT b.id, b.title, b.year FROM topic_paper t JOIN paper b ON b.id=t.paper_id
+                    WHERE t.topic_id=?1 AND b.status='ready'
+                        AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2))) LIMIT 2
+                 )
+                 SELECT p.id, p.paper_id, b.title, b.year, p.page_start, p.page_end,
+                    p.section, p.text, p.char_start, p.char_end
+                 FROM passage p JOIN selected b ON b.id=p.paper_id
+                 WHERE (?3 IS NULL OR p.page_start=?3) AND p.page_start=p.page_end
+                    AND p.section=?4 AND p.in_references=0 AND substr(p.text,1,length(?5))=?5
+                    AND (?6 IS NULL OR instr(p.text||char(10),char(10)||?6||char(10))>0)
+                    AND (SELECT count(*) FROM selected)=1 ORDER BY p.id LIMIT 2",
+                )?;
+                let hits = statement
+                    .query_map(
+                        params![
+                            filter.topic,
+                            filter.paper_ids,
+                            page,
+                            section,
+                            prefix,
+                            caption
+                        ],
+                        read_passage,
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(hits)
+            })
+            .await
+    }
+
+    /// Read a bounded set of chart series within the selected sources.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped lookup fails.
+    pub async fn chart_series(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        self.db.call(move |conn| {
+            let sql = format!("SELECT c.* FROM ({CANDIDATES}) c WHERE c.page_start=c.page_end
+                AND c.text LIKE 'Chart: %' AND instr(c.text, char(10) || 'Series: ') > 0 ORDER BY c.id LIMIT 11");
+            let mut statement = conn.prepare(&sql)?;
+            let hits = statement.query_map(params![filter.topic, filter.paper_ids, filter.author, filter.min_year, filter.max_year], read_passage)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(if hits.len() > 10 { Vec::new() } else { hits })
+        }).await
+    }
+    /// Fetch a bounded set of labelled operand rows for deterministic comparison.
+    /// An overflowing candidate set is ambiguous and is returned as empty.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped passage search fails.
+    pub async fn count_rows(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        metric: &str,
+        operands: [&str; 2],
+    ) -> Result<Vec<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let phrase = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+        if std::iter::once(metric)
+            .chain(operands)
+            .any(|part| part.len() > 100 || !part.chars().any(char::is_alphanumeric))
+        {
+            return Ok(Vec::new());
+        }
+        let expression = format!(
+            "{} AND ({} OR {})",
+            phrase(metric),
+            phrase(operands[0]),
+            phrase(operands[1])
+        );
+        self.db
+            .call(move |conn| {
+                let hits = labelled_keyword_hits(conn, &filter, &expression)?;
+                Ok(if hits.len() > 10 { Vec::new() } else { hits })
+            })
+            .await
+    }
     /// Create a retriever using the same embedding model as ingestion.
     #[must_use]
     pub fn new(db: Db, embedder: Arc<dyn Embedder>, config: RetrievalConfig) -> Self {
@@ -183,31 +377,44 @@ impl Retriever {
         self.retrieve_mode(topic, scope, query, true).await
     }
 
-    async fn retrieve_mode(
+    /// Retrieve evidence and report whether Chat needs to verify numerical comparisons.
+    ///
+    /// # Errors
+    /// Returns an error if the passage search is unavailable.
+    pub async fn retrieve_mode(
         &self,
         topic: TopicId,
         scope: &[PaperId],
         query: &str,
         use_graph: bool,
     ) -> Result<GraphRetrieval, SearchError> {
-        let vector = embed_query(
-            self.embedder.as_ref(),
-            topic,
-            &self.config.embedding_model,
-            query,
-        )
-        .await;
-        let degraded = vector.is_none();
+        let vector = if self.config.keyword_only {
+            None
+        } else {
+            embed_query(
+                self.embedder.as_ref(),
+                topic,
+                &self.config.embedding_model,
+                query,
+            )
+            .await
+        };
+        let degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
         let filter = CandidateFilter::new(topic, scope, None, None);
         let expression = match_expression(query);
         let query = query.to_owned();
+        let words: Vec<_> = terms(&query).take(256).map(str::to_lowercase).collect();
+        let detailed_comparison = words.iter().any(|word| COMPARISON.contains(&word.as_str()))
+            && words
+                .iter()
+                .any(|word| COMPARISON_DETAIL.contains(&word.as_str()));
         let scope = scope.to_vec();
         let (ranked, assisted, comparison_papers) = self.db.call(move |conn| {
             let tx = conn.transaction()?;
             let vector = vector.as_deref();
             let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
-            let focused = focus_comparison(&tx, topic, &scope, &query, vector, &config, &mut ranked)?;
+            let focused = detailed_comparison && focus_comparison(&tx, topic, &scope, (&query, &words), vector, &config, &mut ranked)?;
             let mut assisted = false;
             let mut comparison_papers = if use_graph && focused {
                 <[PaperId; 2]>::try_from(scope.as_slice()).ok()
@@ -229,12 +436,20 @@ impl Retriever {
             tx.commit()?;
             Ok((ranked, assisted, comparison_papers))
         }).await?;
-        let retrieval = if assisted || ranked.relevant(self.config.refusal_threshold) {
+        let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
+        tracing::debug!(
+            passages = ranked.passages.len(),
+            relevant,
+            degraded,
+            assisted,
+            "ranked initial chat evidence"
+        );
+        let retrieval = if relevant {
             Retrieval::Hits {
                 passages: ranked.passages,
                 degraded,
             }
-        } else if degraded {
+        } else if degraded && self.config.local_vector_model.is_none() {
             return Err(SearchError::EmbeddingUnavailable);
         } else {
             Retrieval::NotRelevant {
@@ -245,6 +460,7 @@ impl Retriever {
             retrieval,
             assisted,
             comparison_papers,
+            detailed_comparison,
         })
     }
 }
@@ -349,7 +565,15 @@ fn rank_in_snapshot(
 ) -> Result<RankedPassages, StoreError> {
     let keywords = keyword_hits(db, filter, expression, config.fts_k)?;
     let vectors = vector
-        .map(|vector| vector_hits(db, filter, vector, config.vector_k))
+        .map(|vector| {
+            vector_hits(
+                db,
+                filter,
+                vector,
+                config.vector_k,
+                config.local_vector_model.as_deref(),
+            )
+        })
         .transpose()?
         .unwrap_or_default();
     Ok(RankedPassages {
@@ -368,6 +592,19 @@ const COMPARISON: &[&str] = &[
     "differences",
     "versus",
     "vs",
+];
+const COMPARISON_DETAIL: &[&str] = &[
+    "benchmark",
+    "dataset",
+    "datasets",
+    "errors",
+    "evidence",
+    "findings",
+    "metric",
+    "metrics",
+    "results",
+    "table",
+    "tables",
 ];
 const RELATIONSHIP: &[&str] = &[
     "cite",
@@ -465,33 +702,14 @@ fn focus_comparison(
     db: &Connection,
     topic: TopicId,
     scope: &[PaperId],
-    query: &str,
+    (query, words): (&str, &[String]),
     vector: Option<&[f32]>,
     config: &RetrievalConfig,
     ranked: &mut RankedPassages,
 ) -> Result<bool, StoreError> {
-    const DETAIL: &[&str] = &[
-        "benchmark",
-        "dataset",
-        "datasets",
-        "errors",
-        "evidence",
-        "findings",
-        "metric",
-        "metrics",
-        "results",
-        "table",
-        "tables",
-    ];
-    let words: Vec<_> = terms(query).take(256).map(str::to_lowercase).collect();
-    if !words.iter().any(|word| COMPARISON.contains(&word.as_str()))
-        || !words.iter().any(|word| DETAIL.contains(&word.as_str()))
-    {
-        return Ok(false);
-    }
     let papers = ready_body_papers(db, topic, (!scope.is_empty()).then_some(scope))?;
     let query = query.to_lowercase();
-    let named = comparison_targets(&query, &words, &papers);
+    let named = comparison_targets(&query, words, &papers);
     let targets: Vec<_> = if (2..=4).contains(&scope.len()) && papers.len() == scope.len() {
         papers.iter().collect()
     } else {
@@ -512,7 +730,7 @@ fn focus_comparison(
             term.len() > 2
                 && !STOP.contains(term)
                 && !COMPARISON.contains(term)
-                && !DETAIL.contains(term)
+                && !COMPARISON_DETAIL.contains(term)
                 && !title_terms.contains(*term)
                 && ![
                     "across",
@@ -540,10 +758,10 @@ fn focus_comparison(
     if content.is_empty() {
         return Ok(false);
     }
-    if content
+    let nesting = words
         .iter()
-        .any(|term| matches!(*term, "nested" | "nesting" | "structure" | "structural"))
-    {
+        .any(|word| matches!(word.as_str(), "nested" | "nesting"));
+    if nesting {
         content.extend([
             "nesting",
             "nested",
@@ -582,6 +800,11 @@ fn focus_comparison(
         evidence.sort_by_cached_key(|hit| {
             std::cmp::Reverse((result_signals(hit), question_overlap(hit, &content)))
         });
+        if nesting {
+            let depth = nesting_evidence(db, &filter, &search)?;
+            evidence.retain(|hit| !depth.iter().any(|item| item.passage_id == hit.passage_id));
+            evidence.splice(..0, depth);
+        }
         per_paper.push(evidence.into_iter());
     }
     if per_paper
@@ -613,6 +836,71 @@ fn focus_comparison(
         .max_by(f32::total_cmp);
     ranked.passages = passages;
     Ok(true)
+}
+
+// Search the requested failure slice separately. The nearby result passage can contain
+// a caption and values without repeating the prose term used to define the test slice.
+fn nesting_evidence(
+    db: &Connection,
+    filter: &CandidateFilter,
+    config: &RetrievalConfig,
+) -> Result<Vec<RetrievedPassage>, StoreError> {
+    const EXPRESSION: &str = "\"nesting depth\" OR \"nested level\" OR \"nested levels\" OR \"nesting level\" OR \"nesting levels\" OR \"nested expression\" OR \"nested expressions\"";
+    let ranked = rank_in_snapshot(db, filter, EXPRESSION, None, config)?;
+    let anchor = ranked.passages.into_iter().max_by_key(|hit| {
+        let text = hit.text.to_ascii_lowercase();
+        (
+            u8::from(text.contains("subsets") && text.contains("level")),
+            u8::from(text.contains("complexity") && text.contains("dataset")),
+            u8::from(text.contains("depth") || text.contains("levels")),
+            u8::from(
+                text.contains("test") || text.contains("dataset") || text.contains("benchmark"),
+            ),
+            u8::from(text.contains("table")),
+            std::cmp::Reverse(hit.fts_rank.unwrap_or(usize::MAX)),
+        )
+    });
+    let Some(anchor) = anchor else {
+        return Ok(Vec::new());
+    };
+    let sql = format!(
+        "SELECT c.* FROM ({CANDIDATES}) c WHERE c.page_start BETWEEN ?6 AND ?7 ORDER BY c.char_start LIMIT 20"
+    );
+    let mut statement = db.prepare(&sql)?;
+    let same_or_next_page = statement.query_map(
+        params![
+            filter.topic,
+            filter.paper_ids,
+            filter.author,
+            filter.min_year,
+            filter.max_year,
+            anchor.page_start,
+            anchor.page_end.saturating_add(1)
+        ],
+        read_passage,
+    )?;
+    let mut nearby: Vec<_> = same_or_next_page
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|hit| hit.passage_id != anchor.passage_id && result_signals(hit) >= 2)
+        .collect();
+    nearby.sort_by_cached_key(|hit| {
+        std::cmp::Reverse((
+            result_signals(hit),
+            std::cmp::Reverse(hit.char_start.abs_diff(anchor.char_end)),
+        ))
+    });
+    if let [first, second, ..] = nearby.as_slice()
+        && first.page_start <= second.page_end
+        && second.page_start <= first.page_end
+        && first.char_start.abs_diff(second.char_start) <= 1600
+    {
+        nearby.truncate(2);
+        nearby.sort_by_key(|hit| hit.char_start);
+        return Ok(nearby);
+    }
+    nearby.truncate(1);
+    Ok(std::iter::once(anchor).chain(nearby).collect())
 }
 
 fn overlaps_question(hit: &RetrievedPassage, query_terms: &[&str]) -> bool {
@@ -683,7 +971,9 @@ fn result_signals(hit: &RetrievedPassage) -> u8 {
     let measurements = text
         .split_whitespace()
         .filter(|word| {
-            let word = word.trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.');
+            let word = word
+                .trim_matches(|ch: char| !ch.is_ascii_digit() && ch != '.')
+                .trim_end_matches('.');
             word.split_once('.').is_some_and(|(a, b)| {
                 !a.is_empty()
                     && a.bytes().all(|byte| byte.is_ascii_digit())
@@ -922,6 +1212,7 @@ const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, b.year, p.page_start
     FROM passage p JOIN paper b ON b.id=p.paper_id
     JOIN topic_paper t ON t.paper_id=b.id
     WHERE t.topic_id=?1 AND b.status='ready' AND p.in_references=0
+    AND p.section IS NOT '[paper-graph original image]'
     AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2)))
     AND (?3 IS NULL OR EXISTS (
         SELECT 1 FROM paper_author pa JOIN author a ON a.id=pa.author_id
@@ -978,6 +1269,32 @@ fn keyword_hits(
         .collect()
 }
 
+fn labelled_keyword_hits(
+    conn: &Connection,
+    filter: &CandidateFilter,
+    expression: &str,
+) -> rusqlite::Result<Vec<RetrievedPassage>> {
+    let sql = format!(
+        "SELECT c.* FROM ({CANDIDATES}) c JOIN passage_fts ON passage_fts.rowid=c.id
+         WHERE passage_fts MATCH ?6 AND c.page_start=c.page_end
+         AND c.text LIKE 'Table %' AND instr(c.text, char(10) || 'Dataset: ') > 0
+         ORDER BY bm25(passage_fts), c.id LIMIT 11"
+    );
+    conn.prepare(&sql)?
+        .query_map(
+            params![
+                filter.topic,
+                filter.paper_ids,
+                filter.author,
+                filter.min_year,
+                filter.max_year,
+                expression
+            ],
+            read_passage,
+        )?
+        .collect()
+}
+
 struct VectorHit {
     cosine: f32,
     passage: RetrievedPassage,
@@ -1016,23 +1333,36 @@ fn vector_hits(
     filter: &CandidateFilter,
     query: &[f32],
     limit: usize,
+    local_model: Option<&str>,
 ) -> Result<Vec<VectorHit>, StoreError> {
     let norm = dot(query, query).sqrt();
     if norm == 0.0 || limit == 0 {
         return Ok(Vec::new());
     }
-    let mut stmt = conn.prepare(&format!("{CANDIDATES} AND p.embedding IS NOT NULL"))?;
+    let sql = if local_model.is_some() {
+        format!(
+            "SELECT c.*, v.vector AS selected_vector FROM ({CANDIDATES}) c
+            JOIN passage_local_vector v ON v.passage_id = c.id WHERE v.model = ?6"
+        )
+    } else {
+        format!(
+            "SELECT c.*, c.embedding AS selected_vector FROM ({CANDIDATES}) c
+            WHERE c.embedding IS NOT NULL AND ?6 IS NULL"
+        )
+    };
+    let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![
         filter.topic,
         filter.paper_ids,
         filter.author,
         filter.min_year,
-        filter.max_year
+        filter.max_year,
+        local_model
     ])?;
     let mut heap = BinaryHeap::<VectorHit>::new();
     while let Some(row) = rows.next()? {
         let id = PassageId::new(row.get("id")?);
-        let ValueRef::Blob(blob) = row.get_ref("embedding")? else {
+        let ValueRef::Blob(blob) = row.get_ref("selected_vector")? else {
             continue;
         };
         let Ok(v) = embedding::decode(blob) else {
@@ -1175,6 +1505,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn count_rows_require_labelled_evidence_in_ready_scoped_sources() -> TestResult {
+        let search = fixture().await?;
+        search.db.call(|conn| {
+            for (id, paper, dataset) in [(7, 1, "Alpha"), (8, 2, "Beta"), (9, 3, "Beta"), (10, 4, "Beta")] {
+                let text = format!("Table 1: Comparison\nDataset: {dataset} | QA Pairs: 200");
+                conn.execute("INSERT INTO passage(id,paper_id,ordinal,page_start,page_end,char_start,char_end,section,text,in_references)
+                    VALUES (?1,?2,?1,5,5,0,?3,'Results',?4,0)", params![id,paper,text.len() as i64,text])?;
+            }
+            Ok(())
+        }).await?;
+        let hits = search
+            .count_rows(TOPIC, &[], "QA pairs", ["Alpha", "Beta"])
+            .await?;
+        assert_eq!(hits.len(), 2);
+        let hits = search
+            .count_rows(TOPIC, &[PaperId::new(1)], "QA pairs", ["Alpha", "Beta"])
+            .await?;
+        assert_eq!(hits.len(), 1);
+        assert!(hits.iter().all(|hit| hit.paper_id == PaperId::new(1)));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn both_lists_respect_membership_status_references_and_scope() -> TestResult {
         let search = fixture().await?;
         for (scope, expected) in [
@@ -1208,6 +1561,62 @@ mod tests {
             search.retrieve(TOPIC, &[PaperId::new(3)], "solar").await?,
             Retrieval::NotRelevant { best_cosine: None }
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn grounding_local_vectors_find_paraphrases_without_mixing_model_spaces() -> TestResult {
+        use store::passages::PassageRepo;
+
+        let mut search = fixture().await?;
+        let phrase = "heliospheric plasma";
+        let vector = embed_query(&HashEmbedder, TOPIC, "local", phrase)
+            .await
+            .ok_or("no test vector")?;
+        let repo = PassageRepo::new(search.db.clone());
+        repo.set_local_embeddings(
+            "local",
+            &[
+                (PassageId::new(1), "solar wind".into()),
+                (PassageId::new(3), "solar wind".into()),
+            ],
+            vec![vector.clone(), vector.clone()],
+        )
+        .await?;
+        repo.set_local_embeddings(
+            "other",
+            &[(PassageId::new(2), "solar flare".into())],
+            vec![vector],
+        )
+        .await?;
+        search.config.local_vector_model = Some("local".into());
+        let Retrieval::Hits { passages, .. } = search.retrieve(TOPIC, &[], phrase).await? else {
+            return Err("the semantic query must find the wind passage".into());
+        };
+        let [passage] = passages.as_slice() else {
+            return Err("other model or topic leaked".into());
+        };
+        assert_eq!(passage.passage_id, PassageId::new(1));
+        assert_eq!(passage.fts_rank, None);
+        assert_eq!(passage.vector_rank, Some(1));
+        assert!(matches!(
+            search.retrieve(TOPIC, &[PaperId::new(2)], phrase).await?,
+            Retrieval::NotRelevant { .. }
+        ));
+
+        search
+            .db
+            .call(|db| {
+                db.execute("DELETE FROM passage WHERE id = 1", [])?;
+                let count: i64 = db.query_row(
+                    "SELECT count(*) FROM passage_local_vector WHERE passage_id = 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 

@@ -7,6 +7,14 @@ publish = false
 [lints]
 workspace = true
 
+[[example]]
+name = "benchmark_prepare"
+test = true
+
+[[example]]
+name = "mmlong_eval"
+test = true
+
 [dependencies]
 futures.workspace = true
 time.workspace = true
@@ -14,11 +22,11 @@ tokio.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 domain = { path = "../domain" }
+extract = { path = "../extract" }
 llm = { path = "../llm" }
 search = { path = "../search" }
 store = { path = "../store" }
 
 [dev-dependencies]
-extract = { path = "../extract" }
 ingest = { path = "../ingest" }
 toml = { workspace = true }

@@ -9,5 +9,6 @@ pub mod connections;
 pub mod evidence;
 pub mod layout;
 pub mod matching;
+pub mod results;
 mod shared_references;
 pub mod similarity;

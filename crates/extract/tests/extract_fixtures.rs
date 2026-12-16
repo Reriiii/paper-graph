@@ -7,10 +7,65 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use extract::pdf::{BlockKind, ExtractError, ExtractedDocument, Limits, extract_pdf};
+use extract::pdf::{
+    BlockKind, ExtractError, ExtractedDocument, Limits, extract_pdf, extract_pdf_window,
+};
 use extract::references::extract_references;
 
 const FIXTURE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/pdf");
+
+#[test]
+fn page_window_matches_original_blocks_and_clips_the_last_page() -> Result<(), ExtractError> {
+    let path = generated_fixture("valid-3pages.pdf");
+    let limits = Limits::default();
+    let full = extract_pdf(&path, &limits)?;
+    let window = extract_pdf_window(&path, &limits, None, 2..=4)?;
+    assert_eq!(window.page_count, full.page_count);
+    assert_eq!(
+        window.pages,
+        full.pages.into_iter().skip(1).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        extract_pdf_window(&path, &limits, None, 4..=4),
+        Err(ExtractError::InvalidPageWindow)
+    );
+    assert_eq!(
+        extract_pdf_window(&path, &limits, None, 1..=9),
+        Err(ExtractError::InvalidPageWindow)
+    );
+    Ok(())
+}
+
+#[test]
+fn sparse_window_is_reported_even_when_the_full_pdf_is_unindexable() -> Result<(), ExtractError> {
+    let path = generated_fixture("no-text-layer.pdf");
+    let limits = Limits::default();
+    assert_eq!(extract_pdf(&path, &limits), Err(ExtractError::NoText));
+    let window = extract_pdf_window(&path, &limits, None, 1..=1)?;
+    assert_eq!(
+        window
+            .pages
+            .first()
+            .map(|page| (page.number, page.is_sparse())),
+        Some((1, true))
+    );
+    Ok(())
+}
+
+#[test]
+fn page_export_keeps_source_number_in_manifest() -> Result<(), ExtractError> {
+    let path = generated_fixture("valid-3pages.pdf");
+    let limits = Limits::default();
+    let (manifest, bytes) = extract::visual::export_visual_page(&path, 2, &limits)?;
+    assert_eq!(manifest.source_page, 2);
+    let pdf = pdf_oxide::PdfDocument::from_bytes(bytes).map_err(|_| ExtractError::Malformed)?;
+    assert_eq!(pdf.page_count().ok(), Some(1));
+    assert!(
+        pdf.extract_text(0)
+            .is_ok_and(|text| text.contains("PAGE TWO BETA"))
+    );
+    Ok(())
+}
 
 fn generated_fixture(name: &str) -> PathBuf {
     let path = Path::new(FIXTURE_ROOT).join("generated").join(name);

@@ -213,6 +213,82 @@ pub struct CitationView {
     pub quote: String,
 }
 
+/// Reserved section for generated image provenance instead of searchable prose.
+pub const IMAGE_REGION_SECTION: &str = "[paper-graph original image]";
+
+/// Reserved section for URL evidence verified against PDF page geometry.
+pub const BOXED_URL_SECTION: &str = "[paper-graph boxed URL]";
+
+/// Read an HTTP(S) label that can be displayed verbatim as Markdown code.
+pub fn pdf_url_label(text: &str) -> Option<&str> {
+    let tail = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    let host = tail.split(['/', '?', '#']).next()?;
+    (text.len() <= 200
+        && host.contains('.')
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":/?#%+&=._~-".contains(&byte)))
+    .then_some(text)
+}
+
+/// Marker stored with a visual passage to identify the exact original region.
+pub const IMAGE_REGION_PREFIX: &str = "Original PDF image region ";
+
+/// The first line of a generated passage that refers to a full original PDF page.
+pub const PAGE_SNAPSHOT_LABEL: &str = "Original PDF page image.";
+
+/// The original visual asset to inspect or show with a citation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfVisual {
+    /// One embedded image identified by zero-based paint order.
+    Embedded(usize),
+    /// A render of the whole original page.
+    Page,
+}
+
+impl PdfVisual {
+    /// Decode a generated visual passage. The snapshot can include caption keys on later lines.
+    pub fn from_quote(quote: &str) -> Option<Self> {
+        if quote.lines().next() == Some(PAGE_SNAPSHOT_LABEL) {
+            return Some(Self::Page);
+        }
+        image_region_order(quote).map(Self::Embedded)
+    }
+}
+
+/// Normalize the label of a printed figure, chart, or table reference.
+pub fn visual_caption_key(kind: &str, label: &str) -> Option<String> {
+    let kind = match kind.to_ascii_lowercase().as_str() {
+        "figure" | "fig." => "figure",
+        "chart" => "chart",
+        "table" => "table",
+        _ => return None,
+    };
+    let label = label.trim_end_matches(['.', ',', ':', ')', ']']);
+    let numbered = label.bytes().any(|b| b.is_ascii_digit())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
+    let roman_table = kind == "table" && label.bytes().all(|b| b"ivxlcdmIVXLCDM".contains(&b));
+    (!label.is_empty() && label.len() <= 12 && (numbered || roman_table))
+        .then(|| format!("{kind} {}", label.to_ascii_lowercase()))
+}
+
+/// Read the zero-based paint order from a generated visual quote.
+pub fn image_region_order(quote: &str) -> Option<usize> {
+    let order = quote.strip_prefix(IMAGE_REGION_PREFIX)?.strip_suffix('.')?;
+    let value: usize = order.parse().ok()?;
+    (order == value.to_string()).then_some(value)
+}
+
 /// An event in a streamed answer or analysis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnswerEvent {

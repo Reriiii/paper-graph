@@ -22,6 +22,7 @@ use domain::{
     ids::{ConnectionId, PaperId, TopicId},
 };
 use leptos::{html, prelude::*};
+use leptos_router::hooks::use_query_map;
 use std::collections::HashSet;
 
 #[derive(Clone)]
@@ -72,11 +73,22 @@ impl Edit {
 #[component]
 pub(crate) fn GraphPage() -> impl IntoView {
     let route = use_route_id();
+    let query = use_query_map();
+    let evidence =
+        Memo::new(move |_| query.with(|query| query.get_str("view") == Some("evidence")));
     view! {
         <section class="graph-page">
             <h2>"Graph"</h2>
             <For each=move||route.get() key=|id|*id let:id>
-                <TopicGraph topic=TopicId::new(id)/>
+                <nav class="graph-views" aria-label="Graph views">
+                    <a href=format!("/topics/{id}/graph") aria-current=move || (!evidence.get()).then_some("page")>"Paper connections"</a>
+                    <a href=format!("/topics/{id}/graph?view=evidence") aria-current=move || evidence.get().then_some("page")>"Evidence"</a>
+                </nav>
+                {move || if evidence.get() {
+                    view! { <super::graph_evidence::TopicEvidence topic=TopicId::new(id)/> }.into_any()
+                } else {
+                    view! { <TopicGraph topic=TopicId::new(id)/> }.into_any()
+                }}
             </For>
         </section>
     }

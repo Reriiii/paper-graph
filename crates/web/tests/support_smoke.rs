@@ -130,7 +130,7 @@ async fn temp_database_is_migrated_and_uses_wal() -> TestResult {
             ))
         })
         .await?;
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     assert_eq!(mode, "wal");
     Ok(())
 }

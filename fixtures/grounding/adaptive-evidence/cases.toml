@@ -1,0 +1,17 @@
+[[case]]
+id = "recover-measurement-context"
+question = "Where are the zircaloy measurements documented?"
+expect_cited = [{ source = "measurements.md", contains = "anneal at 430 kelvin" }]
+
+[[case]]
+id = "two-clause-evidence"
+question = "Where are the zircaloy measurements documented, and what observations does the fallow subset contain?"
+expect_cited = [
+    { source = "measurements.md", contains = "zircaloy measurements are documented" },
+    { source = "measurements.md", contains = "independently labeled observations" },
+]
+
+[[case]]
+id = "refuse-absent-evidence"
+question = "Who discovered quasicrystals?"
+must_refuse = true

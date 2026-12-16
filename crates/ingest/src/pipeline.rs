@@ -31,7 +31,7 @@ use tokio::task::spawn_blocking;
 
 use crate::{
     chunk::{self, ChunkConfig, ChunkError},
-    embed::{EmbedConfig, embed_paper},
+    embed::{EmbedConfig, embed_paper, embed_paper_local},
     metadata::MetadataResolver,
 };
 
@@ -39,6 +39,8 @@ use crate::{
 pub struct ExtractConfig {
     /// Executable and arguments, typically from [`ChildCommand::current`].
     pub command: ChildCommand,
+    /// Local OCR checkpoint directory for the worker to load its model files.
+    pub ocr_model_dir: Option<PathBuf>,
     /// File, page and text limits.
     pub limits: Limits,
     /// Deadline for a single extraction.
@@ -53,6 +55,18 @@ pub trait Extractor: Send + Sync {
         config: &'a ExtractConfig,
         path: &'a Path,
     ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>>;
+
+    /// Read an inclusive range of original pages for resumable OCR.
+    fn extract_window<'a>(
+        &'a self,
+        config: &'a ExtractConfig,
+        path: &'a Path,
+        pages: std::ops::RangeInclusive<u32>,
+        models: Option<&'a Path>,
+        timeout: Duration,
+    ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+        crate::ocr_recovery::window(config, path, pages, models, timeout)
+    }
 }
 
 struct Isolated;
@@ -63,12 +77,8 @@ impl Extractor for Isolated {
         config: &'a ExtractConfig,
         path: &'a Path,
     ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
-        let command = ChildCommand {
-            program: config.command.program.clone(),
-            leading_args: config.command.leading_args.clone(),
-        };
         Box::pin(extract_isolated(
-            command,
+            config.command.clone(),
             path,
             &config.limits,
             config.timeout,
@@ -79,6 +89,9 @@ impl Extractor for Isolated {
 /// A stage failure safe to display as a paper's failure reason.
 #[derive(Debug, Error)]
 pub enum StageError {
+    /// OCR used its time slice after making durable progress.
+    #[error("OCR progress saved. Processing will continue.")]
+    OcrPending,
     /// The paper has no attached PDF, or its file disappeared.
     #[error("This paper has no PDF to process.")]
     MissingPdf,
@@ -160,6 +173,7 @@ pub struct Pipeline {
     chunk_config: ChunkConfig,
     embedder: Arc<dyn Embedder>,
     embed_config: EmbedConfig,
+    local_vectors: bool,
     graph_limit: usize,
 }
 
@@ -193,6 +207,7 @@ impl Pipeline {
             chunk_config,
             embedder,
             embed_config,
+            local_vectors: false,
             graph_limit: 5,
         }
     }
@@ -204,11 +219,25 @@ impl Pipeline {
         self
     }
 
+    /// Use the selected model's isolated local vector index.
+    #[must_use]
+    pub fn with_local_vectors(mut self, enabled: bool) -> Self {
+        self.local_vectors = enabled;
+        self
+    }
+
     /// Substitute an extractor, for example to process offline fixtures in tests.
     #[must_use]
     pub fn with_extractor(mut self, extractor: impl Extractor + 'static) -> Self {
         self.extractor = Box::new(extractor);
         self
+    }
+
+    pub(crate) async fn has_ocr_progress(&self, paper: PaperId) -> bool {
+        self.extract.ocr_model_dir.is_some()
+            && tokio::fs::try_exists(crate::ocr_recovery::path(&self.extracted_dir, paper))
+                .await
+                .unwrap_or(false)
     }
 
     /// Persist one stage and return its successor, or [`None`] after connection.
@@ -250,13 +279,31 @@ impl Pipeline {
                 Embed
             }
             Embed => {
-                embed_paper(
-                    self.embedder.as_ref(),
-                    &self.passages,
-                    paper,
-                    &self.embed_config,
-                )
-                .await?;
+                if self.local_vectors {
+                    let result = embed_paper_local(
+                        self.embedder.as_ref(),
+                        &self.passages,
+                        paper,
+                        &self.embed_config,
+                    )
+                    .await;
+                    // The text index remains available while the optional local server is offline.
+                    if let Err(error) = result {
+                        if self.papers.get(paper).await?.status == domain::enums::PaperStatus::Ready
+                        {
+                            return Err(error);
+                        }
+                        tracing::warn!(paper_id = %paper, "Local embedding failed. Keyword indexing is available.");
+                    }
+                } else {
+                    embed_paper(
+                        self.embedder.as_ref(),
+                        &self.passages,
+                        paper,
+                        &self.embed_config,
+                    )
+                    .await?;
+                }
                 // A backfill job finishes after Embed, unlike first-time ingestion.
                 if self.papers.get(paper).await?.status == domain::enums::PaperStatus::Ready {
                     crate::connect::refresh_paper(self.papers.db(), paper, self.graph_limit)
@@ -288,10 +335,29 @@ impl Pipeline {
         if !tokio::fs::try_exists(&path).await? {
             return Err(StageError::MissingPdf);
         }
-        let doc = self.extractor.extract(&self.extract, &path).await?;
+        let checkpoint = crate::ocr_recovery::path(&self.extracted_dir, paper);
+        let doc = if let Some(models) = self.extract.ocr_model_dir.as_deref() {
+            let outcome = crate::ocr_recovery::recover(
+                self.extractor.as_ref(),
+                &self.extract,
+                &path,
+                models,
+                &checkpoint,
+                extract::pdf::OCR_WINDOW_SIZE,
+            )
+            .await;
+            if matches!(outcome, Err(StageError::Extract(ExtractError::NoText))) {
+                let no_text = checkpoint.clone();
+                spawn_blocking(move || crate::ocr_recovery::remove(&no_text)).await??;
+            }
+            outcome?
+        } else {
+            self.extractor.extract(&self.extract, &path).await?
+        };
         let page_count = Some(doc.page_count);
         let dir = self.extracted_dir.clone();
         spawn_blocking(move || save(&dir, paper, &doc)).await??;
+        spawn_blocking(move || crate::ocr_recovery::remove(&checkpoint)).await??;
         self.papers
             .apply_metadata(
                 paper,
@@ -375,10 +441,8 @@ fn save(dir: &Path, paper: PaperId, doc: &ExtractedDocument) -> io::Result<()> {
 /// # Errors
 /// Returns the filesystem error if deletion fails for another reason.
 pub fn remove_extracted(extracted_dir: &Path, paper: PaperId) -> io::Result<()> {
-    match fs::remove_file(extracted_path(extracted_dir, paper)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
+    crate::ocr_recovery::remove(&extracted_path(extracted_dir, paper))?;
+    crate::ocr_recovery::remove(&crate::ocr_recovery::path(extracted_dir, paper))
 }
 
 #[cfg(test)]
@@ -394,6 +458,254 @@ mod tests {
     const VALID: &str = "generated/valid-3pages.pdf";
 
     struct FixtureExtractor;
+
+    #[derive(Default)]
+    struct WindowRecorder {
+        calls: std::sync::Mutex<Vec<(u32, u32)>>,
+        truncate: bool,
+        timeout: bool,
+    }
+
+    impl Extractor for WindowRecorder {
+        fn extract<'a>(
+            &self,
+            _: &'a ExtractConfig,
+            _: &'a Path,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async {
+                let mut doc = ExtractedDocument {
+                    page_count: 8,
+                    ..Default::default()
+                };
+                for number in 1..=8 {
+                    let mut blocks = vec![];
+                    if number == 6 {
+                        blocks.push(extract::pdf::TextBlock {
+                            kind: extract::pdf::BlockKind::Body,
+                            text: "Preserve this original native text with enough characters."
+                                .into(),
+                        });
+                    }
+                    doc.pages
+                        .push(extract::pdf::ExtractedPage { number, blocks });
+                }
+                Ok(doc)
+            })
+        }
+
+        fn extract_window<'a>(
+            &'a self,
+            _: &'a ExtractConfig,
+            _: &'a Path,
+            pages: std::ops::RangeInclusive<u32>,
+            _: Option<&'a Path>,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async move {
+                self.calls
+                    .lock()
+                    .map_err(|_| ExtractError::Crashed)?
+                    .push((*pages.start(), *pages.end()));
+                if self.timeout && pages.start() != pages.end() {
+                    return Err(ExtractError::Timeout { secs: 1 });
+                }
+                let mut doc = ExtractedDocument {
+                    page_count: 8,
+                    ..Default::default()
+                };
+                for number in pages {
+                    doc.pages.push(extract::pdf::ExtractedPage {
+                        number,
+                        blocks: vec![extract::pdf::TextBlock {
+                            kind: extract::pdf::BlockKind::Body,
+                            text: format!("Recovered a searchable line from image number {number}"),
+                        }],
+                    });
+                }
+                if self.truncate {
+                    doc.pages.pop();
+                }
+                Ok(doc)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn ocr_batches_only_consecutive_sparse_pages_and_retries_slow_groups() -> TestResult {
+        for timeout in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let (pipeline, _) = setup(dir.path(), None).await?;
+            let worker = WindowRecorder {
+                timeout,
+                ..Default::default()
+            };
+            let checkpoint = dir.path().join("checkpoint");
+            let doc = crate::ocr_recovery::recover(
+                &worker,
+                &pipeline.extract,
+                Path::new("test.pdf"),
+                Path::new("models"),
+                &checkpoint,
+                4,
+            )
+            .await?;
+            let calls = worker.calls.into_inner().map_err(|_| "worker failed")?;
+            if timeout {
+                assert_eq!(
+                    calls,
+                    [
+                        (1, 4),
+                        (1, 1),
+                        (2, 2),
+                        (3, 3),
+                        (4, 4),
+                        (5, 5),
+                        (7, 7),
+                        (8, 8)
+                    ]
+                );
+            } else {
+                assert_eq!(calls, [(1, 4), (5, 5), (7, 8)]);
+            }
+            assert!(doc.pages[5].blocks[0].text.starts_with("Preserve"));
+            assert!(doc.pages[7].blocks[0].text.ends_with("number 8"));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn incomplete_ocr_window_never_advances_checkpoint() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (pipeline, _) = setup(dir.path(), None).await?;
+        let worker = WindowRecorder {
+            truncate: true,
+            ..Default::default()
+        };
+        let checkpoint = dir.path().join("checkpoint");
+        let result = crate::ocr_recovery::recover(
+            &worker,
+            &pipeline.extract,
+            Path::new("test.pdf"),
+            Path::new("models"),
+            &checkpoint,
+            4,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(StageError::Extract(ExtractError::Malformed))
+        ));
+        assert!(!checkpoint.exists());
+        Ok(())
+    }
+
+    struct InterruptedOcr(std::sync::Mutex<Vec<u32>>);
+
+    impl Extractor for InterruptedOcr {
+        fn extract<'a>(
+            &self,
+            _: &'a ExtractConfig,
+            _: &'a Path,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async { Err(ExtractError::NoText) })
+        }
+
+        fn extract_window<'a>(
+            &'a self,
+            _: &'a ExtractConfig,
+            _: &'a Path,
+            pages: std::ops::RangeInclusive<u32>,
+            models: Option<&'a Path>,
+            _: Duration,
+        ) -> BoxFuture<'a, Result<ExtractedDocument, ExtractError>> {
+            Box::pin(async move {
+                let mut calls = self.0.lock().map_err(|_| ExtractError::Crashed)?;
+                if models.is_some() {
+                    if pages.start() == &1 && pages.end() != &1 {
+                        return Err(ExtractError::Timeout { secs: 1 });
+                    }
+                    calls.push(*pages.start());
+                    if calls.as_slice() == [1, 2] {
+                        return Err(ExtractError::Timeout { secs: 1 });
+                    }
+                    if calls.iter().filter(|n| **n == 1).count() > 1 {
+                        return Err(ExtractError::Malformed);
+                    }
+                }
+                Ok(ExtractedDocument {
+                    page_count: 3,
+                    pages: pages.map(|page| extract::pdf::ExtractedPage {
+                        number: page,
+                        blocks: models.map(|_| vec![extract::pdf::TextBlock {
+                            text: format!("recovered{} a long phrase from the original image on this page", page),
+                            kind: extract::pdf::BlockKind::Body,
+                        }]).unwrap_or_default(),
+                    }).collect(),
+                    ..Default::default()
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_resumes_completed_ocr_and_indexes_original_page_numbers() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let (mut pipeline, paper) = setup(dir.path(), Some(VALID)).await?;
+        pipeline.extract.ocr_model_dir = Some(dir.path().join("models"));
+        let pipeline = pipeline.with_extractor(InterruptedOcr(std::sync::Mutex::new(Vec::new())));
+        assert!(matches!(
+            pipeline.run(paper, Extract).await,
+            Err(StageError::OcrPending)
+        ));
+        let checkpoint = crate::ocr_recovery::path(&pipeline.extracted_dir, paper);
+        assert!(checkpoint.is_file());
+        let db = pipeline.papers.db().clone();
+        let jobs = store::jobs::JobRepo::new(db.clone());
+        let job = jobs.enqueue(paper, Extract).await?;
+        assert_eq!(
+            jobs.claim_next().await?.map(|claimed| claimed.id),
+            Some(job)
+        );
+        let pipeline = Arc::new(pipeline);
+        let runner = crate::runner::Runner::new(
+            jobs.clone(),
+            PaperRepo::new(db),
+            pipeline.clone(),
+            1,
+            tokio::sync::broadcast::channel(8).0,
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        runner.recover().await?;
+        assert_eq!(
+            jobs.claim_next().await?.map(|claimed| claimed.id),
+            Some(job)
+        );
+        assert_eq!(pipeline.run(paper, Extract).await?, Some(Metadata));
+        assert!(!checkpoint.exists());
+        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Embed));
+        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Embed));
+        let passages = pipeline
+            .papers
+            .db()
+            .call(|db| {
+                let mut query = db.prepare(
+                    "SELECT p.page_start, p.page_end FROM passage_fts
+                     JOIN passage p ON passage_fts.rowid = p.id WHERE passage_fts MATCH 'recovered2'",
+                )?;
+                query
+                    .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(Into::into)
+            })
+            .await?;
+        assert_eq!(passages.len(), 1);
+        assert!(
+            passages
+                .iter()
+                .all(|(start, end)| (*start..=*end).contains(&2))
+        );
+        Ok(())
+    }
 
     impl Extractor for FixtureExtractor {
         fn extract<'a>(
@@ -443,6 +755,7 @@ mod tests {
             PassageRepo::new(db.clone()),
             ExtractConfig {
                 command: ChildCommand::current()?,
+                ocr_model_dir: None,
                 limits: Limits::default(),
                 timeout: Duration::from_secs(120),
             },

@@ -1,16 +1,29 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
-use crate::{prompt::AnswerSources, validate::ValidatedAnswer};
+use crate::{
+    chart_answer::{chart_gap_question, country_max_condition},
+    count_difference::{count_operands, is_count_comparison},
+    prompt::AnswerSources,
+    validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
+    visual::{
+        ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
+    },
+};
 use domain::{
-    dto::AnswerEvent,
+    dto::{AnswerEvent, PdfVisual, SourceRef, pdf_url_label},
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
-    ids::{ConversationId, PaperId, TopicId},
+    ids::{ConversationId, PaperId, PassageId, TopicId},
     settings::Settings,
 };
 use futures::StreamExt;
-use llm::traits::{CallContext, Embedder, InputMessage, LanguageModel, ModelError, TextEvent};
-use search::hybrid::{Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError};
-use std::{borrow::Cow, sync::Arc};
+use llm::traits::{
+    CallContext, Embedder, GenerationRequest, InputMessage, LanguageModel, ModelError, TextEvent,
+};
+use search::hybrid::{
+    Retrieval, RetrievalConfig, RetrievedPassage, Retriever, SearchError, missing_part_question,
+    question_part_count,
+};
+use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use store::{
     conversations::{ConversationRepo, Message},
     db::Db,
@@ -30,6 +43,8 @@ pub struct AskService {
     pub model: Arc<dyn LanguageModel>,
     pub embedder: Arc<dyn Embedder>,
     pub key_configured: bool,
+    /// Optional loopback vision verifier for page-directed image questions.
+    pub image_verifier: Option<Arc<dyn ImageVerifier>>,
 }
 
 enum TurnScope {
@@ -37,10 +52,70 @@ enum TurnScope {
     GraphPair([PaperId; 2]),
 }
 
+struct AnswerChecks<'a> {
+    question: &'a str,
+    buffered: bool,
+    compared: Option<[PaperId; 2]>,
+    numeric: bool,
+    requested_difference: bool,
+    expected_parts: usize,
+    purpose: Option<&'static str>,
+}
+
+struct PartialAnswer {
+    answer: ValidatedAnswer,
+    missing: Vec<usize>,
+    previews: Vec<SourceRef>,
+    new_sources: HashSet<PassageId>,
+    question: String,
+}
+
+fn retrieval_error(error: SearchError) -> AppError {
+    match error {
+        SearchError::Store(error) => error.into(),
+        error => AppError::ModelUnavailable {
+            reason: error.to_string(),
+        },
+    }
+}
+
 async fn emit(tx: &Sender<AnswerEvent>, event: AnswerEvent) -> Result<(), AppError> {
     tx.send(event)
         .await
         .map_err(|_| ModelError::Cancelled.into())
+}
+
+async fn verified_visual_answer(
+    verifier: &dyn ImageVerifier,
+    passage: RetrievedPassage,
+    property: VisualProperty,
+    question: &str,
+    tx: &Sender<AnswerEvent>,
+) -> Result<Option<ValidatedAnswer>, AppError> {
+    let (Some(visual), Ok(page)) = (
+        PdfVisual::from_quote(&passage.text),
+        u32::try_from(passage.page_start),
+    ) else {
+        return Ok(None);
+    };
+    let Some(text) = verifier
+        .verify(passage.paper_id, page, visual, property, question)
+        .await
+        .and_then(|observed| property.answer(&observed))
+    else {
+        return Ok(None);
+    };
+    let passages = [passage];
+    let sources = AnswerSources::new(&passages);
+    let answer = sources.validate(&text)?;
+    emit(
+        tx,
+        AnswerEvent::Sources {
+            sources: sources.previews(),
+        },
+    )
+    .await?;
+    Ok(Some(answer))
 }
 
 // A conjunction alone can introduce a new topic. Require a question about a
@@ -91,6 +166,9 @@ fn retrieval_query<'a>(question: &'a str, history: &[Message]) -> Cow<'a, str> {
 impl AskService {
     /// Prevent an unavailable or over-budget request before asking for an embedding.
     pub async fn check_budget(&self) -> Result<(), AppError> {
+        if self.settings.models.is_local() {
+            return Ok(());
+        }
         if !self.key_configured {
             return Err(ModelError::MissingApiKey.into());
         }
@@ -388,66 +466,177 @@ impl AskService {
         purpose: Option<&'static str>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(ValidatedAnswer, bool), AppError> {
-        let (hits, buffered, compared) = if purpose.is_some() {
-            (
-                self.analysis_passages(topic, scope, question).await?,
-                false,
-                None,
-            )
-        } else if self.settings.graph.assisted_chat {
-            let retriever = Retriever::new(
-                self.db.clone(),
-                self.embedder.clone(),
-                RetrievalConfig::from(self.settings.as_ref()),
-            );
-            let query = retrieval_query(question, &history);
-            let result = retriever
-                .retrieve_with_graph(topic, scope, &query)
+        let retriever = Retriever::new(
+            self.db.clone(),
+            self.embedder.clone(),
+            RetrievalConfig::from(self.settings.as_ref()),
+        );
+        let query = retrieval_query(question, &history).into_owned();
+        let mut missing_embedded_count = false;
+        if purpose.is_none()
+            && let Some((page, color)) = boxed_url_question(question)
+        {
+            let matches = retriever
+                .boxed_urls(topic, scope, page, color)
                 .await
-                .map_err(|error| match error {
-                    SearchError::Store(error) => error.into(),
-                    error => AppError::ModelUnavailable {
-                        reason: error.to_string(),
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            match matches.as_slice() {
+                [] => {}
+                [passage] => {
+                    let url = passage
+                        .text
+                        .split_once('\n')
+                        .and_then(|(_, url)| pdf_url_label(url));
+                    if let Some(url) = url {
+                        let sources = AnswerSources::new(&matches);
+                        let answer = sources.validate(&format!("`{url}` [S1]."))?;
+                        emit(
+                            tx,
+                            AnswerEvent::Sources {
+                                sources: sources.previews(),
+                            },
+                        )
+                        .await?;
+                        return Ok((answer, true));
+                    }
+                    return Ok((ValidatedAnswer::not_found(), true));
+                }
+                _ => return Ok((ValidatedAnswer::not_found(), true)),
+            }
+        }
+        if purpose.is_none()
+            && let Some(verifier) = &self.image_verifier
+            && let Some((page, property)) = visual_question(question)
+        {
+            let passage = retriever
+                .image_region(topic, scope, page)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            if let Some(passage) = passage {
+                if let Some(answer) =
+                    verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
+                        .await?
+                {
+                    return Ok((answer, true));
+                }
+                let mut refusal = ValidatedAnswer::not_found();
+                refusal.text =
+                    "I couldn’t verify the requested detail in the original PDF image.".into();
+                return Ok((refusal, true));
+            }
+            missing_embedded_count = property == VisualProperty::Count;
+        }
+        if purpose.is_none()
+            && let Some((labels, condition)) = chart_gap_question(question)
+        {
+            let rows = retriever
+                .chart_series(topic, scope)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            let sources = AnswerSources::new(&rows);
+            if let Some(answer) = sources.country_chart_gap(labels, &condition)? {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
                     },
-                })?;
-            let passages = match result.retrieval {
-                Retrieval::Hits { passages, .. } => passages,
-                Retrieval::NotRelevant { .. } => Vec::new(),
-            };
-            (
-                passages,
-                result.assisted || result.comparison_papers.is_some(),
-                result.comparison_papers,
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+            return Ok((ValidatedAnswer::not_found(), true));
+        }
+        if purpose.is_none()
+            && let Some(condition) = country_max_condition(question)
+        {
+            let rows = retriever
+                .chart_series(topic, scope)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            let sources = AnswerSources::new(&rows);
+            if let Some(answer) = sources.country_chart_max(&condition)? {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+        }
+        if purpose.is_none()
+            && let Some((metric, operands)) = count_operands(question)
+        {
+            let rows = retriever
+                .count_rows(topic, scope, metric, operands)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?;
+            let sources = AnswerSources::new(&rows);
+            if let Some(answer) = sources.verify_count_difference(question) {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok((answer, true));
+            }
+        }
+        if purpose.is_none()
+            && let Some(verifier) = &self.image_verifier
+            && let Some(target) = visual_page_question(question)
+            && let Some(passage) = retriever
+                .page_snapshot(topic, scope, target.page, target.caption)
+                .await
+                .map_err(|error| retrieval_error(SearchError::Store(error)))?
+            && let Some(answer) =
+                verified_visual_answer(verifier.as_ref(), passage, target.property, question, tx)
+                    .await?
+        {
+            return Ok((answer, true));
+        }
+        if missing_embedded_count {
+            let mut refusal = ValidatedAnswer::not_found();
+            refusal.text = "I couldn’t verify a count from the original PDF. Select one paper and specify its PDF page.".into();
+            return Ok((refusal, true));
+        }
+        let mut retrieval = if purpose.is_none() {
+            Some(
+                retriever
+                    .retrieve_mode(topic, scope, &query, self.settings.graph.assisted_chat)
+                    .await
+                    .map_err(retrieval_error)?,
             )
         } else {
-            (
-                self.retrieve(topic, scope, &retrieval_query(question, &history))
-                    .await?,
-                false,
-                None,
-            )
+            None
         };
-        let sources = AnswerSources::new(&hits);
-        emit(
-            tx,
-            AnswerEvent::Sources {
-                sources: sources.previews(),
-            },
-        )
-        .await?;
-        if sources.passages.is_empty() {
-            return Ok((ValidatedAnswer::not_found(), buffered));
+        let checks = AnswerChecks {
+            question,
+            buffered: purpose.is_none(),
+            compared: retrieval
+                .as_ref()
+                .and_then(|result| result.comparison_papers),
+            numeric: retrieval
+                .as_ref()
+                .is_some_and(|result| result.detailed_comparison),
+            requested_difference: purpose.is_none() && is_count_comparison(question),
+            expected_parts: question_part_count(question),
+            purpose,
+        };
+        let analysis_hits = if purpose.is_some() {
+            self.analysis_passages(topic, scope, question).await?
+        } else {
+            Vec::new()
+        };
+        if let Some(result) = &mut retrieval {
+            retriever
+                .augment_evidence(topic, scope, &query, result, false)
+                .await
+                .map_err(retrieval_error)?;
         }
-        self.check_budget().await?;
-        let context = CallContext {
-            topic_id: Some(topic),
-            model: self.settings.models.answer_model.clone(),
-            operation: if purpose.is_some() {
-                UsageOperation::Analysis
-            } else {
-                UsageOperation::Answer
-            },
-        };
+
         let turns: Vec<_> = history
             .into_iter()
             .filter_map(|m| match m.role {
@@ -460,16 +649,224 @@ impl AskService {
                 _ => None,
             })
             .collect();
-        let mut request = sources.request(context, &turns, question);
-        if let Some(instructions) = purpose {
-            request.instructions.push('\n');
-            request.instructions.push_str(instructions)
+        let mut recovered = false;
+        let mut first_partial: Option<PartialAnswer> = None;
+        loop {
+            let hits = match retrieval.as_ref().map(|result| &result.retrieval) {
+                Some(Retrieval::Hits { passages, .. }) => passages.as_slice(),
+                Some(Retrieval::NotRelevant { .. }) => &[],
+                None => &analysis_hits,
+            };
+            let sources = AnswerSources::new(hits);
+            let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
+            let attempt = if sources.passages.is_empty() {
+                Ok((ValidatedAnswer::not_found(), true, Vec::new()))
+            } else {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                if checks.requested_difference
+                    && let Some(answer) = sources.verify_count_difference(question)
+                {
+                    return Ok((answer, checks.buffered));
+                }
+                if checks.buffered && checks.compared.is_none() {
+                    if let Some(answer) = sources.procedure_step_count(question)? {
+                        return Ok((answer, true));
+                    }
+                    if let Some(answer) = sources.chart_response_label(question)? {
+                        return Ok((answer, true));
+                    }
+                }
+                let context = CallContext {
+                    topic_id: Some(topic),
+                    model: self.settings.models.answer().to_owned(),
+                    operation: if purpose.is_some() {
+                        UsageOperation::Analysis
+                    } else {
+                        UsageOperation::Answer
+                    },
+                };
+                let requested = first_partial
+                    .as_ref()
+                    .map_or(question, |partial| partial.question.as_str());
+                let mut request = sources.request(context, &turns, requested);
+                if let Some(instructions) = purpose {
+                    request.instructions.push('\n');
+                    request.instructions.push_str(instructions);
+                } else if checks.expected_parts > 1 {
+                    request.instructions.push_str("\nUse the shortest supported answer. Put each cited statement on its own line, with a current source marker in every sentence. For numerical findings, quote a complete source sentence or labelled table row verbatim on one line beginning with > and ending with a source marker. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
+                    if let Some(partial) = &first_partial {
+                        let markers = sources
+                            .passages
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, passage)| {
+                                partial.new_sources.contains(&passage.passage_id)
+                            })
+                            .map(|(index, _)| format!("[S{}]", index + 1))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        request.instructions.push_str(&format!(
+                            "\nAnswer only the question supplied in this message. Copy one or two complete sentences or source lines that directly answer it. Do not paraphrase, add list numbering, or infer missing icons or labels. Use > followed by the exact source text and its marker on each line. If the question contains multiple numbered parts, prefix each quotation with the matching Part N: label. Use only these new source markers: {markers}. Write NOT_FOUND if they do not contain a direct answer."
+                        ));
+                    } else {
+                        request.instructions.push_str(&format!(
+                            "\nThe question has {} parts in the order asked. Start every supported line with its part label, such as Part 1: or Part 2:. Keep the original numbers when earlier parts are missing. For an unsupported part, write Missing: Part N on its own line. Example: Part 1: The result is described in the appendix [S1].\nMissing: Part 2",
+                            checks.expected_parts
+                        ));
+                    }
+                } else {
+                    request.instructions.push_str("\nStart with the shortest supported direct answer, using the prefix Answer: and a citation. Then put each additional cited statement on its own line. Every sentence needs its own current source marker. If parts of the question lack evidence, finish with a separate line beginning Missing:. For numerical findings, quote one complete source sentence or labelled table row verbatim, using a line beginning with > and ending with one source marker. Use one line for the whole quote. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
+                    let lower = requested.to_ascii_lowercase();
+                    if lower.contains(" or ")
+                        && (lower.contains("which one ")
+                            || lower.contains("which of the two ")
+                            || lower.starts_with("did more "))
+                    {
+                        request.instructions.push_str("\nThis question asks you to choose between named alternatives. State the supported alternative by name. A bare yes or no does not answer it.");
+                    }
+                }
+                if checks.compared.is_some() {
+                    request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
+                }
+                if checks.numeric {
+                    request.instructions.push_str(" For numerical findings, quote one complete sentence or a complete labeled table excerpt verbatim, including model, variant, dataset, metric, and condition wherever the source states them. Put each quantitative quotation in its own paragraph, on a single line prefixed with > and followed by exactly one current source marker. Do not paraphrase numerical results or include figures in commentary. Use qualitative prose for synthesis and describe gaps when table labels cannot be associated with values.");
+                }
+                if checks.requested_difference {
+                    request.instructions.push_str(" The requested count difference could not be verified from labelled rows. Report any available count evidence as separate verbatim quotations and mark the difference as missing.");
+                }
+                let recovery = first_partial.as_ref().map(|partial| RecoveryClaims {
+                    parts: &partial.missing,
+                    new_sources: &partial.new_sources,
+                });
+                match self.check_budget().await {
+                    Ok(()) => {
+                        self.generate_answer(&sources, request, &checks, recovery.as_ref(), tx)
+                            .await
+                    }
+                    Err(error) => Err(error),
+                }
+            };
+
+            if let Some(mut partial) = first_partial.take() {
+                if let Ok((answer, _, missing)) = attempt
+                    && answer.outcome == Outcome::Answered
+                    && partial.missing.iter().any(|part| !missing.contains(part))
+                    && partial.answer.append_recovery(
+                        answer,
+                        partial.missing.iter().any(|part| missing.contains(part)),
+                    )
+                {
+                    return Ok((partial.answer, checks.buffered));
+                }
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: partial.previews,
+                    },
+                )
+                .await?;
+                return Ok((partial.answer, checks.buffered));
+            }
+            let (answer, retry, missing) = attempt?;
+            if !recovered
+                && checks.buffered
+                && checks.compared.is_none()
+                && answer.outcome == Outcome::Answered
+                && !missing.is_empty()
+                && missing.len() < checks.expected_parts
+                && let Some(followup) = missing_part_question(question, &missing)
+            {
+                let cited = answer
+                    .citations
+                    .iter()
+                    .filter_map(|citation| citation.passage_id)
+                    .collect();
+                let new_hits = retriever
+                    .recover_parts(topic, scope, question, sources.passages, &cited, &missing)
+                    .await;
+                if let Ok(Some(passages)) = new_hits {
+                    let retry = AnswerSources::new(&passages);
+                    let new_sources: HashSet<_> = retry
+                        .passages
+                        .iter()
+                        .filter(|hit| !previous.contains(&hit.passage_id))
+                        .map(|hit| hit.passage_id)
+                        .collect();
+                    let anchors_preserved = previous.iter().enumerate().all(|(index, id)| {
+                        !cited.contains(id)
+                            || retry
+                                .passages
+                                .get(index)
+                                .is_some_and(|hit| hit.passage_id == *id)
+                    });
+                    let previews = sources.previews();
+                    if !new_sources.is_empty()
+                        && anchors_preserved
+                        && let Some(result) = &mut retrieval
+                    {
+                        let degraded =
+                            matches!(result.retrieval, Retrieval::Hits { degraded: true, .. });
+                        result.retrieval = Retrieval::Hits { passages, degraded };
+                        first_partial = Some(PartialAnswer {
+                            answer,
+                            missing,
+                            previews,
+                            new_sources,
+                            question: followup,
+                        });
+                        recovered = true;
+                        continue;
+                    }
+                }
+            }
+            if retry
+                && !recovered
+                && let Some(result) = &mut retrieval
+            {
+                recovered = true;
+                if retriever
+                    .augment_evidence(topic, scope, &query, result, true)
+                    .await
+                    .map_err(retrieval_error)?
+                    && let Retrieval::Hits { passages, .. } = &result.retrieval
+                    && AnswerSources::new(passages)
+                        .passages
+                        .iter()
+                        .any(|hit| !previous.contains(&hit.passage_id))
+                {
+                    continue;
+                }
+            }
+            if previous.is_empty() {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: Vec::new(),
+                    },
+                )
+                .await?;
+            }
+            return Ok((answer, checks.buffered));
         }
-        if compared.is_some() {
-            request.instructions.push_str(" Compare the two papers only where current passages support a comparison. When evidence is available from just one paper, explain the supported side and indicate the evidence gap for the other.");
-        }
+    }
+
+    async fn generate_answer(
+        &self,
+        sources: &AnswerSources<'_>,
+        request: GenerationRequest,
+        checks: &AnswerChecks<'_>,
+        recovery: Option<&RecoveryClaims<'_>>,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
+        let mut published = false;
         while let Some(event) = stream.next().await {
             match event? {
                 TextEvent::Delta(delta) => {
@@ -479,21 +876,35 @@ impl AskService {
                         });
                     }
                     text.push_str(&delta);
-                    if !buffered {
-                        emit(tx, AnswerEvent::Delta { text: delta }).await?;
+                    if !checks.buffered {
+                        if published {
+                            emit(tx, AnswerEvent::Delta { text: delta }).await?;
+                        } else if !REFUSAL.starts_with(text.trim_start())
+                            && !text.trim_start().starts_with(REFUSAL)
+                        {
+                            // Keep possible refusals buffered until the final checks.
+                            emit(tx, AnswerEvent::Delta { text: text.clone() }).await?;
+                            published = true;
+                        }
                     }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let mut answer = if buffered {
-                        sources.validate_buffered(&text)?
+                    let (mut answer, missing) = if checks.buffered {
+                        sources.validate_chat(
+                            &text,
+                            checks.requested_difference,
+                            checks.expected_parts,
+                            recovery,
+                            checks.compared.is_none().then_some(checks.question),
+                        )?
                     } else {
-                        sources.validate(&text)?
+                        (sources.validate(&text)?, Vec::new())
                     };
                     if answer.outcome == Outcome::Answered {
-                        if let Some(instructions) = purpose {
+                        if let Some(instructions) = checks.purpose {
                             crate::analysis::validate_sections(&answer, instructions)?;
                         }
-                        if let Some(papers) = compared {
+                        if let Some(papers) = checks.compared {
                             let covered = papers
                                 .iter()
                                 .filter(|paper| {
@@ -510,7 +921,11 @@ impl AskService {
                             }
                         }
                     }
-                    return Ok((answer, buffered));
+                    let retry = !published && is_model_refusal(&text);
+                    if !published && !checks.buffered && answer.outcome == Outcome::Answered {
+                        emit(tx, AnswerEvent::Delta { text }).await?;
+                    }
+                    return Ok((answer, retry, missing));
                 }
                 TextEvent::Completed(_) => break,
             }

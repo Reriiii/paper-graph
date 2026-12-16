@@ -5,7 +5,7 @@ question_type = "fact"
 question = "At what frequency was the optical pulse?"
 allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
 expect_cited = [{ source = "origin.md", contains = "an optical pulse at 14 kilohertz" }]
-answer_facts = ["The optical pulse was at 14 kilohertz."]
+answer_facts = ["> The Cedar Origin sensor drift calibration used an optical pulse at 14 kilohertz."]
 
 [[case]]
 id = "origin-sampling"
@@ -14,7 +14,7 @@ question_type = "fact"
 question = "How many samples per minute were collected?"
 allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
 expect_cited = [{ source = "origin.md", contains = "ten samples per minute" }]
-answer_facts = ["The study collected ten samples per minute."]
+answer_facts = ["> The Cedar Origin sensor drift calibration collected ten samples per minute."]
 
 [[case]]
 id = "origin-run-duration"
@@ -23,7 +23,7 @@ question_type = "fact"
 question = "How long did each calibration run take in the chamber?"
 allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
 expect_cited = [{ source = "origin.md", contains = "took twelve minutes per run" }]
-answer_facts = ["Each run took twelve minutes."]
+answer_facts = ["> The Cedar Origin sensor drift calibration took twelve minutes per run."]
 
 [[case]]
 id = "follow-up-salinity"
@@ -32,7 +32,7 @@ question_type = "fact"
 question = "What salinity was measured in the brackish water trial?"
 allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
 expect_cited = [{ source = "follow-up.md", contains = "salinity at 18 parts per thousand" }]
-answer_facts = ["The trial measured 18 parts per thousand."]
+answer_facts = ["> The brackish water trial measured salinity at 18 parts per thousand and reported a four-minute warm-up."]
 
 [[case]]
 id = "distractor-heat"
@@ -41,7 +41,7 @@ question_type = "fact"
 question = "At what temperature were the basalt insulation panels tested?"
 allowed_papers = ["origin.md", "follow-up.md", "distractor.md"]
 expect_cited = [{ source = "distractor.md", contains = "basalt insulation panels at 120 degrees Celsius" }]
-answer_facts = ["The panels were tested at 120 degrees Celsius."]
+answer_facts = ["> This report tested basalt insulation panels at 120 degrees Celsius and recorded a six millimeter expansion."]
 
 [[case]]
 id = "direct-citation"
@@ -63,7 +63,7 @@ expect_cited = [
     { source = "origin.md", contains = "The Cedar Origin sensor drift calibration" },
     { source = "follow-up.md", contains = "91 percent agreement in brackish water" },
 ]
-answer_facts = ["Cedar Origin established the calibration baseline.", "Juniper Follow-Up measured 91 percent agreement in brackish water."]
+answer_facts = ["Cedar Origin established the calibration baseline.", "> The new calibration reached 91 percent agreement in brackish water."]
 distractors = ["distractor.md"]
 
 [[case]]
@@ -77,7 +77,7 @@ expect_cited = [
     { source = "origin.md", contains = "The Cedar Origin sensor drift calibration" },
     { source = "follow-up.md", contains = "91 percent agreement in brackish water" },
 ]
-answer_facts = ["Cedar Origin conducted the original calibration.", "Juniper Follow-Up reported 91 percent agreement."]
+answer_facts = ["Cedar Origin conducted the original calibration.", "> The new calibration reached 91 percent agreement in brackish water."]
 
 [[case]]
 id = "follow-on-relationship"

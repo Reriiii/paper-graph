@@ -6,14 +6,18 @@ use axum::{
     Router,
     extract::{Path, Request, State},
     http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
 use domain::{
+    dto::{IMAGE_REGION_SECTION, PdfVisual},
     enums::PaperStatus,
     ids::{PaperId, PassageId},
 };
-use extract::{pdf::Limits, subprocess::preview_isolated};
+use extract::{
+    pdf::Limits,
+    subprocess::{image_region_isolated, preview_isolated},
+};
 use store::{
     db::StoreError,
     files::{FileStore, sanitize_display_name},
@@ -36,9 +40,61 @@ pub fn router() -> Router<AppState> {
         "/files/",
         Router::new()
             .route("/preview/{paper}/{passage}", get(serve_citation_pdf))
+            .route("/region/{paper}/{passage}", get(serve_citation_image))
             .route("/{file}", get(serve_pdf))
             .fallback(|| async { PDF_NOT_FOUND }),
     )
+}
+
+async fn serve_citation_image(
+    State(state): State<AppState>,
+    Path((paper, passage)): Path<(PaperId, PassageId)>,
+) -> Result<Response, FileError> {
+    let saved = PassageRepo::new(state.db.clone())
+        .get(passage)
+        .await
+        .map_err(|error| match error {
+            StoreError::NotFound { .. } => PDF_NOT_FOUND,
+            other => pdf_store_error(other),
+        })?;
+    if saved.paper_id != paper
+        || saved.page_start != saved.page_end
+        || saved.section.as_deref() != Some(IMAGE_REGION_SECTION)
+    {
+        return Err(PDF_NOT_FOUND);
+    }
+    let visual = PdfVisual::from_quote(&saved.text).ok_or(PDF_NOT_FOUND)?;
+    let page = u32::try_from(saved.page_start).map_err(|_| PDF_NOT_FOUND)?;
+    let path = FileStore::new(state.db.clone(), state.data_dir.join("files"))
+        .path_for(paper)
+        .await
+        .map_err(pdf_store_error)?
+        .ok_or(PDF_NOT_FOUND)?;
+    let uri = image_region_isolated(
+        &std::env::current_exe().map_err(|_| PDF_UNAVAILABLE)?,
+        &path,
+        page,
+        visual,
+        &Limits::from_settings(&state.settings.ingest),
+    )
+    .await
+    .map_err(|_| PDF_UNAVAILABLE)?
+    .ok_or(PDF_NOT_FOUND)?;
+    // The worker's data URL has already passed the fixed media type and ASCII alphabet checks.
+    let mut response = Html(format!(
+        "<!doctype html><html lang=\"en\"><title>Original image on PDF page {page}</title>+         <style>body{{margin:0;text-align:center;background:#202124}}img{{max-width:100%;height:auto}}</style>+         <img src=\"{uri}\" alt=\"Cited image from PDF page {page}\"></html>"
+    )).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'self'",
+        ),
+    );
+    Ok(response)
 }
 
 async fn serve_citation_pdf(
@@ -83,7 +139,16 @@ async fn serve_citation_pdf(
             .unsigned_abs()
             .min(10),
     );
-    match preview_isolated(&path, page, &saved.text, &limits, timeout).await {
+    let excerpt = if saved.section.as_deref() == Some(domain::dto::BOXED_URL_SECTION) {
+        saved
+            .text
+            .split_once('\n')
+            .and_then(|(_, text)| domain::dto::pdf_url_label(text))
+            .unwrap_or(&saved.text)
+    } else {
+        &saved.text
+    };
+    match preview_isolated(&path, page, excerpt, &limits, timeout).await {
         Ok(Some(bytes)) => {
             let mut response = bytes.into_response();
             inline_pdf_headers(

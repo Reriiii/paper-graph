@@ -10,5 +10,6 @@ pub mod connect;
 pub mod embed;
 pub mod import;
 pub mod metadata;
+mod ocr_recovery;
 pub mod pipeline;
 pub mod runner;

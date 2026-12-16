@@ -50,7 +50,12 @@ const SEPARATOR: &str = "\n\n";
 /// Offsets are zero-based Unicode scalar counts (Rust `char`), with exclusive ends.
 pub fn full_text(doc: &ExtractedDocument) -> String {
     let mut text = String::new();
-    for (i, block) in doc.pages.iter().flat_map(|page| &page.blocks).enumerate() {
+    let blocks = doc.pages.iter().flat_map(|page| &page.blocks);
+    let prose = blocks
+        .clone()
+        .filter(|block| block.kind != BlockKind::ImageRegion);
+    let images = blocks.filter(|block| block.kind == BlockKind::ImageRegion);
+    for (i, block) in prose.chain(images).enumerate() {
         if i != 0 {
             text.push_str(SEPARATOR);
         }
@@ -71,6 +76,9 @@ fn bibliography_end(doc: &ExtractedDocument) -> Option<(i64, (u32, usize), &str)
     let mut offset = 0_i64;
     for page in &doc.pages {
         for (index, block) in page.blocks.iter().enumerate() {
+            if block.kind == BlockKind::ImageRegion {
+                continue;
+            }
             let position = (page.number, index);
             if position > (start.page, start.block)
                 && matches!(block.kind, BlockKind::Heading { .. })
@@ -103,6 +111,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
     };
     let mut section = Section::default();
     let mut previous_page = 0;
+    let mut previous_isolated = false;
     let reference_end = bibliography_end(doc).map(|(_, position, _)| position);
     for page in &doc.pages {
         if page.number == 0 || page.number < previous_page {
@@ -110,22 +119,35 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
         }
         previous_page = page.number;
         for (index, block) in page.blocks.iter().enumerate() {
+            if block.kind == BlockKind::ImageRegion {
+                continue;
+            }
             let heading = matches!(block.kind, BlockKind::Heading { .. });
+            let boxed_url = block.kind == BlockKind::BoxedUrl;
+            let isolated = boxed_url
+                || matches!(
+                    block.kind,
+                    BlockKind::Caption { .. } | BlockKind::TableRow | BlockKind::ChartSeries
+                );
             let position = (page.number, index);
             let reference = doc
                 .reference_start
                 .as_ref()
                 .is_some_and(|start| position >= (start.page, start.block))
                 && reference_end.is_none_or(|end| position < end);
-            if heading || section.reference != reference {
+            if heading || isolated || previous_isolated || section.reference != reference {
                 batch.append(&section)?;
                 section.base += section.chars.len();
                 section.chars.clear();
                 section.reference = reference;
                 if heading {
-                    section.title = Some(&block.text);
+                    section.title = match block.text.as_str() {
+                        domain::dto::BOXED_URL_SECTION | domain::dto::IMAGE_REGION_SECTION => None,
+                        title => Some(title),
+                    };
                 }
             }
+            section.boxed_url = boxed_url;
             if !section.pages.is_empty() {
                 section.chars.extend(SEPARATOR.chars());
             }
@@ -135,15 +157,45 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                     .push((section.base + section.chars.len(), page.number));
             }
             section.chars.extend(block.text.chars());
+            previous_isolated = isolated;
         }
     }
     batch.append(&section)?;
+    let mut end = section.base + section.chars.len();
+    for (page, block) in doc.pages.iter().flat_map(|page| {
+        page.blocks
+            .iter()
+            .filter(|block| block.kind == BlockKind::ImageRegion)
+            .map(move |block| (i64::from(page.number), block))
+    }) {
+        if batch.passages.len() >= config.max_passages.min(MAX_PASSAGES_PER_PAPER) {
+            return Err(ChunkError::TooManyPassages);
+        }
+        let start = if end != 0 {
+            end.saturating_add(SEPARATOR.len())
+        } else {
+            end
+        };
+        end = start.saturating_add(block.text.chars().count());
+        let offset = |n| i64::try_from(n).map_err(|_| ChunkError::TooManyPassages);
+        batch.passages.push(NewPassage {
+            ordinal: offset(batch.passages.len())?,
+            page_start: page,
+            page_end: page,
+            char_start: offset(start)?,
+            char_end: offset(end)?,
+            section: Some(domain::dto::IMAGE_REGION_SECTION.to_owned()),
+            text: block.text.clone(),
+            is_reference: false,
+        });
+    }
     Ok(batch.passages)
 }
 
 #[derive(Default)]
 struct Section<'a> {
     title: Option<&'a str>,
+    boxed_url: bool,
     reference: bool,
     base: usize,
     chars: Vec<char>,
@@ -171,7 +223,11 @@ struct Batch<'a> {
 
 impl Batch<'_> {
     fn append(&mut self, section: &Section<'_>) -> Result<(), ChunkError> {
-        let target = self.config.target_tokens.max(1).saturating_mul(4);
+        let target = if section.boxed_url {
+            section.chars.len().max(1)
+        } else {
+            self.config.target_tokens.max(1).saturating_mul(4)
+        };
         let overlap = if self.config.overlap_tokens < self.config.target_tokens {
             self.config.overlap_tokens.saturating_mul(4)
         } else {
@@ -222,7 +278,11 @@ impl Batch<'_> {
                 page_end: section.page_at(section.base + end - 1)?,
                 char_start: offset(section.base + start)?,
                 char_end: offset(section.base + end)?,
-                section: section.title.map(str::to_owned),
+                section: if section.boxed_url {
+                    Some(domain::dto::BOXED_URL_SECTION.to_owned())
+                } else {
+                    section.title.map(str::to_owned)
+                },
                 text: chars
                     .get(start..end)
                     .ok_or(ChunkError::TooManyPassages)?
@@ -331,6 +391,73 @@ mod tests {
     }
 
     #[test]
+    fn only_generated_blocks_get_visual_evidence_sections() -> Result<(), ChunkError> {
+        let doc = document(vec![vec![
+            block(domain::dto::BOXED_URL_SECTION, true),
+            block("URL in orange box:\nhttps://example.org/ordinary", false),
+            block(domain::dto::IMAGE_REGION_SECTION, true),
+            block("Original PDF image region 1.", false),
+            TextBlock {
+                kind: BlockKind::BoxedUrl,
+                text: "URL in orange box:\nhttps://example.org/boxed".into(),
+            },
+        ]]);
+        let passages = chunk(&doc, &ChunkConfig::default())?;
+        let evidence: Vec<_> = passages
+            .iter()
+            .filter_map(|p| {
+                p.section
+                    .as_deref()
+                    .map(|section| (section, p.text.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            evidence,
+            [(
+                domain::dto::BOXED_URL_SECTION,
+                "URL in orange box:\nhttps://example.org/boxed"
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn captions_and_labelled_rows_keep_their_own_citation_ranges() -> Result<(), ChunkError> {
+        let doc = document(vec![
+            vec![
+                block("Results", true),
+                block("A preceding page of results.", false),
+            ],
+            vec![
+                TextBlock {
+                    text: "Figure 2: Samples of nested fractions".into(),
+                    kind: BlockKind::Caption { table: false },
+                },
+                TextBlock {
+                    text: "Table 3: Nesting depth\nModel: Cedar | N3: 34.08".into(),
+                    kind: BlockKind::TableRow,
+                },
+                block("A separate observation about the method.", false),
+            ],
+        ]);
+        let cfg = ChunkConfig::default();
+        let passages = chunk(&doc, &cfg)?;
+        check(&doc, &cfg, &passages);
+        assert!(
+            passages
+                .iter()
+                .any(|hit| hit.text == "Figure 2: Samples of nested fractions"
+                    && hit.page_start == 2
+                    && hit.page_end == 2)
+        );
+        assert!(passages.iter().any(|hit| hit.text
+            == "Table 3: Nesting depth\nModel: Cedar | N3: 34.08"
+            && hit.page_start == 2
+            && hit.page_end == 2));
+        Ok(())
+    }
+
+    #[test]
     fn appendix_after_references_is_indexed_as_body() -> Result<(), ChunkError> {
         let mut doc = document(vec![
             vec![
@@ -374,6 +501,9 @@ mod tests {
         let mut heading = None;
         for page in &doc.pages {
             for (index, block) in page.blocks.iter().enumerate() {
+                if block.kind == BlockKind::ImageRegion {
+                    continue;
+                }
                 if matches!(block.kind, BlockKind::Heading { .. }) {
                     heading = Some((offset, block.text.as_str()));
                 }
@@ -382,6 +512,22 @@ mod tests {
                 });
                 let end = offset + block.text.chars().count();
                 blocks.push((offset..end, i64::from(page.number), heading, reference));
+                offset = end + 2;
+            }
+        }
+        for page in &doc.pages {
+            for block in page
+                .blocks
+                .iter()
+                .filter(|block| block.kind == BlockKind::ImageRegion)
+            {
+                let end = offset + block.text.chars().count();
+                blocks.push((
+                    offset..end,
+                    i64::from(page.number),
+                    Some((offset, domain::dto::IMAGE_REGION_SECTION)),
+                    false,
+                ));
                 offset = end + 2;
             }
         }

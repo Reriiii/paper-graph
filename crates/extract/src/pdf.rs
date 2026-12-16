@@ -1,7 +1,21 @@
 //! Page-preserving PDF extraction for the isolated ingestion worker.
 
+mod boxed_url;
+#[cfg(any(feature = "ocr", feature = "ocr-ort"))]
+mod chart;
+pub(crate) mod layout;
+#[cfg(any(feature = "ocr", feature = "ocr-ort"))]
+mod ocr;
+
+/// Whether this binary includes the local OCR backend.
+pub const OCR_ENABLED: bool = cfg!(any(feature = "ocr", feature = "ocr-ort"));
+
+/// Keep the slower Tract backend on its original single-page deadline.
+pub const OCR_WINDOW_SIZE: usize = if cfg!(feature = "ocr-ort") { 4 } else { 1 };
+
 use std::fs::File;
 use std::io::Read;
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
@@ -12,6 +26,7 @@ use thiserror::Error;
 
 // Limit per-block allocation overhead even for millions of tiny paragraphs.
 pub(crate) const MAX_BLOCKS: usize = 100_000;
+pub(crate) const MIN_SCAN_CHARACTERS: usize = 32;
 
 /// Resource budgets for one PDF.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +221,13 @@ pub struct ExtractedDocument {
     pub reference_start: Option<BlockRef>,
 }
 
+impl ExtractedDocument {
+    /// Refresh the bibliography boundary after replacing recovered pages.
+    pub fn refresh_reference_start(&mut self) {
+        self.reference_start = last_reference_heading(&self.pages);
+    }
+}
+
 /// A page of normalized text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractedPage {
@@ -215,10 +237,25 @@ pub struct ExtractedPage {
     pub blocks: Vec<TextBlock>,
 }
 
+impl ExtractedPage {
+    /// Whether this page has too little searchable text for normal indexing.
+    #[must_use]
+    pub fn is_sparse(&self) -> bool {
+        self.blocks
+            .iter()
+            .filter(|block| block.kind != BlockKind::ImageRegion)
+            .flat_map(|block| block.text.chars())
+            .filter(|c| c.is_alphanumeric())
+            .take(MIN_SCAN_CHARACTERS)
+            .count()
+            < MIN_SCAN_CHARACTERS
+    }
+}
+
 /// One nonempty unit of page text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextBlock {
-    /// Text with whitespace runs collapsed to single spaces.
+    /// Normalized text or a labelled table row.
     pub text: String,
     /// Structural role inferred from the original lines.
     pub kind: BlockKind,
@@ -234,6 +271,26 @@ pub enum BlockKind {
     },
     /// Ordinary paragraph.
     Body,
+    /// A figure or table caption retaining the printed label.
+    Caption {
+        /// Whether the printed label identifies a table.
+        table: bool,
+    },
+    /// One extracted table row with its column labels.
+    TableRow,
+    /// Printed values read from a single chart series.
+    ChartSeries,
+    /// URL text enclosed by a colored rectangle on the original page.
+    BoxedUrl,
+    /// Location of an embedded image or original page for visual inspection.
+    ImageRegion,
+    /// Text recovered from one region of an original embedded image.
+    OcrRegion {
+        /// Zero-based image position in the source page's paint order.
+        paint_order: usize,
+        /// Left, top, right and bottom in the embedded image's pixel coordinates.
+        bounds: [u32; 4],
+    },
 }
 
 /// Address of a block in an extracted document.
@@ -248,6 +305,9 @@ pub struct BlockRef {
 /// User-facing failure for a single source, safe to send over the worker protocol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Error)]
 pub enum ExtractError {
+    /// An inclusive page range was reversed, out of bounds, or too large.
+    #[error("The page window must start inside the PDF and contain between 1 and 8 pages.")]
+    InvalidPageWindow,
     /// The parent stopped the extraction process at its deadline.
     #[error("Processing this PDF took too long and was stopped.")]
     Timeout {
@@ -301,8 +361,51 @@ pub enum ExtractError {
 /// [`ExtractError::NoText`] for insufficient text. Resource violations return
 /// [`ExtractError::TooLarge`], [`ExtractError::TooManyPages`] or [`ExtractError::TextTooLarge`].
 pub fn extract_pdf(path: &Path, limits: &Limits) -> Result<ExtractedDocument, ExtractError> {
+    extract_pdf_with_ocr(path, limits, None)
+}
+
+/// Extract a PDF and optionally recover text from scanned page images.
+///
+/// # Errors
+/// Returns the same errors as [extract_pdf]. An unavailable OCR engine leaves native
+/// text available and an image-only document can still return [ExtractError::NoText].
+pub fn extract_pdf_with_ocr(
+    path: &Path,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+) -> Result<ExtractedDocument, ExtractError> {
+    extract_pdf_selected(path, limits, ocr_model_dir, None)
+}
+
+/// Inspect up to eight consecutive pages, keeping original one-based page numbers.
+/// The last page is clipped to the document length. Empty pages are retained.
+///
+/// # Errors
+/// Returns the same resource and parsing errors as [extract_pdf], and
+/// [ExtractError::InvalidPageWindow] for an invalid selection.
+pub fn extract_pdf_window(
+    path: &Path,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+    window: RangeInclusive<u32>,
+) -> Result<ExtractedDocument, ExtractError> {
+    if *window.start() == 0 || window.is_empty() || window.end() - window.start() >= 8 {
+        return Err(ExtractError::InvalidPageWindow);
+    }
+    extract_pdf_selected(path, limits, ocr_model_dir, Some(window))
+}
+
+fn extract_pdf_selected(
+    path: &Path,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+    window: Option<RangeInclusive<u32>>,
+) -> Result<ExtractedDocument, ExtractError> {
     let bytes = read_pdf(path, limits.max_file_bytes)?;
-    catch_unwind(AssertUnwindSafe(|| parse_pdf(bytes, limits))).map_err(|_| {
+    catch_unwind(AssertUnwindSafe(|| {
+        parse_pdf(bytes, limits, ocr_model_dir, window)
+    }))
+    .map_err(|_| {
         tracing::debug!("PDF parser panicked");
         ExtractError::Malformed
     })?
@@ -338,7 +441,12 @@ fn parser_error(error: pdf_oxide::Error) -> ExtractError {
     ExtractError::Malformed
 }
 
-fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, ExtractError> {
+fn parse_pdf(
+    bytes: Vec<u8>,
+    limits: &Limits,
+    ocr_model_dir: Option<&Path>,
+    window: Option<RangeInclusive<u32>>,
+) -> Result<ExtractedDocument, ExtractError> {
     let pdf = PdfDocument::from_bytes(bytes).map_err(parser_error)?;
     if pdf.is_encrypted() {
         return Err(ExtractError::Encrypted);
@@ -351,16 +459,37 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
         });
     }
     let page_count = u32::try_from(count).map_err(|_| ExtractError::Malformed)?;
+    let selected = match &window {
+        Some(range) if *range.start() <= page_count => {
+            *range.start()..=(*range.end()).min(page_count)
+        }
+        Some(_) => return Err(ExtractError::InvalidPageWindow),
+        None => 1..=page_count,
+    };
     let mut pages = Vec::new();
     let mut remaining = limits.max_text_bytes;
     let mut blocks_left = MAX_BLOCKS;
     // Ignore isolated page numbers and watermarks. Require 50 alphanumerics
     // per page on average, capped at 200 so blank appendices don't disqualify a paper.
     let mut needed = count.clamp(1, 4) * 50;
-    for number in 1..=page_count {
+    let mut has_image_region = false;
+    #[cfg(any(feature = "ocr", feature = "ocr-ort"))]
+    let mut ocr = ocr_model_dir.map(ocr::ScanOcr::new);
+    #[cfg(not(any(feature = "ocr", feature = "ocr-ort")))]
+    let _ = ocr_model_dir;
+    for number in selected {
         let text = pdf
             .extract_text((number - 1) as usize)
             .map_err(parser_error)?;
+        let has_native_url = text.contains("https://") || text.contains("http://");
+        #[cfg(any(feature = "ocr", feature = "ocr-ort"))]
+        let (text, regions, chart) = ocr
+            .as_mut()
+            .and_then(|ocr| ocr.recover(&pdf, (number - 1) as usize, &text, remaining))
+            .map_or_else(
+                || (text, Vec::new(), Vec::new()),
+                |page| (page.text, page.regions, page.chart),
+            );
         remaining = remaining
             .checked_sub(text.len())
             .ok_or(ExtractError::TextTooLarge)?;
@@ -369,10 +498,85 @@ fn parse_pdf(bytes: Vec<u8>, limits: &Limits) -> Result<ExtractedDocument, Extra
             .filter(|c| c.is_alphanumeric())
             .take(needed)
             .count();
-        let blocks = split_blocks(&text, &mut blocks_left)?;
+        #[cfg(not(any(feature = "ocr", feature = "ocr-ort")))]
+        let regions = Vec::new();
+        #[cfg(not(any(feature = "ocr", feature = "ocr-ort")))]
+        let chart: Vec<TextBlock> = Vec::new();
+        let mut blocks = if regions.is_empty() {
+            split_blocks(&text, &mut blocks_left)?
+        } else {
+            blocks_left = blocks_left
+                .checked_sub(regions.len())
+                .ok_or(ExtractError::TextTooLarge)?;
+            regions
+        };
+        for series in chart {
+            if blocks_left == 0 || series.text.len() > remaining {
+                break;
+            }
+            blocks_left -= 1;
+            remaining -= series.text.len();
+            blocks.push(series);
+        }
+        // Keep the native text as evidence when a table cannot be reconstructed.
+        if !blocks.iter().any(|block| {
+            matches!(block.kind, BlockKind::Heading { .. }) && is_reference_title(&block.text)
+        }) {
+            let table_rows = layout::page_table_rows(&pdf, (number - 1) as usize, &blocks);
+            for row in table_rows {
+                if blocks_left == 0 || row.text.len() > remaining {
+                    break;
+                }
+                blocks_left -= 1;
+                remaining -= row.text.len();
+                blocks.push(row);
+            }
+        }
+        if has_native_url {
+            let urls = boxed_url::extract(&pdf, (number - 1) as usize);
+            let bytes = urls.iter().map(|row| row.text.len()).sum::<usize>();
+            if urls.len() <= blocks_left && bytes <= remaining {
+                remaining -= bytes;
+                blocks_left -= urls.len();
+                blocks.extend(urls);
+            }
+        }
+        if let Some(image) = crate::visual::dominant_image(&pdf, (number - 1) as usize) {
+            let label = format!("{}{}.", domain::dto::IMAGE_REGION_PREFIX, image.paint_order);
+            if blocks_left > 0 && label.len() <= remaining {
+                remaining -= label.len();
+                blocks_left -= 1;
+                has_image_region = true;
+                blocks.push(TextBlock {
+                    text: label,
+                    kind: BlockKind::ImageRegion,
+                });
+            }
+        }
+        if blocks_left > 0 && remaining >= domain::dto::PAGE_SNAPSHOT_LABEL.len() {
+            let mut label = domain::dto::PAGE_SNAPSHOT_LABEL.to_owned();
+            for caption in blocks
+                .iter()
+                .filter(|block| matches!(block.kind, BlockKind::Caption { .. }))
+                .filter_map(|block| layout::caption_key(block.text.lines().next()?))
+                .take(12)
+            {
+                if label.len() + caption.len() + 1 > remaining {
+                    break;
+                }
+                label.push('\n');
+                label.push_str(&caption);
+            }
+            remaining -= label.len();
+            blocks_left -= 1;
+            blocks.push(TextBlock {
+                text: label,
+                kind: BlockKind::ImageRegion,
+            });
+        }
         pages.push(ExtractedPage { number, blocks });
     }
-    if needed != 0 {
+    if window.is_none() && needed != 0 && !has_image_region {
         return Err(ExtractError::NoText);
     }
     let reference_start = last_reference_heading(&pages);
@@ -493,7 +697,10 @@ fn heading_level(line: &str) -> Option<u8> {
     level.or_else(|| known_title(title).then_some(1))
 }
 
-fn split_blocks(text: &str, blocks_left: &mut usize) -> Result<Vec<TextBlock>, ExtractError> {
+pub(crate) fn split_blocks(
+    text: &str,
+    blocks_left: &mut usize,
+) -> Result<Vec<TextBlock>, ExtractError> {
     let mut blocks = Vec::new();
     let mut push = |block| {
         *blocks_left = blocks_left
@@ -511,19 +718,17 @@ fn split_blocks(text: &str, blocks_left: &mut usize) -> Result<Vec<TextBlock>, E
             }
             text.push_str(word);
         }
-        let heading = heading_level(&text);
-        if text.is_empty() || heading.is_some() {
+        let role = layout::caption_kind(&text)
+            .or_else(|| heading_level(&text).map(|level| BlockKind::Heading { level }));
+        if text.is_empty() || role.is_some() {
             if !body.is_empty() {
                 push(TextBlock {
                     text: std::mem::take(&mut body),
                     kind: BlockKind::Body,
                 })?;
             }
-            if let Some(level) = heading {
-                push(TextBlock {
-                    text,
-                    kind: BlockKind::Heading { level },
-                })?;
+            if let Some(kind) = role {
+                push(TextBlock { text, kind })?;
             }
         } else if body.is_empty() {
             body = text;
@@ -672,6 +877,27 @@ mod tests {
     }
 
     #[test]
+    fn captions_split_from_neighboring_prose_without_becoming_headings() -> Result<(), ExtractError>
+    {
+        let mut budget = MAX_BLOCKS;
+        let blocks = split_blocks(
+            "Nearby prose\nTable 2: Recognition results\nCedar 34.08\nFigure 3. Complex sample\nMore prose",
+            &mut budget,
+        )?;
+        assert_eq!(
+            blocks.iter().map(|block| &block.kind).collect::<Vec<_>>(),
+            [
+                &BlockKind::Body,
+                &BlockKind::Caption { table: true },
+                &BlockKind::Body,
+                &BlockKind::Caption { table: false },
+                &BlockKind::Body,
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn paragraphs_and_titles_break_line_runs() -> Result<(), ExtractError> {
         let mut remaining = MAX_BLOCKS;
         let blocks = split_blocks(
@@ -736,7 +962,7 @@ mod tests {
             .ok_or("missing root")?;
         let info = b"/Info << /Title <FEFF004103A9> /Author (Ada) /CreationDate (D:20240501) >> ";
         bytes.splice(at..at, info.iter().copied());
-        let doc = parse_pdf(bytes, &Limits::default())?;
+        let doc = parse_pdf(bytes, &Limits::default(), None, None)?;
         assert_eq!(doc.info.title.as_deref(), Some("AΩ"));
         assert_eq!(doc.info.author.as_deref(), Some("Ada"));
         assert_eq!(doc.info.year, Some(2024));

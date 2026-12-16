@@ -63,6 +63,8 @@ For the keyboard regression, press Enter on a relationship in the paper inspecto
 
 For a results-focused comparison, name two to four papers and ask for the dataset, metric, and findings. Chat checks the named or explicitly selected papers individually under the existing evidence budget and favors retrieved passages with results sections, tables, or numerical evidence. Use the cited page to check alignment when PDF extraction flattens a table.
 
+Detailed comparisons buffer numerical findings. A finding can be published as a complete quotation from one cited passage, while unsupported numerical paraphrases are withheld. Nesting queries separately search for depth-related evidence and retrieve nearby table passages when available. The regression suite checks that a swapped model-to-value assignment is withheld and a next-page result reaches the prompt alongside its caption.
+
 For a previously indexed paper whose appendix follows its bibliography, run `paper-graph restore-appendix <paper-id>`. The command checks the extracted heading against the current index and restores searchable passages while preserving IDs. It uses local files and SQLite without a model call. Use the usual `--data-dir` option for a custom workspace.
 
 Use at least 12 preselected, held-out synthetic topic questions with exact evidence anchors. Include direct factual questions, citation and comparison questions, cases with one side unsupported, misleading strong edges, hidden or removed links, out-of-scope or unready papers, and unanswerable questions. Keep the fixture independent from tuning cases.

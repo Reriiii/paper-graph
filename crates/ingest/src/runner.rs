@@ -59,6 +59,11 @@ impl Runner {
     /// # Errors
     /// Returns a store error if the queue or paper update failed.
     pub async fn recover(&self) -> Result<(), StoreError> {
+        for job in self.jobs.running_extractions().await? {
+            if self.pipeline.has_ocr_progress(job.paper_id).await {
+                self.jobs.yield_after_progress(job.id).await?;
+            }
+        }
         self.jobs.mark_interrupted().await?;
         self.papers.fail_stranded(INTERRUPTED).await
     }
@@ -70,7 +75,15 @@ impl Runner {
     /// # Errors
     /// Returns a store error if the queue update fails.
     pub async fn backfill_embeddings(&self) -> Result<usize, StoreError> {
-        let queued = self.jobs.enqueue_embedding_backfill().await?;
+        self.backfill_vectors(None).await
+    }
+
+    /// Queue backfill for the selected local model or the legacy OpenAI index.
+    ///
+    /// # Errors
+    /// Returns a storage error if the job queue cannot be updated.
+    pub async fn backfill_vectors(&self, local_model: Option<&str>) -> Result<usize, StoreError> {
+        let queued = self.jobs.enqueue_model_backfill(local_model).await?;
         if queued > 0 {
             self.wake.notify_one();
         }
@@ -150,6 +163,11 @@ impl Runner {
             };
         }
         let failure_reason = match outcome {
+            Err(StageError::OcrPending) if job.stage == JobStage::Extract => {
+                self.jobs.yield_after_progress(job.id).await?;
+                self.wake.notify_one();
+                return Ok(());
+            }
             Ok(Some(JobStage::Extract))
                 if self
                     .jobs
@@ -347,6 +365,7 @@ mod tests {
                 PassageRepo::new(db.clone()),
                 ExtractConfig {
                     command: ChildCommand::current()?,
+                    ocr_model_dir: None,
                     limits: Limits::default(),
                     timeout: WAIT,
                 },
@@ -446,9 +465,16 @@ mod tests {
             PaperStatus::Ready
         );
         let passages = PassageRepo::new(lib.db.clone()).for_paper(paper).await?;
-        assert!(passages.iter().any(|passage| !passage.is_reference));
+        assert!(passages.iter().any(|passage| passage.embedding.is_some()));
+        assert!(
+            passages.iter().any(
+                |passage| passage.section.as_deref() == Some(domain::dto::IMAGE_REGION_SECTION)
+            )
+        );
         for passage in passages {
-            let expected = (!passage.is_reference).then_some(EMBEDDING_DIMS);
+            let expected = (!passage.is_reference
+                && passage.section.as_deref() != Some(domain::dto::IMAGE_REGION_SECTION))
+            .then_some(EMBEDDING_DIMS);
             assert_eq!(passage.embedding.as_ref().map(Vec::len), expected);
         }
         assert!(stop.send(()).is_ok());

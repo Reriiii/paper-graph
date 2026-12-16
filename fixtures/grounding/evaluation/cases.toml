@@ -1,0 +1,10 @@
+[[case]]
+id = "aligned"
+question = "What did the first study measure?"
+expect_cited = [{source = "claims.md", contains = "first study measured speed"}]
+top_k = 1
+
+[[case]]
+id = "unavailable"
+question = "Who won the swimming championship?"
+must_refuse = true

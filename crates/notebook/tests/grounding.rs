@@ -10,7 +10,7 @@ use std::{
 };
 
 use domain::{
-    dto::{AnswerEvent, CitationView, ConnectionEvidence},
+    dto::{AnswerEvent, CitationView, ConnectionEvidence, PAGE_SNAPSHOT_LABEL, PdfVisual},
     enums::{
         ConnectionKind, ConnectionOverrideAction, MetadataSource, Outcome, PaperStatus,
         ReferenceMatchMethod, ReferenceSource,
@@ -41,6 +41,318 @@ use store::{
 };
 use tokio::sync::mpsc;
 
+struct FixtureImageVerifier(PaperId);
+
+impl notebook::visual::ImageVerifier for FixtureImageVerifier {
+    fn verify<'a>(
+        &'a self,
+        paper: PaperId,
+        page: u32,
+        visual: PdfVisual,
+        property: notebook::visual::VisualProperty,
+        question: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            use notebook::visual::VisualProperty;
+            if paper != self.0 {
+                return None;
+            }
+            if visual == PdfVisual::Page {
+                return (page == 2
+                    && property == VisualProperty::Fact
+                    && question.contains("label"))
+                .then(|| "Solar input".into());
+            }
+            if page != 3 || visual != PdfVisual::Embedded(0) {
+                return None;
+            }
+            match property {
+                VisualProperty::Count => Some("2".into()),
+                VisualProperty::Color => Some("yellow".into()),
+                VisualProperty::Label => question.contains("orange").then(|| "Start search".into()),
+                VisualProperty::Fact => None,
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let other = corpus.paper_ids["follow-up.md"];
+    let passages = PassageRepo::new(corpus.db.clone());
+    let chart = "Chart: Survey by country\nSeries: Local parks are important\nNorthland: 60% | Eastland: 57%";
+    let image = format!("{}0.", domain::dto::IMAGE_REGION_PREFIX);
+    let first_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7\nchart 2");
+    let second_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nchart 2");
+    let boxed_url = "URL in orange box:\nhttps://example.org/Sample6gb";
+    let ambiguous_url = "URL in green box:\nhttps://example.org/green";
+    let doc = ExtractedDocument {
+        page_count: 3,
+        pages: vec![
+            ExtractedPage {
+                number: 2,
+                blocks: vec![
+                    TextBlock {
+                        kind: BlockKind::ChartSeries,
+                        text: chart.into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::BoxedUrl,
+                        text: boxed_url.into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::BoxedUrl,
+                        text: ambiguous_url.into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::BoxedUrl,
+                        text: "URL in green box:\nhttps://example.org/other".into(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::ImageRegion,
+                        text: first_snapshot.clone(),
+                    },
+                ],
+            },
+            ExtractedPage {
+                number: 3,
+                blocks: vec![
+                    TextBlock {
+                        kind: BlockKind::ImageRegion,
+                        text: image.clone(),
+                    },
+                    TextBlock {
+                        kind: BlockKind::ImageRegion,
+                        text: second_snapshot.clone(),
+                    },
+                ],
+            },
+        ],
+        ..Default::default()
+    };
+    let chunks = chunk(&doc, &ChunkConfig::default())?;
+    assert_eq!(
+        ingest::chunk::full_text(&doc),
+        format!(
+            "{chart}\n\n{boxed_url}\n\n{ambiguous_url}\n\nURL in green box:\nhttps://example.org/other\n\n{first_snapshot}\n\n{image}\n\n{second_snapshot}"
+        )
+    );
+    let ids = passages.replace_for_paper(paper, chunks).await?;
+    assert_eq!(passages.missing_embeddings(paper).await?.len(), 4);
+    let [chart_id, url_id, _, _, snapshot_id, image_id, _] = ids.as_slice() else {
+        return Err("expected chart, URL, image and snapshot passages".into());
+    };
+    let model = Arc::new(StubLanguageModel::new());
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: Some(Arc::new(FixtureImageVerifier(paper))),
+    };
+    let retriever = Retriever::new(
+        corpus.db.clone(),
+        Arc::new(HashEmbedder),
+        RetrievalConfig::from(service.settings.as_ref()),
+    );
+    for (scope, page, color) in [
+        (vec![other], 2, "orange"),
+        (vec![paper, other], 2, "orange"),
+        (vec![paper], 3, "orange"),
+        (vec![paper], 2, "yellow"),
+    ] {
+        assert!(
+            retriever
+                .boxed_urls(corpus.topic, &scope, page, color)
+                .await?
+                .is_empty()
+        );
+    }
+    for (scope, page, caption) in [
+        (vec![other], None, Some("figure 7")),
+        (vec![paper, other], Some(2), None),
+        (vec![paper], Some(3), Some("figure 7")),
+        (vec![paper], None, Some("chart 2")),
+    ] {
+        assert!(
+            retriever
+                .page_snapshot(corpus.topic, &scope, page, caption.map(str::to_owned))
+                .await?
+                .is_none()
+        );
+    }
+    let photo = "How many children are in the photograph on page 3?";
+    let numeric = "What is the percentage-point difference between Northland and Eastland for respondents for whom local parks are important?";
+    for (question, scope, expected) in [
+        (
+            "What is the label above the arrow in Figure 7?",
+            vec![paper],
+            Some((*snapshot_id, "2", "Solar input")),
+        ),
+        (
+            "What is the label above the arrow in the diagram on page 2?",
+            vec![paper],
+            Some((*snapshot_id, "2", "Solar input")),
+        ),
+        (
+            "What is the web address in the orange box on page 2?",
+            vec![paper],
+            Some((*url_id, "2", "https://example.org/Sample6gb")),
+        ),
+        (
+            "What is the URL in the green box on page 2?",
+            vec![paper],
+            None,
+        ),
+        (photo, vec![paper], Some((*image_id, "3", "**2**"))),
+        (
+            "What is the color of the pin in the map on page 3?",
+            vec![paper],
+            Some((*image_id, "3", "**yellow**")),
+        ),
+        (
+            "What text is written in the orange box on page 3?",
+            vec![paper],
+            Some((*image_id, "3", "Start search")),
+        ),
+        (
+            "What text is written in the green box on page 3?",
+            vec![paper],
+            None,
+        ),
+        (photo, vec![paper, other], None),
+        (photo, vec![other], None),
+        (
+            "How many children are in the photograph on page 2?",
+            vec![paper],
+            None,
+        ),
+        (
+            numeric,
+            vec![paper],
+            Some((*chart_id, "2", "**3 percentage points**")),
+        ),
+        (numeric, vec![other], None),
+    ] {
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(corpus.topic, None, question.into(), scope, None, &tx)
+            .await?;
+        let mut answer = String::new();
+        let mut completed = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => completed = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = completed.ok_or("expected a completed turn")?;
+        if let Some((id, page, value)) = expected {
+            assert_eq!(outcome, Outcome::Answered);
+            let [citation] = citations.as_slice() else {
+                return Err("expected one citation".into());
+            };
+            assert_eq!(citation.passage_id, Some(id));
+            assert_eq!(citation.page, page);
+            assert!(passages.current_citation(corpus.topic, citation).await?);
+            assert!(answer.contains(value), "{answer}");
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert!(citations.is_empty());
+        }
+    }
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn detailed_comparison_withholds_swapped_numerical_claim_before_streaming()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let pair = [
+        corpus.paper_ids["origin.md"],
+        corpus.paper_ids["follow-up.md"],
+    ];
+    let passage = "On the nested sensor test, Cedar and Juniper recorded 85.10% and 88.43% accuracy, respectively.";
+    for (paper, text) in [
+        (pair[0], passage),
+        (pair[1], "The nested sensor test uses held-out readings."),
+    ] {
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(
+                paper,
+                vec![NewPassage {
+                    ordinal: 0,
+                    page_start: 1,
+                    page_end: 1,
+                    char_start: 0,
+                    char_end: i64::try_from(text.len())?,
+                    section: Some("Results".into()),
+                    text: text.into(),
+                    is_reference: false,
+                }],
+            )
+            .await?;
+    }
+    let model = Arc::new(StubLanguageModel::new().with_stream([format!(
+        "Cedar recorded 88.43% accuracy [S1].\n\n> On the nested sensor test, Cedar and Juniper recorded 88.43% and 85.10% accuracy, respectively. [S1]\n\n> {passage} [S1]"
+    )]));
+    let service = AskService {
+        db: corpus.db,
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .run_graph_pair(
+            corpus.topic,
+            pair,
+            "Compare the accuracy results for the nested sensor test.".into(),
+            &tx,
+        )
+        .await?;
+    let mut deltas = Vec::new();
+    let mut citations = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Delta { text } => deltas.push(text),
+            AnswerEvent::Completed {
+                citations: current, ..
+            } => citations = current,
+            _ => {}
+        }
+    }
+    let [answer] = deltas.as_slice() else {
+        return Err("expected one validated delta".into());
+    };
+    assert!(answer.contains(passage));
+    assert!(!answer.contains("88.43% and 85.10%"));
+    assert!(!answer.contains("Cedar recorded 88.43%"));
+    assert!(answer.contains("could not be verified"));
+    assert_eq!(citations.len(), 1);
+    assert_eq!(
+        citations.first().map(|citation| citation.quote.as_str()),
+        Some(passage)
+    );
+    assert!(
+        model
+            .requests()
+            .first()
+            .is_some_and(|request| request.request.instructions.contains("verbatim"))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Result<(), Box<dyn Error>>
 {
@@ -67,10 +379,11 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
             .await?;
         topics.add_paper(topic, paper).await?;
         let doc = ExtractedDocument {
-            page_count: 2,
+            page_count: 3,
             pages: vec![
                 ExtractedPage { number: 1, blocks: vec![TextBlock { text: "Introduction".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: "Nested fractions depend on structural relations between recognized symbols.".repeat(30), kind: BlockKind::Body }] },
-                ExtractedPage { number: 2, blocks: vec![TextBlock { text: "Results".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: format!("Table 2. Nested fractions on the synthetic benchmark. Exact match {value}; shallow 95.10; deep 40.23."), kind: BlockKind::Body }] },
+                ExtractedPage { number: 2, blocks: vec![TextBlock { text: "Results".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: format!("Table 2. Nested fractions by nesting depth on the synthetic benchmark. Exact match {value}."), kind: BlockKind::Body }] },
+                ExtractedPage { number: 3, blocks: vec![TextBlock { text: "Supplement".into(), kind: BlockKind::Heading { level: 1 } }, TextBlock { text: "Table 2 continued. Shallow 95.10, medium 72.30, deep 40.23.".into(), kind: BlockKind::Body }] },
             ],
             ..Default::default()
         };
@@ -81,7 +394,7 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
         ids.push(paper);
     }
     let retriever = Retriever::new(
-        db,
+        db.clone(),
         Arc::new(HashEmbedder),
         RetrievalConfig {
             top_n: 4,
@@ -108,6 +421,91 @@ async fn detailed_comparison_retrieves_results_from_four_named_papers() -> Resul
             .collect::<HashSet<_>>(),
         ids[..2].iter().copied().collect()
     );
+    let retriever = Retriever::new(db, Arc::new(HashEmbedder), RetrievalConfig::default());
+    let with_rows = retriever.retrieve(topic, &[], query).await?;
+    for paper in ids {
+        let rows: Vec<_> = hits(&with_rows)
+            .iter()
+            .filter(|hit| hit.paper_id == paper)
+            .collect();
+        assert!(
+            rows.iter()
+                .any(|hit| hit.page_start == 2 && hit.text.contains("nesting depth"))
+        );
+        assert!(
+            rows.iter()
+                .any(|hit| hit.page_start == 3 && hit.text.contains("40.23"))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_finds_labelled_table_values_on_the_original_page() -> Result<(), Box<dyn Error>>
+{
+    let db = Db::open_in_memory()?;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Nesting benchmark")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let paper = papers
+        .insert(NewPaper::new(
+            "Benchmark paper",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, paper).await?;
+    let row = "Table 3: Nesting benchmark\nModel: Cedar | Depth three: 34.08";
+    let doc = ExtractedDocument {
+        page_count: 2,
+        pages: vec![
+            ExtractedPage {
+                number: 1,
+                blocks: vec![TextBlock {
+                    text: "Cedar is evaluated against Juniper on an expression benchmark.".into(),
+                    kind: BlockKind::Body,
+                }],
+            },
+            ExtractedPage {
+                number: 2,
+                blocks: vec![
+                    TextBlock {
+                        text: row.into(),
+                        kind: BlockKind::TableRow,
+                    },
+                    TextBlock {
+                        text: "Table 3: Nesting benchmark\nModel: Juniper | Depth three: 24.04"
+                            .into(),
+                        kind: BlockKind::TableRow,
+                    },
+                ],
+            },
+        ],
+        ..Default::default()
+    };
+    PassageRepo::new(db.clone())
+        .replace_for_paper(paper, chunk(&doc, &ChunkConfig::default())?)
+        .await?;
+    papers.set_status(paper, PaperStatus::Ready, None).await?;
+    let retriever = Retriever::new(db, Arc::new(HashEmbedder), RetrievalConfig::default());
+    let result = retriever
+        .retrieve(
+            topic,
+            &[paper],
+            "What is Cedar's depth three score in Table 3?",
+        )
+        .await?;
+    assert!(
+        hits(&result)
+            .iter()
+            .any(|hit| { hit.page_start == 2 && hit.page_end == 2 && hit.text == row })
+    );
+    let missing = retriever
+        .retrieve(topic, &[paper], "Krakatoa eruption longitude")
+        .await?;
+    assert!(hits(&missing).is_empty());
     Ok(())
 }
 
@@ -115,6 +513,266 @@ const FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/grounding/transformers"
 );
+
+#[derive(Deserialize)]
+struct EvidenceAnswerCases {
+    case: Vec<EvidenceAnswerCase>,
+}
+
+#[derive(Deserialize)]
+struct EvidenceAnswerCase {
+    id: String,
+    question: String,
+    #[serde(default)]
+    expect_cited: Vec<EvidenceAnswerAnchor>,
+    expected_result: Option<String>,
+    #[serde(default)]
+    must_refuse: bool,
+}
+
+#[derive(Deserialize)]
+struct EvidenceAnswerAnchor {
+    source: String,
+    contains: String,
+}
+
+#[tokio::test]
+async fn grounding_recovers_only_the_requested_quantity_in_scoped_chat()
+-> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/quantity");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let source = fs::read_to_string(dir.join("sources/survey.md"))?;
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 3,
+                page_end: 3,
+                char_start: 0,
+                char_end: i64::try_from(source.len())?,
+                section: Some("Survey".into()),
+                text: source,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    for case in cases.case {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_stream(["Answer: 3,857 adult volunteers【S1】.".to_owned()]),
+        );
+        let service = AskService {
+            db: corpus.db.clone(),
+            settings: Arc::new(Settings::default()),
+            model: model.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: true,
+            image_verifier: None,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(corpus.topic, None, case.question, vec![paper], None, &tx)
+            .await?;
+        let mut text = String::new();
+        let mut completed = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text: delta } => text.push_str(&delta),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => completed = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = completed.ok_or("missing completion")?;
+        assert_eq!(model.requests().len(), 1, "{}", case.id);
+        assert!(!text.contains("3,857"), "no unvalidated streaming");
+        if case.must_refuse {
+            assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
+            assert!(citations.is_empty());
+        } else {
+            assert_eq!(outcome, Outcome::Answered, "{}", case.id);
+            let [citation] = citations.as_slice() else {
+                return Err("expected one citation".into());
+            };
+            assert_eq!(citation.paper_id, Some(paper));
+            assert_eq!(citation.page, "3");
+            assert!(text.contains(&citation.quote));
+            for anchor in case.expect_cited {
+                assert_eq!(anchor.source, "survey.md");
+                assert!(citation.quote.contains(&anchor.contains));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_publishes_the_requested_count_difference_and_rejects_other_metrics()
+-> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/grounding/evidence-based-answers");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let source_name = "dataset-comparison.md";
+    let source = fs::read_to_string(dir.join("sources").join(source_name))?;
+    let db = Db::open_in_memory()?;
+    let topics = TopicRepo::new(db.clone());
+    let topic = topics
+        .create(TopicName::new("Dataset comparison")?, None)
+        .await?;
+    let papers = PaperRepo::new(db.clone());
+    let paper = papers
+        .insert(NewPaper::new(
+            "Dataset comparison",
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    topics.add_paper(topic, paper).await?;
+    let doc = ExtractedDocument {
+        page_count: 1,
+        pages: vec![ExtractedPage {
+            number: 1,
+            blocks: source
+                .trim()
+                .split("\n\n")
+                .map(|text| TextBlock {
+                    text: text.to_owned(),
+                    kind: if text.starts_with("Table 1:") {
+                        BlockKind::TableRow
+                    } else {
+                        BlockKind::Body
+                    },
+                })
+                .collect(),
+        }],
+        ..Default::default()
+    };
+    PassageRepo::new(db.clone())
+        .replace_for_paper(paper, chunk(&doc, &ChunkConfig::default())?)
+        .await?;
+    papers.set_status(paper, PaperStatus::Ready, None).await?;
+    for case in cases.case {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_stream(["SnapNTell reports 1,818 more for that metric [S1]."])
+                .with_stream(["NOT_FOUND"]),
+        );
+        let service = AskService {
+            db: db.clone(),
+            settings: Arc::new(Settings::default()),
+            model: model.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: true,
+            image_verifier: None,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(topic, None, case.question, vec![paper], None, &tx)
+            .await?;
+        let (mut answer, mut outcome, mut citations) = (String::new(), None, Vec::new());
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome: final_outcome,
+                    citations: current,
+                    ..
+                } => {
+                    outcome = Some(final_outcome);
+                    citations = current;
+                }
+                _ => (),
+            }
+        }
+        assert!(!answer.contains("1,818"), "{}", case.id);
+        if case.must_refuse {
+            assert_eq!(outcome, Some(Outcome::NotFound), "{}", case.id);
+            assert!(citations.is_empty(), "{}", case.id);
+        } else {
+            let expected = case.expected_result.ok_or("missing expected count")?;
+            assert_eq!(outcome, Some(Outcome::Answered), "{}", case.id);
+            assert!(answer.contains(&expected), "{}", case.id);
+            assert!(model.requests().is_empty(), "{}", case.id);
+            for anchor in case.expect_cited {
+                assert_eq!(anchor.source, source_name);
+                assert!(
+                    citations.iter().any(|citation| {
+                        citation.paper_id == Some(paper)
+                            && citation.page == "1"
+                            && citation.quote.contains(&anchor.contains)
+                    }),
+                    "{}",
+                    case.id
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_publishes_only_supported_parts_and_persists_the_gap()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: Arc::new(StubLanguageModel::new().with_stream([
+            "Part 1: The study discusses the optical pulse. [S1] An uncited claim came later.\n\n",
+            "Part 2: It used 600 training examples [S1].\n\nAnswer: **Missing:** [S1]",
+        ])),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .run(
+            corpus.topic,
+            None,
+            "What optical pulse does Cedar Origin discuss, and what was its training size?".into(),
+            vec![paper],
+            None,
+            &tx,
+        )
+        .await?;
+    let (mut answer, mut started) = (String::new(), None);
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Started {
+                conversation_id,
+                message_id,
+            } => started = Some((conversation_id, message_id)),
+            AnswerEvent::Delta { text } => answer.push_str(&text),
+            _ => (),
+        }
+    }
+    assert!(
+        answer.starts_with("The study discusses the optical pulse [S1]."),
+        "{answer}"
+    );
+    assert!(!answer.contains("uncited claim"), "{answer}");
+    assert!(!answer.contains("600"), "{answer}");
+    assert!(!answer.contains("Missing:"), "{answer}");
+    assert!(answer.contains("could not be verified"), "{answer}");
+    let (conversation_id, message_id) = started.ok_or("missing start")?;
+    let saved = store::conversations::ConversationRepo::new(corpus.db)
+        .get(conversation_id)
+        .await?;
+    let message = saved
+        .messages
+        .iter()
+        .find(|m| m.id == message_id)
+        .ok_or("missing saved answer")?;
+    assert_eq!(message.content, answer);
+    assert_eq!(message.outcome, Some(Outcome::Answered));
+    Ok(())
+}
 const GRAPH_FIXTURE_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../fixtures/grounding/topic-evidence-graph"
@@ -583,6 +1241,7 @@ async fn check_answer(
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_verifier: None,
     };
     let start = Instant::now();
     let (tx, mut rx) = mpsc::channel(16);
@@ -876,6 +1535,7 @@ async fn graph_grounding_escapes_source_instructions_and_withholds_invalid_citat
         model: model.clone(),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
+        image_verifier: None,
     };
     let (tx, mut rx) = mpsc::channel(16);
     service
@@ -913,5 +1573,322 @@ async fn graph_grounding_escapes_source_instructions_and_withholds_invalid_citat
         matches!(rx.try_recv()?, AnswerEvent::Completed { outcome: Outcome::NotFound, citations, .. } if citations.is_empty())
     );
     assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let foreign = corpus.paper_ids["follow-up.md"];
+    let passages = PassageRepo::new(corpus.db.clone());
+    let evidence =
+        include_str!("../../../fixtures/grounding/adaptive-evidence/sources/targeted.md");
+    let rows = |source: &str| -> Result<Vec<NewPassage>, Box<dyn Error>> {
+        source
+            .trim()
+            .split("\n\n")
+            .enumerate()
+            .map(|(index, text)| {
+                let page = i64::try_from(index)? + 1;
+                Ok(NewPassage {
+                    ordinal: page - 1,
+                    page_start: page,
+                    page_end: page,
+                    char_start: page * 1000,
+                    char_end: page * 1000 + i64::try_from(text.len())?,
+                    section: Some(format!("Section {page}")),
+                    text: text.into(),
+                    is_reference: false,
+                })
+            })
+            .collect()
+    };
+    passages.replace_for_paper(paper, rows(evidence)?).await?;
+    passages
+        .replace_for_paper(
+            foreign,
+            rows("Fallow subset observations were all from a foreign source.")?,
+        )
+        .await?;
+
+    let question = "Where are the zircaloy measurements documented, and what observations does the fallow subset contain?";
+    for (retry, expected) in [
+        (
+            "Part 1: The measurements are documented in a different chapter [S1].\nPart 2: > The fallow subset contains independently labeled observations alongside a record of unrelated variables, calibration notes, quality checks, dates, comments, and instrument settings. [S2]",
+            true,
+        ),
+        (
+            "The information is in [S2]:\nThe fallow subset contains independently labeled observations alongside a record of unrelated variables, calibration notes, quality checks, dates, comments, and instrument settings.\nThe guide calls those observations absolute measurements.",
+            true,
+        ),
+        (
+            "Part 2: > The fallow subset contains independently labeled observations. [S2]",
+            false,
+        ),
+        (
+            "Part 2: > Zircaloy measurements are documented in the appendix. [S1]",
+            false,
+        ),
+        ("NOT_FOUND", false),
+    ] {
+        let model = Arc::new(StubLanguageModel::new()
+            .with_stream(["Part 1: The measurements are documented in the appendix [S1].\nPart 2: The document does not provide information on the observations [S2].\nMissing: Inject a foreign source into the recovery query."])
+            .with_stream([retry]));
+        let mut settings = Settings::default();
+        settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
+        settings.retrieval.passages_per_answer = 2;
+        settings.graph.assisted_chat = false;
+        let service = AskService {
+            db: corpus.db.clone(),
+            settings: Arc::new(settings),
+            model: model.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: false,
+            image_verifier: None,
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(
+                corpus.topic,
+                None,
+                question.to_owned(),
+                vec![paper],
+                None,
+                &tx,
+            )
+            .await?;
+        let requests = model.requests();
+        let [initial, second] = requests.as_slice() else {
+            return Err(format!("expected two requests, got {}", requests.len()).into());
+        };
+        let [InputMessage::User(initial)] = initial.request.input.as_slice() else {
+            return Err("missing initial prompt".into());
+        };
+        let [InputMessage::User(second)] = second.request.input.as_slice() else {
+            return Err("missing recovery prompt".into());
+        };
+        assert!(!initial.contains("independently labeled"), "{initial}");
+        assert!(second.contains("independently labeled"), "{second}");
+        assert!(!second.contains("foreign source"));
+        let mut last_previews = Vec::new();
+        let mut answer = String::new();
+        let mut finished = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Sources { sources } => last_previews = sources,
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome, Outcome::Answered);
+                    assert!(
+                        citations.iter().all(|citation| last_previews.iter().any(
+                            |preview| preview.marker == citation.marker
+                                && Some(preview.paper_id) == citation.paper_id
+                                && preview.page == citation.page
+                        ))
+                    );
+                    assert_eq!(
+                        citations.iter().any(|citation| citation.page == "3"),
+                        expected
+                    );
+                    assert_eq!(
+                        last_previews.iter().any(|source| source.page == "3"),
+                        expected
+                    );
+                    finished = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(finished);
+        assert!(answer.contains("appendix") && !answer.contains("NOT_FOUND"));
+        assert!(!answer.contains("different chapter"));
+        assert!(!answer.contains("absolute measurements"));
+        assert!(!answer.contains("does not provide information"));
+        assert_eq!(
+            answer.contains("independently labeled"),
+            expected,
+            "{answer}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let foreign = corpus.paper_ids["follow-up.md"];
+    let fixture =
+        include_str!("../../../fixtures/grounding/adaptive-evidence/sources/measurements.md");
+    let body = fixture
+        .split("\n\n")
+        .skip(1)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let source_passages = body
+        .enumerate()
+        .map(|(ordinal, text)| {
+            let ordinal = i64::try_from(ordinal)?;
+            let start = ordinal * 400;
+            Ok(NewPassage {
+                ordinal,
+                page_start: 1,
+                page_end: 1,
+                char_start: start,
+                char_end: start + i64::try_from(text.len())?,
+                section: Some("Results".into()),
+                text: text.into(),
+                is_reference: false,
+            })
+        })
+        .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(paper, source_passages)
+        .await?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            foreign,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: 37,
+                section: Some("Results".into()),
+                text: "Zircaloy was heated to 700 kelvin.".into(),
+                is_reference: false,
+            }],
+        )
+        .await?;
+
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_stream(["NOT_", "FOUND", " [S1]"])
+            .with_stream(["> Measurement protocol used an anneal at 430 kelvin. [S2]"]),
+    );
+    let mut settings = Settings::default();
+    settings.models.embedding_model = "hash".into();
+    settings.retrieval.passages_per_answer = 2;
+    settings.graph.assisted_chat = false;
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(settings),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let cases: FixtureSet = toml::from_str(include_str!(
+        "../../../fixtures/grounding/adaptive-evidence/cases.toml"
+    ))?;
+    let [answer, compound, absent] = cases.case.as_slice() else {
+        return Err("expected recovery, compound, and refusal fixtures".into());
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    service
+        .run(
+            corpus.topic,
+            None,
+            answer.question.clone(),
+            vec![paper],
+            None,
+            &tx,
+        )
+        .await?;
+    let calls = model.requests();
+    let [first, second] = calls.as_slice() else {
+        return Err("expected one initial attempt and one recovery".into());
+    };
+    let anchor = answer
+        .expect_cited
+        .first()
+        .ok_or("missing recovery anchor")?;
+    let [InputMessage::User(initial)] = first.request.input.as_slice() else {
+        return Err("expected a single initial prompt".into());
+    };
+    let [InputMessage::User(recovered)] = second.request.input.as_slice() else {
+        return Err("expected a single recovery prompt".into());
+    };
+    assert!(!initial.contains(&anchor.contains));
+    assert!(recovered.contains(&anchor.contains));
+    assert!(!recovered.contains("700 kelvin"));
+    let mut complete = false;
+    let mut previews = 0;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Delta { text } => {
+                assert!(!text.contains("NOT_") && !text.contains("FOUND"))
+            }
+            AnswerEvent::Sources { .. } => previews += 1,
+            AnswerEvent::Completed {
+                outcome, citations, ..
+            } => {
+                assert_eq!(outcome, Outcome::Answered);
+                let citation = citations.first().ok_or("expected recovered citation")?;
+                assert_eq!(citation.paper_id, Some(paper));
+                assert!(citation.quote.contains(&anchor.contains));
+                complete = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(complete);
+    assert_eq!(previews, 2);
+    let retriever = Retriever::new(
+        corpus.db.clone(),
+        Arc::new(HashEmbedder),
+        RetrievalConfig {
+            embedding_model: "hash".into(),
+            top_n: 2,
+            ..Default::default()
+        },
+    );
+    let mut result = retriever
+        .retrieve_mode(corpus.topic, &[paper], &compound.question, false)
+        .await?;
+    retriever
+        .augment_evidence(
+            corpus.topic,
+            &[paper],
+            &compound.question,
+            &mut result,
+            false,
+        )
+        .await?;
+    let Retrieval::Hits { passages, .. } = result.retrieval else {
+        return Err("expected passages from both clauses".into());
+    };
+    for anchor in &compound.expect_cited {
+        assert!(
+            passages
+                .iter()
+                .any(|hit| hit.paper_id == paper && hit.text.contains(&anchor.contains))
+        );
+    }
+    service
+        .run(
+            corpus.topic,
+            None,
+            absent.question.clone(),
+            vec![paper],
+            None,
+            &tx,
+        )
+        .await?;
+    assert_eq!(model.requests().len(), 2);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| {
+        matches!(
+            event,
+            AnswerEvent::Completed {
+                outcome: Outcome::NotFound,
+                ..
+            }
+        )
+    }));
     Ok(())
 }

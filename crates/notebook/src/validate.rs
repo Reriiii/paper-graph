@@ -3,10 +3,38 @@
 use domain::{
     dto::CitationView,
     enums::{AnswerFlag, Outcome},
+    ids::PassageId,
 };
+use std::collections::HashSet;
 use store::conversations::NewCitation;
 
 use crate::prompt::{AnswerSources, preview};
+
+mod quantity;
+
+pub(crate) const REFUSAL: &str = "NOT_FOUND";
+const INCOMPLETE_NOTICE: &str =
+    "\n\nSome parts of the question could not be verified in the available passages.";
+
+pub(crate) struct RecoveryClaims<'a> {
+    pub(crate) parts: &'a [usize],
+    pub(crate) new_sources: &'a HashSet<PassageId>,
+}
+
+/// Some models append source markers to the refusal sentinel.
+pub(crate) fn is_model_refusal(output: &str) -> bool {
+    let Some(tail) = output.trim().strip_prefix(REFUSAL) else {
+        return false;
+    };
+    let mut groups = tail.trim().trim_end_matches('.').trim_end().split('[');
+    groups.next() == Some("")
+        && groups.all(|group| {
+            group
+                .trim_end()
+                .strip_suffix(']')
+                .is_some_and(|ids| ids.split(',').map(str::trim).all(is_numeric_marker))
+        })
+}
 
 /// Final text and citation evidence for a completed answer stream.
 #[derive(Debug, PartialEq)]
@@ -22,6 +50,35 @@ pub struct ValidatedAnswer {
 }
 
 impl ValidatedAnswer {
+    /// Append new, independently validated claims without rewriting the first answer.
+    /// Source positions must remain stable for all citations in the first answer.
+    pub(crate) fn append_recovery(&mut self, mut recovered: Self, incomplete: bool) -> bool {
+        if recovered.outcome != Outcome::Answered
+            || self
+                .citations
+                .len()
+                .saturating_add(recovered.citations.len())
+                > 512
+        {
+            return false;
+        }
+        if self.text.ends_with(INCOMPLETE_NOTICE) {
+            self.text
+                .truncate(self.text.len() - INCOMPLETE_NOTICE.len());
+        }
+        self.text.push_str("\n\n");
+        self.text.push_str(&recovered.text);
+        self.citations.append(&mut recovered.citations);
+        for flag in recovered.flags {
+            if !self.flags.contains(&flag) {
+                self.flags.push(flag);
+            }
+        }
+        if incomplete {
+            self.text.push_str(INCOMPLETE_NOTICE);
+        }
+        true
+    }
     /// The retrieval gate and an explicit model refusal use the same result.
     pub fn not_found() -> Self {
         Self {
@@ -48,23 +105,317 @@ impl ValidatedAnswer {
 }
 
 impl AnswerSources<'_> {
-    /// Withhold a buffered draft if its citation markers or paragraph coverage are invalid.
-    pub(crate) fn validate_buffered(
+    /// Publish a concise answer and the individually cited claims that survive validation.
+    pub(crate) fn validate_chat(
         &self,
         output: &str,
-    ) -> Result<ValidatedAnswer, domain::error::AppError> {
-        let answer = self.validate(output)?;
-        if answer.outcome == Outcome::Answered
-            && (answer.citations.is_empty() || !answer.flags.is_empty())
+        requested_difference: bool,
+        expected_parts: usize,
+        recovery: Option<&RecoveryClaims<'_>>,
+        simple_question: Option<&str>,
+    ) -> Result<(ValidatedAnswer, Vec<usize>), domain::error::AppError> {
+        let mut published = ValidatedAnswer::not_found();
+        // Do not use a repaired summary to stand in for separate rejected evidence.
+        let standalone = output.len() <= 1024 && !output.trim().contains('\n');
+        let mut incomplete = requested_difference;
+        let mut covered_parts = vec![false; expected_parts];
+        let mut section = recovery.and_then(|restriction| match restriction.parts {
+            [part] => Some(*part),
+            _ => None,
+        });
+        for line in output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
         {
-            return Ok(ValidatedAnswer::not_found());
+            let normalized = chat_markers(line);
+            let repaired = normalized != line
+                && (line.contains('【') || line.contains("[ ") || line.contains(" ]"));
+            let line = normalized.as_str();
+            let claim = if let Some((label, rest)) = answer_label(line) {
+                match label.as_str() {
+                    "missing" => {
+                        incomplete = true;
+                        continue;
+                    }
+                    "answer" | "evidence" => rest.trim(),
+                    numbered if numbered.starts_with("part ") => {
+                        section = numbered
+                            .get("part ".len()..)
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .and_then(|n| n.checked_sub(1));
+                        if section == Some(0)
+                            && let Some(RecoveryClaims { parts: [part], .. }) = recovery
+                        {
+                            section = Some(*part);
+                        }
+                        rest.trim()
+                    }
+                    _ => line,
+                }
+            } else {
+                line
+            };
+            if is_model_refusal(claim)
+                || answer_label(claim).is_some_and(|(label, _)| label == "missing")
+            {
+                incomplete = true;
+                continue;
+            }
+            for part in chat_claims(claim) {
+                if is_model_refusal(part)
+                    || answer_label(part).is_some_and(|(label, _)| label == "missing")
+                    || expected_parts > 1 && signals_evidence_gap(part)
+                {
+                    incomplete = true;
+                    continue;
+                }
+                if recovery.is_some_and(|restriction| {
+                    !section.is_some_and(|index| restriction.parts.contains(&index))
+                }) || recovery.is_some() && !part.starts_with("> ")
+                {
+                    continue;
+                }
+                let Some(mut checked) = self.check_claim(part)? else {
+                    incomplete = true;
+                    continue;
+                };
+                if repaired
+                    && !checked.text.starts_with("> ")
+                    && (!standalone || !self.repaired_prose_matches(&checked))
+                {
+                    incomplete = true;
+                    continue;
+                }
+                if recovery.is_some_and(|restriction| {
+                    !checked.citations.iter().any(|citation| {
+                        citation
+                            .passage_id
+                            .is_some_and(|id| restriction.new_sources.contains(&id))
+                    })
+                }) {
+                    continue;
+                }
+                if let Some(covered) = section.and_then(|index| covered_parts.get_mut(index)) {
+                    *covered = true;
+                }
+                if published.outcome == Outcome::NotFound {
+                    published = checked;
+                } else {
+                    published.text.push_str("\n\n");
+                    published.text.push_str(&checked.text);
+                    published.citations.append(&mut checked.citations);
+                    for flag in checked.flags {
+                        if !published.flags.contains(&flag) {
+                            published.flags.push(flag);
+                        }
+                    }
+                }
+                if published.citations.len() > 512 {
+                    return Err(domain::error::AppError::ModelUnavailable {
+                        reason: "Too many citations in the response. Try a narrower question."
+                            .into(),
+                    });
+                }
+            }
         }
-        Ok(answer)
+        if published.outcome == Outcome::NotFound
+            && let Some(RecoveryClaims {
+                parts: [part],
+                new_sources,
+            }) = recovery
+            && let Some(answer) = self.recover_exact_lines(output, new_sources)?
+        {
+            if let Some(covered) = covered_parts.get_mut(*part) {
+                *covered = true;
+            }
+            published = answer;
+        }
+        if published.outcome == Outcome::NotFound
+            && !requested_difference
+            && expected_parts == 1
+            && recovery.is_none()
+            && let Some(question) = simple_question
+            && output.len() <= 512
+            && let Some(quote) = self.quantity_quote(question, &chat_markers(output))
+            && let Some(checked) = self.check_claim(&quote)?
+        {
+            return Ok((checked, Vec::new()));
+        }
+        incomplete |= expected_parts > 1 && covered_parts.contains(&false);
+        if recovery.is_none() && incomplete && published.outcome == Outcome::Answered {
+            published.text.push_str(INCOMPLETE_NOTICE);
+        }
+        let missing = if expected_parts > 1 {
+            covered_parts
+                .iter()
+                .enumerate()
+                .filter_map(|(index, covered)| (!covered).then_some(index))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok((published, missing))
+    }
+
+    // A repaired marker can point to an unrelated excerpt. Require lexical
+    // support before admitting prose that would otherwise have no citation.
+    fn repaired_prose_matches(&self, answer: &ValidatedAnswer) -> bool {
+        let [citation] = answer.citations.as_slice() else {
+            return false;
+        };
+        let Some(source) = self.resolve(&citation.marker) else {
+            return false;
+        };
+        if answer.text.len() > 1024 || source.text.len() > 32768 {
+            return false;
+        }
+        let prose = answer.text.to_ascii_lowercase();
+        let source = source.text.to_ascii_lowercase();
+        let words = source
+            .split(|ch: char| !ch.is_alphabetic())
+            .collect::<HashSet<_>>();
+        let significant = prose
+            .split(|ch: char| !ch.is_alphabetic())
+            .filter(|s| s.len() >= 4)
+            .collect::<HashSet<_>>();
+        if ["only", "never", "without"]
+            .iter()
+            .any(|word| significant.contains(word) && !words.contains(word))
+        {
+            return false;
+        }
+        let supported = significant.intersection(&words).count();
+        supported >= 2 && supported * 2 >= significant.len()
+    }
+
+    // Small readers sometimes put one source marker before a list of copied
+    // lines. Recover only independently checked source text in this case.
+    fn recover_exact_lines(
+        &self,
+        output: &str,
+        new_sources: &HashSet<PassageId>,
+    ) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
+        let cited = self.validate(output)?.citations;
+        let mut eligible = self.passages.iter().enumerate().filter(|(_, source)| {
+            new_sources.contains(&source.passage_id)
+                && cited
+                    .iter()
+                    .any(|citation| citation.passage_id == Some(source.passage_id))
+        });
+        let Some((index, source)) = eligible.next() else {
+            return Ok(None);
+        };
+        if eligible.next().is_some() {
+            return Ok(None);
+        }
+        let marker = format!("S{}", index + 1);
+        for line in output.lines().take(40) {
+            let line = line.trim().trim_start_matches("> ").trim_start();
+            let line = match answer_label(line) {
+                Some((label, rest))
+                    if label
+                        .strip_prefix("part ")
+                        .is_some_and(|part| part.parse::<usize>().is_ok()) =>
+                {
+                    rest.trim().trim_start_matches("> ").trim_start()
+                }
+                _ => line,
+            };
+            let line = line
+                .strip_prefix(&format!("[{marker}]"))
+                .unwrap_or(line)
+                .trim_start();
+            let line = line
+                .split_once(" [S")
+                .map_or(line, |(prefix, _)| prefix)
+                .trim_end();
+            let line = unescape_source(line);
+            if let Some(excerpt) = exact_source_line(&source.text, &line) {
+                let mut answer = self.validate(&format!("> {excerpt} [{marker}]"))?;
+                if let [citation] = answer.citations.as_mut_slice() {
+                    citation.quote = excerpt.chars().take(300).collect();
+                    return Ok(Some(answer));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn check_claim(&self, claim: &str) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
+        let quoted = claim.strip_prefix("> ").or_else(|| {
+            let end = trailing_citations(claim)?;
+            has_number(claim.get(..end)?).then_some(claim)
+        });
+        if let Some(quoted) = quoted {
+            let Some((quote, marker)) = quoted.rsplit_once(" [") else {
+                return Ok(None);
+            };
+            let Some(marker) = marker
+                .trim_end_matches(['.', '!', '?'])
+                .strip_suffix(']')
+                .filter(|id| is_numeric_marker(id))
+            else {
+                return Ok(None);
+            };
+            let unescaped = unescape_source(quote);
+            let Some(source) = self.resolve(marker).and_then(|passage| {
+                complete_quotation(&passage.text, quote)
+                    .or_else(|| complete_quotation(&passage.text, &unescaped))
+                    .or_else(|| {
+                        let punctuation = claim
+                            .chars()
+                            .next_back()
+                            .filter(|ch| matches!(ch, '.' | '!' | '?'))?;
+                        if claim.starts_with("> ") || unescaped.ends_with(['.', '!', '?']) {
+                            return None;
+                        }
+                        complete_quotation(&passage.text, &format!("{unescaped}{punctuation}"))
+                    })
+            }) else {
+                return Ok(None);
+            };
+            let mut checked = if claim.starts_with("> ") {
+                self.validate(claim)?
+            } else {
+                self.validate(&format!("> {source} [{marker}]"))?
+            };
+            if let [citation] = checked.citations.as_mut_slice() {
+                citation.quote = source.chars().take(300).collect();
+                return Ok(Some(checked));
+            }
+            return Ok(None);
+        }
+        let Some(prose) = trailing_citations(claim).and_then(|end| claim.get(..end)) else {
+            return Ok(None);
+        };
+        if !prose.chars().any(char::is_alphabetic) || has_number(prose) {
+            return Ok(None);
+        }
+        let mut checked = self.validate(claim)?;
+        let Some(end) = trailing_citations(&checked.text).filter(|_| !checked.citations.is_empty())
+        else {
+            return Ok(None);
+        };
+        if let Some((statement, markers)) = checked.text.split_at_checked(end)
+            && let Some(mark) = statement
+                .chars()
+                .next_back()
+                .filter(|ch| matches!(*ch, '.' | '!' | '?'))
+            && let Some(statement) = statement.strip_suffix(mark)
+        {
+            checked.text = format!(
+                "{} {}{mark}",
+                statement.trim_end(),
+                markers.trim().trim_end_matches(['.', '!', '?'])
+            );
+        }
+        Ok(Some(checked))
     }
 
     /// Validate the complete answer after joining the streamed deltas.
     pub fn validate(&self, output: &str) -> Result<ValidatedAnswer, domain::error::AppError> {
-        if output.trim() == "NOT_FOUND" {
+        if is_model_refusal(output) {
             return Ok(ValidatedAnswer::not_found());
         }
 
@@ -161,7 +512,417 @@ impl AnswerSources<'_> {
     }
 }
 
+fn unescape_source(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+fn exact_source_line<'a>(source: &'a str, line: &str) -> Option<&'a str> {
+    if line.len() > 300
+        || line.split_whitespace().take(6).count() < 6
+        || !line.ends_with(['.', '?', '!'])
+    {
+        return None;
+    }
+    source.match_indices(line).find_map(|(start, actual)| {
+        let prefix = source.get(..start)?;
+        let suffix = source.get(start + actual.len()..)?;
+        ((prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            && (suffix.is_empty() || suffix.starts_with(char::is_whitespace)))
+        .then_some(actual)
+    })
+}
+
+fn signals_evidence_gap(claim: &str) -> bool {
+    if claim.starts_with("> ") {
+        return false;
+    }
+    let lower = claim.to_ascii_lowercase();
+    [
+        "does not provide information",
+        "doesn't provide information",
+        "does not specify",
+        "doesn't specify",
+        "not mentioned in",
+        "not stated in",
+        "not specified in",
+        "cannot be determined from",
+        "could not be verified",
+        "insufficient evidence",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+fn answer_label(line: &str) -> Option<(String, &str)> {
+    let (heading, body) = line.split_once(':')?;
+    let label = heading
+        .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '*' | '_' | '#'))
+        .to_ascii_lowercase();
+    let body = if heading.trim_start().starts_with("**") {
+        body.strip_prefix("**").unwrap_or(body)
+    } else {
+        body
+    };
+    Some((label, body))
+}
+
+fn trailing_citations(claim: &str) -> Option<usize> {
+    let unpunctuated = claim.trim_end_matches(['.', '!', '?', '*']).trim_end();
+    let mut prose = unpunctuated;
+    while let Some((prefix, group)) = prose.rsplit_once('[') {
+        if !group
+            .strip_suffix(']')
+            .is_some_and(|ids| ids.split(',').map(str::trim).all(is_numeric_marker))
+        {
+            break;
+        }
+        prose = prefix.trim_end();
+    }
+    (prose.len() < unpunctuated.len()).then_some(prose.len())
+}
+
+fn has_number(prose: &str) -> bool {
+    prose.split('[').enumerate().any(|(index, part)| {
+        let text = if index > 0
+            && let Some((group, tail)) = part.split_once(']')
+            && group.split(',').map(str::trim).all(is_numeric_marker)
+        {
+            tail
+        } else {
+            part
+        };
+        text.chars().any(char::is_numeric)
+            || text.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "zero"
+                        | "one"
+                        | "two"
+                        | "three"
+                        | "four"
+                        | "five"
+                        | "six"
+                        | "seven"
+                        | "eight"
+                        | "nine"
+                        | "ten"
+                        | "eleven"
+                        | "twelve"
+                        | "thirteen"
+                        | "fourteen"
+                        | "fifteen"
+                        | "sixteen"
+                        | "seventeen"
+                        | "eighteen"
+                        | "nineteen"
+                        | "twenty"
+                        | "thirty"
+                        | "forty"
+                        | "fifty"
+                        | "sixty"
+                        | "seventy"
+                        | "eighty"
+                        | "ninety"
+                        | "percent"
+                        | "percentage"
+                        | "hundred"
+                        | "thousand"
+                        | "million"
+                        | "billion"
+                )
+            })
+    })
+}
+
+fn chat_claims(mut line: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        line = line.trim_start();
+        if line.is_empty() {
+            return None;
+        }
+        if line.starts_with("> ") {
+            return Some(std::mem::take(&mut line));
+        }
+        for (index, ch) in line.match_indices(['.', '!', '?']) {
+            let end = index + ch.len();
+            let (prose, after) = line.split_at_checked(end)?;
+            if !after.starts_with(char::is_whitespace) || abbreviation(prose) {
+                continue;
+            }
+            // Some models put citation markers after the sentence punctuation.
+            let mut tail = after.trim_start();
+            while let Some((ids, rest)) = tail.strip_prefix('[').and_then(|s| s.split_once(']')) {
+                if !ids.split(',').map(str::trim).all(is_numeric_marker) {
+                    break;
+                }
+                tail = rest.trim_start();
+            }
+            let (claim, rest) = line.split_at_checked(line.len() - tail.len())?;
+            line = rest;
+            return Some(claim.trim_end());
+        }
+        Some(std::mem::take(&mut line))
+    })
+}
+
+fn abbreviation(claim: &str) -> bool {
+    let word = claim.split_whitespace().next_back().unwrap_or_default();
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "e.g." | "i.e." | "vs." | "fig." | "al." | "dr." | "eq." | "no."
+    )
+}
+
+fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
+    if quote.len() > 2500 || quote.contains('\n') {
+        return None;
+    }
+    let first = quote.split_whitespace().next()?;
+    for (start, _) in source.match_indices(first).take(128) {
+        let before = &source[..start];
+        if !before.trim_end_matches([' ', '\t', '\r']).ends_with('\n')
+            && !before.trim_end().ends_with(['.', '?', '!'])
+            && !before.trim().is_empty()
+        {
+            continue;
+        }
+        let remainder = &source[start..];
+        let mut end = 0;
+        let matches = quote.split_whitespace().all(|expected| {
+            let rest = remainder[end..].trim_start();
+            let Some(word) = rest.split_whitespace().next() else {
+                return false;
+            };
+            end = remainder.len() - rest.len() + word.len();
+            expected == word
+        });
+        if !matches {
+            continue;
+        }
+        let actual = &remainder[..end];
+        let after = &remainder[end..];
+        if after.trim().is_empty()
+            || after
+                .trim_start_matches([' ', '\t', '\r'])
+                .starts_with('\n')
+            || (actual.ends_with(['.', '?', '!']) && after.starts_with(char::is_whitespace))
+        {
+            return Some(actual);
+        }
+    }
+    None
+}
+
 fn is_numeric_marker(id: &str) -> bool {
     id.strip_prefix('S')
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Only normalize complete source markers in buffered model replies. Never transform
+/// PDF text, numerical lists, link labels or arbitrary bracket contents.
+fn chat_markers(mut text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    while let Some((pos, start)) = text.match_indices(['[', '【']).next() {
+        let Some((prefix, rest)) = text.split_at_checked(pos) else {
+            break;
+        };
+        out.push_str(prefix);
+        let Some(body) = rest.strip_prefix(start) else {
+            break;
+        };
+        let close = if start == "[" { ']' } else { '】' };
+        // Limit lookahead even when a long reply contains unmatched brackets.
+        if let Some((group, tail)) = body
+            .split_at_checked(body.floor_char_boundary(96))
+            .and_then(|(window, _)| window.find(close))
+            .and_then(|i| body.split_at_checked(i))
+            && let Some(tail) = tail.strip_prefix(close)
+            && !tail.starts_with('(')
+            && group
+                .split(',')
+                .all(|s| is_numeric_marker(s.trim_matches([' ', '\t'])))
+        {
+            if !out.is_empty() && !out.ends_with(char::is_whitespace) {
+                out.push(' ');
+            }
+            out.push('[');
+            for (n, id) in group.split(',').enumerate() {
+                if n > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(id.trim());
+            }
+            out.push(']');
+            text = tail;
+        } else {
+            out.push_str(start);
+            text = body;
+        }
+    }
+    out.push_str(text);
+    out
+}
+
+#[cfg(test)]
+mod replay;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::ids::PaperId;
+    use search::hybrid::RetrievedPassage;
+
+    #[test]
+    fn grounding_quantity_recovery() -> Result<(), domain::error::AppError> {
+        let text = include_str!("../../../fixtures/grounding/quantity/sources/survey.md");
+        let hits = [RetrievedPassage {
+            passage_id: PassageId::new(8),
+            paper_id: PaperId::new(9),
+            paper_title: "Survey".into(),
+            year: None,
+            page_start: 3,
+            page_end: 3,
+            section: None,
+            text: text.into(),
+            char_start: 0,
+            char_end: 200,
+            score: 1.0,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        }];
+        let sources = AnswerSources::new(&hits);
+        let (answer, _) = sources.validate_chat(
+            "Answer: 3,857 adult volunteers【S1】.",
+            false,
+            1,
+            None,
+            Some("How many adult volunteers did the Cedar survey enroll?"),
+        )?;
+        assert_eq!(answer.outcome, Outcome::Answered);
+        let quote = "The Cedar survey enrolled 3857 adult volunteers from the northern district.";
+        assert_eq!(answer.text, format!("> {quote} [S1]"));
+        assert_eq!(answer.citations[0].quote, quote);
+        assert_eq!(answer.citations[0].passage_id, Some(PassageId::new(8)));
+        for (reply, question) in [
+            (
+                "Answer: 3857 adult volunteers [S1].",
+                "How many adult volunteers did the Juniper survey enroll?",
+            ),
+            (
+                "Answer: 3857 adult volunteers [S2].",
+                "How many adult volunteers did the Cedar survey enroll?",
+            ),
+            (
+                "Answer: 3857 adult volunteers [S1].",
+                "What percentage of adult volunteers did the Cedar survey enroll?",
+            ),
+            (
+                "Answer: 3857 adult volunteers [S1].",
+                "How many more adult volunteers did the Cedar survey enroll?",
+            ),
+            (
+                "Answer: 3857 adult volunteers [S1, S2].",
+                "How many adult volunteers did the Cedar survey enroll?",
+            ),
+        ] {
+            let (answer, _) = sources.validate_chat(reply, false, 1, None, Some(question))?;
+            assert_eq!(answer.outcome, Outcome::NotFound, "{reply} {question}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grounding_provider_marker_variants() -> Result<(), domain::error::AppError> {
+        let hits = [RetrievedPassage {
+            passage_id: PassageId::new(8),
+            paper_id: PaperId::new(9),
+            paper_title: "Survey".into(),
+            year: None,
+            page_start: 3,
+            page_end: 3,
+            section: None,
+            text: "Cedar survey.".into(),
+            char_start: 0,
+            char_end: 13,
+            score: 1.0,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        }];
+        let sources = AnswerSources::new(&hits);
+        for marker in ["【S1】", "[ S1 ]", "[S1]"] {
+            let (answer, _) =
+                sources.validate_chat(&format!("Cedar survey{marker}."), false, 1, None, None)?;
+            assert_eq!(answer.text, "Cedar survey [S1].");
+            assert_eq!(answer.citations.len(), 1);
+        }
+        for bad in [
+            "Cedar used image captions and dictionaries【S1】.",
+            "Cedar survey【S1】.\n> This alleged quotation does not exist.【S1】",
+            "Cedar survey【S99】.",
+            "Cedar survey [ S1 ](link).",
+            "NOT_FOUND【S1】",
+        ] {
+            let (answer, _) = sources.validate_chat(bad, false, 1, None, None)?;
+            assert_eq!(answer.outcome, Outcome::NotFound, "{bad}");
+        }
+        assert_eq!(
+            chat_markers("See [1, 2] and [S2](url)."),
+            "See [1, 2] and [S2](url)."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_numeric_claims_require_a_complete_verbatim_excerpt()
+    -> Result<(), domain::error::AppError> {
+        let sentence = "The survey included 530 participants across three regions.";
+        let passages = [RetrievedPassage {
+            passage_id: PassageId::new(1),
+            paper_id: PaperId::new(1),
+            paper_title: "Survey".into(),
+            year: None,
+            page_start: 2,
+            page_end: 2,
+            section: None,
+            text: format!("Study design\n\n{sentence} Interviews took place in spring."),
+            char_start: 0,
+            char_end: 103,
+            score: 1.0,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        }];
+        let evidence = AnswerSources::new(&passages);
+        let claim = "The survey included 530 participants across three regions";
+        let (accepted, _) =
+            evidence.validate_chat(&format!("Answer: {claim} [S1]."), false, 1, None, None)?;
+        assert_eq!(accepted.outcome, Outcome::Answered);
+        assert_eq!(
+            accepted
+                .citations
+                .first()
+                .map(|citation| citation.quote.as_str()),
+            Some(sentence)
+        );
+        for rejected in [
+            "The survey included 350 participants across three regions [S1].",
+            "530 participants [S1].",
+            "The survey included 530 participants across three regions [S2].",
+            "The survey included 350 participants across three regions [S1]. Missing: [S1]",
+        ] {
+            assert_eq!(
+                evidence
+                    .validate_chat(rejected, false, 1, None, None)?
+                    .0
+                    .outcome,
+                Outcome::NotFound
+            );
+        }
+        Ok(())
+    }
 }

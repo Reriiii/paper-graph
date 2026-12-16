@@ -73,7 +73,9 @@ pub async fn ask(
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
-        if let Some(model) = model {
+        if let Some(model) = model
+            && !service.settings.models.is_local()
+        {
             if !ASK_MODELS.iter().any(|option| option.id == model) {
                 return Err(AppError::validation(
                     "model",

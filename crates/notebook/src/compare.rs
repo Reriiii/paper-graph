@@ -109,7 +109,7 @@ impl AskService {
         let sources = AnswerSources::new(&hits);
         let context = CallContext {
             topic_id: Some(topic_id),
-            model: self.settings.models.answer_model.clone(),
+            model: self.settings.models.answer().to_owned(),
             operation: UsageOperation::Analysis,
         };
         // Distinguish same-titled papers by ID without interpolating metadata into instructions.

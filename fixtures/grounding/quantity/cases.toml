@@ -1,0 +1,10 @@
+[[case]]
+id = "quantity-supported"
+question = "How many adult volunteers did the Cedar survey enroll?"
+expect_cited = [{source = "survey.md", contains = "3857 adult volunteers"}]
+top_k = 1
+
+[[case]]
+id = "quantity-swapped"
+question = "How many adult volunteers did the Juniper survey enroll?"
+must_refuse = true

@@ -140,8 +140,20 @@ impl JobRepo {
     /// # Errors
     /// Returns an error if the insert or timestamp encoding fails.
     pub async fn enqueue_embedding_backfill(&self) -> Result<usize, StoreError> {
+        self.enqueue_model_backfill(None).await
+    }
+
+    /// Queues missing vectors in the selected model namespace.
+    ///
+    /// # Errors
+    /// Returns an error if queued work cannot be persisted.
+    pub async fn enqueue_model_backfill(
+        &self,
+        local_model: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        let model = local_model.map(str::to_owned);
         self.db
-            .call(|db| {
+            .call(move |db| {
                 Ok(db.execute(
                     "INSERT INTO job (paper_id, stage, status, updated_at)
                      SELECT paper.id, ?1, ?2, ?3 FROM paper
@@ -149,7 +161,11 @@ impl JobRepo {
                        AND EXISTS (
                            SELECT 1 FROM passage
                            WHERE passage.paper_id = paper.id
-                             AND passage.embedding IS NULL AND passage.in_references = 0
+                             AND passage.in_references = 0
+                             AND passage.section IS NOT ?7
+                             AND CASE WHEN ?6 IS NULL THEN passage.embedding IS NULL ELSE NOT EXISTS (
+                                 SELECT 1 FROM passage_local_vector WHERE passage_id = passage.id AND model = ?6
+                             ) END
                        )
                        AND NOT EXISTS (
                            SELECT 1 FROM job WHERE job.paper_id = paper.id
@@ -162,6 +178,8 @@ impl JobRepo {
                         timestamp::encode(OffsetDateTime::now_utc())?,
                         PaperStatus::Ready.as_str(),
                         JobStatus::Running.as_str(),
+                        model,
+                        domain::dto::IMAGE_REGION_SECTION,
                     ],
                 )?)
             })
@@ -206,6 +224,35 @@ impl JobRepo {
     /// or another error if the update or timestamp encoding fails.
     pub async fn finish(&self, id: JobId) -> Result<(), StoreError> {
         self.complete(id, JobStatus::Done, None).await
+    }
+
+    /// Queue the running job again after its worker saved partial progress.
+    ///
+    /// # Errors
+    /// Returns a store error if the running job cannot be updated.
+    pub async fn yield_after_progress(&self, id: JobId) -> Result<(), StoreError> {
+        self.complete(id, JobStatus::Queued, None).await
+    }
+
+    /// List interrupted extraction jobs so ingestion can check their OCR checkpoints.
+    ///
+    /// # Errors
+    /// Returns a store error if the rows cannot be read.
+    pub async fn running_extractions(&self) -> Result<Vec<Job>, StoreError> {
+        self.db
+            .call(|db| {
+                let mut statement = db.prepare(
+                    "SELECT id, paper_id, stage, status, attempts, last_error, updated_at
+                 FROM job WHERE stage = 'extract' AND status = 'running' ORDER BY id",
+                )?;
+                let mut rows = statement.query([])?;
+                let mut jobs = Vec::new();
+                while let Some(row) = rows.next()? {
+                    jobs.push(decode_job(row)?);
+                }
+                Ok(jobs)
+            })
+            .await
     }
 
     /// Marks a running job as failed and stores up to 1,000 Unicode characters of its reason.
@@ -453,6 +500,18 @@ mod tests {
             repo.claim_next().await?.map(|job| job.stage),
             Some(JobStage::Extract)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn yielding_progress_reclaims_the_same_extraction_job() -> Result<(), StoreError> {
+        let (_, repo) = setup().await?;
+        let id = repo.enqueue(PAPER, JobStage::Extract).await?;
+        assert_eq!(repo.claim_next().await?.map(|job| job.id), Some(id));
+        repo.yield_after_progress(id).await?;
+        let next = repo.claim_next().await?;
+        assert_eq!(next.map(|job| (job.id, job.attempts)), Some((id, 2)));
+        assert_eq!(repo.for_paper(PAPER).await?.len(), 1);
         Ok(())
     }
 

@@ -3,7 +3,7 @@
 
 use extract::{
     pdf::{ExtractError, Limits},
-    subprocess::{ChildCommand, extract_isolated, run_extract_child},
+    subprocess::{ChildCommand, extract_isolated, extract_with_scan_recovery, run_extract_child},
 };
 use std::{
     env,
@@ -17,6 +17,9 @@ use std::{
 fn child(mode: &str, path: &Path) -> ExitCode {
     match mode {
         "ok" => return run_extract_child(path, &Limits::default(), &mut io::stdout().lock()),
+        "sparse" => print!(
+            r#"{{"Ok":{{"page_count":2,"pages":[{{"number":1,"blocks":[{{"kind":"Body","text":"The original report includes textual evidence on its first page."}}]}},{{"number":2,"blocks":[]}}],"reference_start":null}}}}"#
+        ),
         "sleep" => {
             let lock = File::create(path).unwrap();
             lock.lock().unwrap();
@@ -50,17 +53,20 @@ fn child(mode: &str, path: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-async fn run(mode: &str, path: &Path) -> Result<usize, ExtractError> {
-    let cmd = ChildCommand {
+fn command(mode: &str) -> ChildCommand {
+    ChildCommand {
         program: env::current_exe().unwrap(),
         leading_args: vec!["--child".into(), mode.into()],
-    };
+    }
+}
+
+async fn run(mode: &str, path: &Path) -> Result<usize, ExtractError> {
     let mut limits = Limits::default();
     if mode == "flood" {
         limits.max_text_bytes = 1;
     }
     let timeout = Duration::from_secs(if mode == "sleep" { 1 } else { 10 });
-    extract_isolated(cmd, path, &limits, timeout)
+    extract_isolated(command(mode), path, &limits, timeout)
         .await
         .map(|doc| doc.pages.len())
 }
@@ -93,6 +99,25 @@ async fn main() -> ExitCode {
         success &= passed;
     };
     check("valid", run("ok", &valid).await == Ok(3));
+    let fallback = extract_with_scan_recovery(
+        command("sparse"),
+        Some(command("empty")),
+        &valid,
+        &Limits::default(),
+        Duration::from_secs(10),
+    )
+    .await;
+    check(
+        "failed scan retains native text",
+        fallback.is_ok_and(|doc| {
+            doc.pages.len() == 2
+                && doc.pages.first().is_some_and(|page| {
+                    page.blocks
+                        .first()
+                        .is_some_and(|block| block.text.contains("original report"))
+                })
+        }),
+    );
     check(
         "encrypted",
         run("ok", &root.join("encrypted.pdf")).await == Err(ExtractError::Encrypted),
