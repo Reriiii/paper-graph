@@ -158,6 +158,55 @@ pub struct Retriever {
 }
 
 impl Retriever {
+    /// Read the complete ordered text of one selected, ready paper for a local
+    /// operator. A partial scan cannot establish the size of a collection.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped read fails.
+    pub async fn ordered_body(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+    ) -> Result<Option<Vec<RetrievedPassage>>, StoreError> {
+        let [paper] = scope else { return Ok(None) };
+        let paper = paper.get();
+        self.db
+            .call(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT p.id,p.paper_id,b.title,b.year,p.page_start,p.page_end,
+                        p.section,p.text,p.char_start,p.char_end
+                 FROM passage p JOIN paper b ON b.id=p.paper_id
+                 JOIN topic_paper t ON t.paper_id=b.id
+                 WHERE t.topic_id=?1 AND b.id=?2 AND b.status='ready'
+                   AND p.in_references=0 AND p.section IS NOT ?3
+                 ORDER BY p.ordinal LIMIT 513",
+                )?;
+                let mut rows = statement.query(params![
+                    topic.get(),
+                    paper,
+                    domain::dto::IMAGE_REGION_SECTION
+                ])?;
+                let mut batch = Vec::new();
+                let mut remaining = 512 * 1024usize;
+                while let Some(row) = rows.next()? {
+                    if batch.len() >= 512 {
+                        return Ok(None);
+                    }
+                    for column in ["title", "section", "text"] {
+                        if let ValueRef::Text(value) = row.get_ref(column)? {
+                            let Some(next) = remaining.checked_sub(value.len()) else {
+                                return Ok(None);
+                            };
+                            remaining = next;
+                        }
+                    }
+                    batch.push(read_passage(row)?);
+                }
+                Ok((!batch.is_empty()).then_some(batch))
+            })
+            .await
+    }
+
     /// Resolve an image citation for the only ready source in the current selection.
     pub async fn image_region(
         &self,

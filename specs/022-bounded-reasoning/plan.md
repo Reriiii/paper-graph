@@ -51,3 +51,24 @@ results and refusal controls. Record limits of any measurements.
 ## Complexity tracking
 
 No native exceptions or additional services.
+
+## Extension plan
+
+Before research, the extension satisfies I–V with the existing Rust crates,
+storage, provider interfaces and offline test harness. Post-design review
+retains those boundaries and adds no native dependency or new service.
+
+1. Search reads ordered ready body passages for one authorized paper in one
+   SQLite statement. Cap the scan separately from prompt and citation limits.
+   A truncated scan cannot prove coverage. Rebuild only contiguous canonical
+   ranges with matching overlap. Never pass the reconstructed document to a model.
+2. In notebook use a shared closed-section reader for ordered contents and
+   labelled tables. Require both boundaries, verify every member and trace the
+   proof to original snippets. Keep deterministic results and source markers
+   separate until rendering. Include the checked value in benchmark diagnostics
+   only when the answer commits. Preserve unrelated question paths.
+3. Bound the turn in AskService. Apply local provider context limits before
+   generation and keep stable source numbering through recovery. Distinguish
+   resource exhaustion from missing evidence.
+4. Recheck original source identities transactionally. Test stale and mixed
+   sources. Evaluate held-out documents separately from inspected queries.

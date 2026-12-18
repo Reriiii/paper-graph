@@ -73,3 +73,37 @@ existing readers. The wider migration follows [Decision 001](../../docs/qa-archi
 - At most one additional search round by default and no widening of source scope.
 - Record offline regression results and keep previously inspected examples
   distinct from independent quality evidence.
+
+## Extension — closed sections and resource limits
+
+### US7 — Verify the coverage of a requested set (P1)
+
+A reader asks for the number or titles of numbered chapters. Identify the
+complete contents section in one selected source, including the closing
+boundary. Deduplicate overlapping passages by their canonical offsets. Refuse
+if an ordinal is missing or duplicated, a page is skipped, an endpoint is
+unknown, competing sections exist, or the evidence cannot be cited in full.
+
+### US8 — Read a labelled table (P1)
+
+A reader asks for a value, a list, a count, a total or an extremum in a named
+table. Require one complete table with stable headers, intact rows, exact
+keys and compatible units. Ties, ragged rows and conflicting labels must
+never silently lose records. Preserve input witnesses and publish a short
+result from the same verified operation as the explanation.
+
+### US9 — Keep the whole request bounded (P1)
+
+The user must get a terminal outcome when a provider hangs. Limit generation
+and recovery together. Account for instructions, history, output and evidence
+before local generation. Never remove a source after granting its marker to
+the model or let a retry widen the allowed selection.
+
+### US10 — Maintain source identity across reading and publication (P1)
+
+A source replacement or scope change during a turn invalidates dependent
+answers. Keep visual evidence attached to its source and preserve valid
+independent prose and cross-paper answers. No uploading sources to new services.
+
+Acceptance requires offline positive and negative fixtures, replay on
+inspected examples, separate generalization checks, and the engineering gates.
