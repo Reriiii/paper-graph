@@ -97,7 +97,8 @@ fn bibliography_end(doc: &ExtractedDocument) -> Option<(i64, (u32, usize), &str)
 /// Split a paper into overlapping passages with offsets into [`full_text`].
 ///
 /// A heading begins a new section and is itself searchable. The reference
-/// boundary also resets overlap, even without a heading.
+/// boundary also resets overlap, even without a heading. Keep two-page
+/// continuations but never cite an intervening page without prose.
 ///
 /// # Errors
 /// Returns [`ChunkError::InvalidPages`] for zero or decreasing page numbers,
@@ -112,6 +113,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
     let mut section = Section::default();
     let mut previous_page = 0;
     let mut previous_isolated = false;
+    let mut first_page = None;
     let reference_end = bibliography_end(doc).map(|(_, position, _)| position);
     for page in &doc.pages {
         if page.number == 0 || page.number < previous_page {
@@ -135,8 +137,20 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                 .as_ref()
                 .is_some_and(|start| position >= (start.page, start.block))
                 && reference_end.is_none_or(|end| position < end);
-            if heading || isolated || previous_isolated || section.reference != reference {
+            // Bound the span from the first page with text, not the last
+            // page visited. Image-only pages must not bridge two excerpts.
+            let beyond_pair = page
+                .number
+                .saturating_sub(*first_page.get_or_insert(page.number))
+                > 1;
+            if beyond_pair
+                || heading
+                || isolated
+                || previous_isolated
+                || section.reference != reference
+            {
                 batch.append(&section)?;
+                first_page = Some(page.number);
                 section.base += section.chars.len();
                 section.chars.clear();
                 section.reference = reference;
@@ -572,6 +586,33 @@ mod tests {
                 .zip(covered)
                 .all(|(c, seen)| seen || c.is_whitespace())
         );
+    }
+
+    #[test]
+    fn grounding_sparse_pages_do_not_invent_citation_coverage() -> Result<(), ChunkError> {
+        let doc = document(vec![
+            vec![block("Résumé", true), block("Alpha", false)],
+            vec![block("Beta", false)],
+            vec![block("Gamma", false)],
+            vec![],
+            vec![block("Delta", false)],
+        ]);
+        let cfg = ChunkConfig::default();
+        let passages = chunk(&doc, &cfg)?;
+        check(&doc, &cfg, &passages);
+        assert_eq!(
+            passages
+                .iter()
+                .map(|p| (p.page_start, p.page_end))
+                .collect::<Vec<_>>(),
+            [(1, 2), (3, 3), (5, 5)]
+        );
+        assert!(
+            passages
+                .iter()
+                .all(|p| p.section.as_deref() == Some("Résumé"))
+        );
+        Ok(())
     }
 
     #[test]
