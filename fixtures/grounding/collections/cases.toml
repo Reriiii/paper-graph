@@ -147,3 +147,24 @@ must_refuse = true
 id = "manual-repeat"
 question = "How many steps does it take to replace the cover?"
 must_refuse = true
+
+[[case]]
+id = "actions-count"
+question = "How many steps are needed for installing the battery?"
+expected_result = "4"
+expect_cited = [{source="actions.md",contains="3.Insert the battery."},{source="actions.md",contains="Removing the battery"}]
+
+[[case]]
+id = "actions-gap"
+question = "How many steps are needed to install the battery?"
+must_refuse = true
+
+[[case]]
+id = "actions-other"
+question = "How many steps are needed for installing the battery?"
+must_refuse = true
+
+[[case]]
+id = "manual-compact-gap"
+question = "How many steps are needed to replace the cover?"
+must_refuse = true

@@ -125,3 +125,6 @@ answer-format instruction cannot change which action is being counted.
 
 A standalone request for a count cannot be satisfied by a prose fragment
 naming an example after the proposed number has failed validation.
+
+A separately titled action can end at a sibling heading for the same
+object. Missing spaces after ordinals must not cause silent undercounts.

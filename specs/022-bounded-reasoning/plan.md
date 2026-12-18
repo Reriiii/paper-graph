@@ -88,3 +88,8 @@ services or dependencies, I–V still pass.
 
 For direct single-part count requests, require numeric evidence to survive
 validation before publishing prose. Exercise this on the answer-scope fixture.
+
+Extend US12 for headings on their own line. Recognize gerund requests
+and sibling headings with an identical object. Check every ordinal,
+including adjacent punctuation, and cite a literal excerpt for each.
+Refuse malformed steps, gaps and unknown boundaries. No new dependencies.

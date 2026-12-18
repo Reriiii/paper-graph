@@ -18,6 +18,8 @@ pub(crate) fn requested_action(question: &str) -> Option<Vec<String>> {
     let action = [
         "how many steps are needed to ",
         "how many steps are required to ",
+        "how many steps are needed for ",
+        "how many steps are required for ",
         "how many steps does it take to ",
     ]
     .iter()
@@ -158,7 +160,13 @@ fn complete_procedure<'a>(
     None
 }
 
-fn headings<'a>(text: &'a str, action: &[String]) -> impl Iterator<Item = (&'a str, &'a str)> {
+enum Start<'a> {
+    Inline(&'a str, &'a str),
+    Separate(&'a str, &'a str),
+    Titled,
+}
+
+fn headings<'a>(text: &'a str, action: &[String]) -> impl Iterator<Item = Start<'a>> {
     let label = format!("to {}:", action.join(" "));
     let inline = text.char_indices().filter_map(move |(i, c)| {
         if !matches!(c, 'T' | 't') {
@@ -170,11 +178,18 @@ fn headings<'a>(text: &'a str, action: &[String]) -> impl Iterator<Item = (&'a s
             return None;
         }
         let prefix = before.trim_end_matches([' ', '\t']);
-        (prefix.is_empty() || prefix.ends_with(['.', '!', '?', '\n'])).then_some((title, body))
+        (prefix.is_empty() || prefix.ends_with(['.', '!', '?', '\n']))
+            .then_some(Start::Inline(title, body))
     });
-    let standalone = text.split("\n\n").filter_map(|block| {
-        let (title, body) = title_and_steps(block.trim())?;
-        same_action(title, action).then_some((title, body))
+    let mut offset = 0;
+    let standalone = text.split_inclusive("\n\n").filter_map(move |block| {
+        offset += block.len();
+        let line = block.trim();
+        if line.len() <= 240 && same_action(line, action) {
+            return Some(Start::Separate(line, text.get(offset..)?));
+        }
+        let (title, _) = title_and_steps(line)?;
+        same_action(title, action).then_some(Start::Titled)
     });
     inline.chain(standalone)
 }
@@ -185,16 +200,44 @@ pub(crate) fn matches(text: &str, action: &[String]) -> bool {
 
 pub(crate) fn read<'a>(text: &'a str, action: &[String]) -> Option<(u8, Vec<&'a str>)> {
     let mut candidates = headings(text, action);
-    let (title, body) = candidates.next()?;
+    let first = candidates.next()?;
     if candidates.next().is_some() {
         return None;
     }
-    if !title.ends_with(':') || !title.get(..3)?.eq_ignore_ascii_case("to ") {
-        let found = complete_procedure(text, action, |header| {
-            text.lines().any(|line| line.trim() == header)
-        })?;
-        return Some((found.count, vec![found.quote]));
+    match first {
+        Start::Titled => {
+            let found = complete_procedure(text, action, |header| {
+                text.lines().any(|line| line.trim() == header)
+            })?;
+            Some((found.count, vec![found.quote]))
+        }
+        Start::Inline(title, body) => {
+            let (steps, close) = cross_reference(body)?;
+            labelled_steps(title, steps, close)
+        }
+        Start::Separate(title, body) => {
+            let (verb, object) = action.split_first()?;
+            let mut offset = 0;
+            for block in body.split_inclusive("\n\n") {
+                let line = block.trim();
+                if line.len() <= 240
+                    && line.starts_with(char::is_uppercase)
+                    && !line.contains(['.', '!', '?'])
+                    && let Some((other, target)) = action_words(line).split_first()
+                    && other.ends_with("ing")
+                    && other != verb
+                    && target == object
+                {
+                    return labelled_steps(title, body.get(..offset)?, line);
+                }
+                offset += block.len();
+            }
+            None
+        }
     }
+}
+
+fn cross_reference(body: &str) -> Option<(&str, &str)> {
     // A final cross-reference followed by a section heading closes the list.
     // An inline "See ..." alone could precede another step.
     let (steps, reference) = body.trim_start().split_once(" See ")?;
@@ -214,21 +257,55 @@ pub(crate) fn read<'a>(text: &'a str, action: &[String]) -> Option<(u8, Vec<&'a 
     {
         return None;
     }
-    let (count, _) = numbered_block(steps, 1)?;
-    let labels = steps
-        .split_whitespace()
-        .filter(|word| {
-            word.strip_suffix(['.', ')'])
-                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .count();
-    if !(2..=24).contains(&count) || labels != usize::from(count) {
+    Some((steps, reference.get(..=link.len())?))
+}
+
+// Check every marker, including "3.Turn" when extraction lost a space.
+// A quote includes the original label and the first instruction. Extra
+// explanation can span several paragraphs without becoming another step.
+fn labelled_steps<'a>(
+    title: &'a str,
+    steps: &'a str,
+    close: &'a str,
+) -> Option<(u8, Vec<&'a str>)> {
+    let steps = steps.trim();
+    if !steps.ends_with(['.', '!', '?']) {
         return None;
     }
     let mut proof = vec![title];
-    proof.extend(steps.split("\n\n").filter(|s| !s.trim().is_empty()));
-    proof.push(reference.get(..=link.len())?);
-    Some((count, proof))
+    let mut count = 0_u8;
+    for (at, ch) in steps.char_indices() {
+        if !ch.is_ascii_digit() {
+            continue;
+        }
+        let (prefix, rest) = steps.split_at(at);
+        if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) {
+            continue;
+        }
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let (label, tail) = rest.split_at_checked(digits)?;
+        let Some(after) = tail.strip_prefix(['.', ')']) else {
+            if prefix.is_empty() || prefix.trim_end().ends_with(['.', '!', '?']) {
+                return None;
+            }
+            continue;
+        };
+        let instruction = after.trim_start();
+        count = count.checked_add(1)?;
+        if count > 24
+            || label.parse::<u8>().ok()? != count
+            || !instruction.starts_with(char::is_uppercase)
+            || (count == 1 && at != 0)
+            || (at > 0 && !prefix.trim_end().ends_with(['.', '!', '?']))
+        {
+            return None;
+        }
+        let end = instruction.find(['.', '!', '?', '\n'])?;
+        let length = rest.len() - instruction.len() + end + 1;
+        proof.push(rest.get(..length)?.trim_end());
+    }
+    proof.push(close);
+    (count >= 2).then_some((count, proof))
 }
 
 #[cfg(test)]

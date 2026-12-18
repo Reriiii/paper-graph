@@ -241,7 +241,9 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
     };
     let rows = PassageRepo::new(corpus.db.clone());
     for case in cases.case {
-        let filename = if case.id.starts_with("manual-") {
+        let filename = if case.id.starts_with("actions-") {
+            "sources/actions.md"
+        } else if case.id.starts_with("manual-") {
             "sources/manual.md"
         } else if case.id.starts_with("table-native") {
             "sources/native.md"
@@ -252,6 +254,9 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
         };
         let raw = fs::read_to_string(dir.join(filename))?;
         let text = match case.id.as_str() {
+            "actions-gap" => raw.replace("3.Insert", "5.Insert"),
+            "actions-other" => raw.replace("Removing the battery", "Cleaning the case"),
+            "manual-compact-gap" => raw.replace("Close the lid.", "Close the lid. 5.Lock it."),
             "manual-gap" => raw.replace("2. Push", "4. Push"),
             "manual-open" => raw.split_once(" See ").ok_or("missing close")?.0.into(),
             "manual-repeat" => raw.repeat(2),
