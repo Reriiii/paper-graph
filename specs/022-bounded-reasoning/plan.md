@@ -72,3 +72,9 @@ retains those boundaries and adds no native dependency or new service.
    resource exhaustion from missing evidence.
 4. Recheck original source identities transactionally. Test stale and mixed
    sources. Evaluate held-out documents separately from inspected queries.
+
+For US11, route an implicit visual location only on a confirmed one-page scan.
+Reuse the existing two observations, original image worker and publication
+checks. Apply the generation deadline, prompt check and source identities to
+the structured comparison reader. Require complete literal statements for
+numeric cells. No new external calls or storage changes. I–V still pass.

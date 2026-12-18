@@ -107,3 +107,11 @@ independent prose and cross-paper answers. No uploading sources to new services.
 
 Acceptance requires offline positive and negative fixtures, replay on
 inspected examples, separate generalization checks, and the engineering gates.
+
+### US11 — Read a single scanned page and compare measured results (P1)
+
+When an image-only PDF has exactly one physical page and a configured local
+reader, resolve a direct visual question against its original page without
+guessing among pages. Keep the OCR guidance for ambiguous requests. For
+side-by-side comparisons, withhold measurements whose cited paper lacks
+the full statement. Keep independent verified cells and recheck their sources.

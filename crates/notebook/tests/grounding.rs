@@ -41,6 +41,34 @@ use store::{
 };
 use tokio::sync::mpsc;
 
+struct ReplacingImageVerifier(Db);
+
+impl notebook::visual::ImageVerifier for ReplacingImageVerifier {
+    fn verify<'a>(
+        &'a self,
+        paper: PaperId,
+        _page: u32,
+        _visual: PdfVisual,
+        _property: notebook::visual::VisualProperty,
+        _question: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            // Keep the placeholder, page and passage id while changing the PDF identity.
+            self.0
+                .call(move |db| {
+                    db.execute(
+                        "UPDATE paper SET content_hash=lower(hex(zeroblob(32))) WHERE id=?1",
+                        [paper.get()],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .ok()?;
+            Some("2".to_owned())
+        })
+    }
+}
+
 struct FixtureImageVerifier(PaperId);
 
 impl notebook::visual::ImageVerifier for FixtureImageVerifier {
@@ -667,6 +695,29 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         }
     }
     assert!(model.requests().is_empty());
+    let changed = AskService {
+        image_verifier: Some(Arc::new(ReplacingImageVerifier(corpus.db.clone()))),
+        ..service
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    changed
+        .run(corpus.topic, None, photo.into(), vec![paper], None, &tx)
+        .await?;
+    let mut ended = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Delta { text } => assert!(!text.contains("**2**"), "stale visual claim"),
+            AnswerEvent::Completed {
+                outcome, citations, ..
+            } => {
+                assert_eq!(outcome, Outcome::NotFound);
+                assert!(citations.is_empty());
+                ended = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(ended);
     Ok(())
 }
 

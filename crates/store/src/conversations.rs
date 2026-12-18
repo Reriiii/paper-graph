@@ -96,9 +96,80 @@ pub struct NewCitation {
     pub snapshot_quote: String,
 }
 
+/// Authorized papers and their original file identities at the start of a turn.
+/// Kept in memory only. An image label can survive replacement of the PDF.
+pub struct SourceSnapshot {
+    topic: TopicId,
+    scope: Vec<PaperId>,
+    identities: std::collections::HashMap<PaperId, SourceIdentity>,
+}
+
+#[derive(PartialEq)]
+struct SourceIdentity {
+    created: String,
+    updated: String,
+    digest: Option<String>,
+    stored: Option<String>,
+}
+
+fn source_identities(
+    db: &Connection,
+    topic: TopicId,
+    scope: &[PaperId],
+) -> Result<std::collections::HashMap<PaperId, SourceIdentity>, StoreError> {
+    let mut statement = db.prepare(
+        "SELECT p.id,p.created_at,p.updated_at,p.content_hash,f.stored_name
+         FROM topic_paper t JOIN paper p ON p.id=t.paper_id
+         LEFT JOIN paper_file f ON f.paper_id=p.id
+         WHERE t.topic_id=?1 AND p.status='ready'
+         AND (?2='[]' OR p.id IN (SELECT value FROM json_each(?2)))",
+    )?;
+    let rows = statement.query_map(params![topic.get(), encode_scope(scope)], |row| {
+        Ok((
+            PaperId::new(row.get(0)?),
+            SourceIdentity {
+                created: row.get(1)?,
+                updated: row.get(2)?,
+                digest: row.get(3)?,
+                stored: row.get(4)?,
+            },
+        ))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+impl SourceSnapshot {
+    fn valid(
+        &self,
+        db: &Connection,
+        topic: TopicId,
+        scope: &[PaperId],
+        citations: &[CitationView],
+    ) -> Result<bool, StoreError> {
+        if self.topic != topic || self.scope != scope {
+            return Ok(false);
+        }
+        let cited: Vec<_> = citations
+            .iter()
+            .filter_map(|c| c.paper_id)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if cited.is_empty() {
+            return Ok(citations.is_empty());
+        }
+        let current = source_identities(db, topic, &cited)?;
+        Ok(cited.iter().all(|id| {
+            self.identities
+                .get(id)
+                .is_some_and(|old| current.get(id) == Some(old))
+        }))
+    }
+}
+
 enum AnswerCitations {
     Snapshots(Vec<NewCitation>),
-    Current(Vec<CitationView>),
+    Current(SourceSnapshot, Vec<CitationView>),
 }
 
 /// A stored citation and its parent.
@@ -386,6 +457,28 @@ impl ConversationRepo {
         Ok(())
     }
 
+    /// Capture the authorized selection before retrieval or local image reading.
+    ///
+    /// # Errors
+    /// Returns a storage error if the topic evidence cannot be read.
+    pub async fn source_snapshot(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+    ) -> Result<SourceSnapshot, StoreError> {
+        let scope = scope.to_vec();
+        self.db
+            .call(move |db| {
+                let identities = source_identities(db, topic, &scope)?;
+                Ok(SourceSnapshot {
+                    topic,
+                    scope,
+                    identities,
+                })
+            })
+            .await
+    }
+
     /// Resolve an answer if all its evidence is still current and in its active scope.
     /// Returns false without changing the turn if the evidence became unavailable.
     ///
@@ -398,7 +491,7 @@ impl ConversationRepo {
         content: String,
         outcome: Outcome,
         flags: Vec<AnswerFlag>,
-        citations: Vec<CitationView>,
+        (snapshot, citations): (SourceSnapshot, Vec<CitationView>),
     ) -> Result<bool, StoreError> {
         self.finish(
             conversation,
@@ -406,7 +499,7 @@ impl ConversationRepo {
             content,
             outcome,
             flags,
-            AnswerCitations::Current(citations),
+            AnswerCitations::Current(snapshot, citations),
         )
         .await
     }
@@ -424,13 +517,18 @@ impl ConversationRepo {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let citations = match citations {
                 AnswerCitations::Snapshots(citations) => citations,
-                AnswerCitations::Current(citations) => {
+                AnswerCitations::Current(snapshot, citations) => {
                     let (topic, fixed) = tx.query_row(
                         "SELECT topic_id, scope_paper_ids IS NOT NULL FROM conversation WHERE id=?1",
                         [conversation.get()],
                         |row| Ok((TopicId::new(row.get(0)?), row.get::<_, bool>(1)?)),
                     )?;
                     let scope = if fixed { read_scope(&tx, conversation)? } else { Vec::new() };
+                    if fixed == snapshot.scope.is_empty()
+                        || !snapshot.valid(&tx, topic, &scope, &citations)?
+                    {
+                        return Ok(false);
+                    }
                     let mut snapshots = Vec::with_capacity(citations.len());
                     for citation in citations {
                         if (fixed && citation.paper_id.is_none_or(|paper| !scope.contains(&paper)))

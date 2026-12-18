@@ -463,6 +463,7 @@ impl AskService {
                 (id, scope)
             }
         };
+        let snapshot = repo.source_snapshot(topic, &scope).await?;
         repo.append_message(
             conversation_id,
             MessageRole::User,
@@ -503,7 +504,7 @@ impl AskService {
                         answer.text.clone(),
                         answer.outcome,
                         answer.flags.clone(),
-                        answer.citations.clone(),
+                        (snapshot, answer.citations.clone()),
                     )
                     .await?
                 {

@@ -48,5 +48,7 @@ US1 precedes general publication. US3 builds on US2. US4 can be checked independ
 - [x] T018 [US8] Bind table fields and checked operations to original source excerpts in crates/notebook/src/collection.
 - [x] T019 [US8] Export verified short values from the same result as chat in crates/notebook/examples/mmlong_eval.rs.
 - [x] T020 [US9] Bound turns and context usage in crates/notebook/src/ask.rs and crates/notebook/src/prompt.rs.
-- [ ] T021 [US10] Audit and enforce source identity at publication in crates/store/src/conversations.rs.
+- [x] T021 [US10] Audit and enforce source identity at publication in crates/store/src/conversations.rs.
 - [ ] T022 Record regression checks and evaluation in specs/022-bounded-reasoning/results.md.
+- [ ] T023 [US11] Resolve single-page image questions in crates/notebook/src/ask.rs with ambiguity tests.
+- [ ] T024 [US11] Require numerical evidence and bounded generation in crates/notebook/src/compare.rs.
