@@ -16,9 +16,69 @@ The run took 18 minutes 14 seconds including the regression check.
 Formatting and Clippy with warnings denied passed for the workspace,
 with additional Clippy runs for SSR and WASM. The suites overlap.
 The fixtures cover late evidence, ambiguous matches, invalid citations
-and contradictory quantities. These checks do not estimate the change
-in answer accuracy or citation quality on new papers. Keep the release
-gate closed pending the paired evaluation in the [plan](plan.md).
+and contradictory quantities.
+
+### Colab replay, 18 December 2026
+
+**Keep the release gate closed.** On the 36 evaluation papers the
+estimated change in visible reference spans was +5.88 percentage
+points. The paired 95% interval runs from −2.33 to +13.98 points.
+The change in supported answer quality remains unproven.
+
+Kaggle v6 fell back to CPU and timed out on model requests. I ran
+the [planned sample](plan.md) on a Colab T4 with llama.cpp b13304,
+Qwen2.5-7B-Instruct Q4_K_M (8,192 context, temperature 0, seed 22)
+and Qwen3-Embedding-0.6B Q8. The Rust adapter used loopback ports
+18421 and 18420. It called the benchmark service at `48d2576` with
+one paper per question. The first pass saved 164 of 165 records.
+Question `1ff0ffeb` returned an invalid response at the 1,024-token
+limit. Restarting the model servers and resuming only that question
+with the same settings completed the sample. The first 164 records
+matched the checkpoint. This retry was external to the application.
+
+| QASPER v0.3 sample | Answers published | Raw Answer F1 | Paragraph Evidence F1 | Visible span before → after | Gains / losses |
+|---|---:|---:|---:|---:|---:|
+| 12 diagnostic papers | 24/43 | 27.14 | 43.03 | 9/27 → 10/27 | 2 / 1 |
+| 36 evaluation papers | 72/122 | 27.75 | 34.75 | 25/85 → 30/85 | 8 / 3 |
+| Combined | 96/165 | 27.59 | 36.91 | 34/112 → 40/112 | 10 / 4 |
+
+F1 uses the service export with markers stripped, including explanatory
+text, and the best reference per metric. The Rust scorer reproduced
+29.46 and 48.04 on the archived 1,451-question run. These papers
+were in that prior evaluation. Treat the 36-paper split as a diagnostic
+for this revision. The score is for a subset and has no leaderboard rank.
+
+Replaying the stored drafts and passages at `48d2576` reproduced all 165
+answers, outcomes and ordered citation markers, passage IDs and quotes.
+There were no exclusions for mismatch. At `99c1985` the same 165 answers
+and all 228 source links survived. The validator changed 85 excerpts
+across 56 questions. Each quote was a literal substring of the cited
+passage of at most 300 characters. Numeric recovery changed zero answers.
+
+The visible span check counts questions with a complete reference span
+in any displayed quote, including refusals in the eligible denominator.
+The interval uses 10,000 document bootstrap draws with seed 22. In
+`97708d93` the new quote exposes the metric list. The three evaluation
+losses show how matching the draft can hide an important qualification.
+In `71413505` a hash table description displaces the single linear scan.
+In `7380e62e` an embedding detail displaces the two-layer LSTM architecture.
+In `c59d6793` the excerpt loses context about the funny-tweet model.
+
+**Where answers are lost.** In the evaluation split annotators unanimously
+marked 102 questions answerable. The service declined 37. Of those,
+16 drafts began with a missing-evidence or refusal label and 21 other
+drafts failed validation. All five unanimously unanswerable cases were
+declined. The remaining 15 had mixed annotations. Among 76 unanimously
+answerable questions with eligible extractive spans, 69 had a reference
+span somewhere in the retrieved passages. Fourteen declined questions
+had a matching span in both the sources and the draft. Review these for
+correct attribution and completeness before relaxing any checks. Span
+overlap alone cannot show that a claim is supported.
+
+The local Colab notebook, predictions and logs are under the ignored
+`data/benchmarks/022-eval/colab/` directory. The SHA-256 of the completed
+`predictions.jsonl` is
+`19e1bc972c59ad95d2bbba9d7bbcbf473e7fd489819be8f130725e81d97eee84`.
 
 ## Extension evaluation
 
