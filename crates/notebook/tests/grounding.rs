@@ -161,6 +161,34 @@ async fn grounding_recovers_one_distant_operand_without_losing_the_first()
             assert!(citations.is_empty());
         }
     }
+    // A complete-looking first batch must not hide contradictory evidence.
+    rows.replace_for_paper(
+        paper,
+        vec![
+            row(
+                0,
+                &format!("{query}\nCedar accuracy: 91%\nMaple accuracy: 84%"),
+            ),
+            row(1, &format!("{query}\n{query}")),
+            row(2, "Maple accuracy: 57%"),
+            row(3, "Cedar accuracy: 70%"),
+        ],
+    )
+    .await?;
+    let (tx, mut rx) = mpsc::channel(16);
+    let attempts = service
+        .run_benchmark(corpus.topic, query.into(), paper, &tx)
+        .await?;
+    let mut outcome = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AnswerEvent::Completed {
+            outcome: status, ..
+        } = event
+        {
+            outcome = Some(status);
+        }
+    }
+    assert_eq!(outcome, Some(Outcome::NotFound), "{attempts:?}");
     assert!(model.requests().is_empty());
     Ok(())
 }

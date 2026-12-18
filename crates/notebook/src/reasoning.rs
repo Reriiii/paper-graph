@@ -235,9 +235,32 @@ impl<'a> RatePlan<'a> {
         Some((excerpt, rate))
     }
 
+    /// A ranked batch may hide a contradictory observation. Require a
+    /// complete, bounded literal lookup and the same witnesses in its scope.
+    pub(crate) fn confirmed(
+        &self,
+        answer: &ValidatedAnswer,
+        candidates: &[RetrievedPassage],
+    ) -> bool {
+        let all = AnswerSources::new(candidates);
+        all.passages.len() == candidates.len()
+            && answer.citations.len() == 2
+            && answer.citations.iter().all(|citation| {
+                candidates.iter().any(|hit| {
+                    Some(hit.passage_id) == citation.passage_id
+                        && hit.text.contains(&citation.quote)
+                })
+            })
+            && self
+                .labels
+                .iter()
+                .all(|label| matches!(self.witness(&all, label), Ok(Some(_))))
+    }
+
     /// Preserve existing marker positions. Only replace distractors, never
     /// drop a competing observation or a known witness to fit the prompt.
     pub(crate) fn expand(
+        &self,
         sources: &AnswerSources<'_>,
         candidates: Vec<RetrievedPassage>,
         limit: usize,
@@ -251,7 +274,10 @@ impl<'a> RatePlan<'a> {
             .iter()
             .enumerate()
             .filter_map(|(index, old)| {
-                (!candidates.iter().any(|p| p.passage_id == old.passage_id)).then_some(index)
+                let text = old.text.to_ascii_lowercase();
+                (!self.labels.iter().any(|label| text.contains(label))
+                    && !candidates.iter().any(|p| p.passage_id == old.passage_id))
+                .then_some(index)
             })
             .collect::<Vec<_>>();
         let mut changed = false;

@@ -787,6 +787,7 @@ impl AskService {
             && checks.compared.is_none())
         .then(|| RatePlan::parse(&normalized))
         .flatten();
+        let mut checked_candidates = false;
         let mut budget = TurnBudget::new(self.settings.retrieval.max_recovery_rounds);
         let mut first_partial: Option<PartialAnswer> = None;
         loop {
@@ -808,18 +809,30 @@ impl AskService {
                     },
                 )
                 .await?;
-                let decision = plan.evaluate(&sources)?;
+                let mut decision = plan.evaluate(&sources)?;
+                if !checked_candidates && let Decision::Answer(answer) = &decision {
+                    let candidates = retriever
+                        .operand_candidates(topic, scope, plan.labels)
+                        .await?;
+                    if !candidates
+                        .as_deref()
+                        .is_some_and(|all| plan.confirmed(answer, all))
+                    {
+                        decision = Decision::Conflict;
+                    }
+                }
                 if matches!(decision, Decision::Missing)
                     && budget.take(Gap::MissingOperand)
                     && let Some(candidates) = retriever
                         .operand_candidates(topic, scope, plan.labels)
                         .await?
-                    && let Some(passages) = RatePlan::expand(
+                    && let Some(passages) = plan.expand(
                         &sources,
                         candidates,
                         RetrievalConfig::from(self.settings.as_ref()).top_n.min(10),
                     )
                 {
+                    checked_candidates = true;
                     output.record(&sources, AttemptReason::MissingOperand, None);
                     if let Some(result) = &mut retrieval {
                         let degraded =
