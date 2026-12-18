@@ -45,6 +45,12 @@ fn availability(ok: bool) -> &'static str {
 
 #[component]
 fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
+    let nvidia = initial.models.is_nvidia();
+    let has_key = if nvidia {
+        initial.nvidia_key_configured
+    } else {
+        initial.openai_key_configured
+    };
     let local_port = initial
         .models
         .is_local()
@@ -93,18 +99,21 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
             <p>"Switch providers in " <code>"paper-graph.toml"</code> " and restart Paper Graph."</p>
             <p class="providers">
                 {local_port.map_or_else(
-                    || view! { <span class:available=initial.openai_key_configured>"OpenAI key "{presence(initial.openai_key_configured)}</span> }.into_any(),
+                    || view! { <span class:available=has_key>{if nvidia{"NVIDIA key "}else{"OpenAI key "}}{presence(has_key)}</span> }.into_any(),
                     |port| view! { <span>"Local llama.cpp on port "{port.to_string()}</span> }.into_any(),
                 )}
                 <span class:available=initial.openalex_key_configured>"OpenAlex key "{presence(initial.openalex_key_configured)}</span>
             </p>
-            {(local_port.is_none() && !initial.openai_key_configured).then(|| view! {
+            {(local_port.is_none() && !has_key).then(|| view! {
                 <p id="openai-setup" tabindex="-1">
-                    "Set " <code>"OPENAI_API_KEY"</code> " in the " <code>".env"</code>
+                    "Set " <code>{if nvidia{"NVIDIA_API_KEY"}else{"OPENAI_API_KEY"}}</code> " in the " <code>".env"</code>
                     " file in the folder where you start Paper Graph, then restart the app."
                 </p>
             })}
-            {if local_port.is_some() {
+            {if nvidia {
+                view!{<p>"Reader and reviewer · "{initial.models.nvidia_model.id()}</p><p>"Nemotron 3.5 Embed 8B (512 dimensions) · Rerank 8B"</p>
+                <p>"NVIDIA receives text for indexing and answering. Configure prices in paper-graph.toml for spending estimates."</p>}.into_any()
+            }else if local_port.is_some() {
                 let retrieval = local_embedding.map_or_else(
                     || "Keyword retrieval".to_owned(),
                     |model| format!("Hybrid retrieval · {model}"),
@@ -119,10 +128,12 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                 Err(e)=>e.to_string()
             })}</p>
             <form on:submit=move |ev|{ev.prevent_default();save.dispatch(());}>
-                {local_port.is_none().then(|| view! {
+                {(local_port.is_none() && !nvidia).then(|| view! {
                     <label>"Answer model"<input required prop:value=move ||answer.get() on:input=move |ev|answer.set(event_target_value(&ev))/></label>
                     <label>"Utility model"<input required prop:value=move ||utility.get() on:input=move |ev|utility.set(event_target_value(&ev))/></label>
                     <p>"Set prices for new models in paper-graph.toml and restart before selecting them here."</p>
+                })}
+                {local_port.is_none().then(|| view! {
                     <label>"Monthly limit in USD (0 for unlimited)"<input required type="number" min=0 step="any" prop:value=move ||limit.get() on:input=move |ev|limit.set(event_target_value(&ev))/></label>
                 })}
                 <label>"Similar neighbors per paper"<input required type="number" min=1 step=1 prop:value=move ||neighbors.get() on:input=move |ev|neighbors.set(event_target_value(&ev))/></label>

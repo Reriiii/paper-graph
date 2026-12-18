@@ -1,0 +1,460 @@
+//! Public QASPER diagnostic. Only explicit NVIDIA modes send inputs off machine.
+use domain::settings::Settings;
+use domain::{
+    dto::AnswerEvent,
+    enums::{MetadataSource, Outcome, PaperStatus},
+    ids::TopicId,
+    values::TopicName,
+};
+use extract::pdf::{BlockKind, ExtractedDocument, ExtractedPage, TextBlock};
+use ingest::{
+    chunk::{ChunkConfig, chunk},
+    embed::{EmbedConfig, embed_paper_local},
+};
+use llm::{
+    local::LocalLlama,
+    nvidia::Nvidia,
+    traits::{Embedder, LanguageModel},
+};
+use notebook::{agent::AgentOptions, ask::AskService};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    error::Error,
+    fs,
+    io::Write,
+    num::NonZeroU16,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use store::{
+    db::Db,
+    papers::{NewPaper, PaperRepo},
+    passages::PassageRepo,
+    topics::TopicRepo,
+};
+use tokio::sync::mpsc;
+
+type RunError = Box<dyn Error + Send + Sync>;
+
+#[derive(Deserialize)]
+struct Article {
+    title: String,
+    #[serde(rename = "abstract")]
+    summary: String,
+    full_text: Vec<Section>,
+    #[serde(default)]
+    figures_and_tables: Vec<Figure>,
+    qas: Vec<Question>,
+}
+#[derive(Deserialize)]
+struct Figure {
+    file: String,
+    caption: String,
+}
+
+// Public evaluation only. Accept reviewed transcripts from a trusted
+// directory keyed by the paper and original QASPER table image.
+fn add_tables(paper: &str, article: &mut Article) -> Result<(), RunError> {
+    if !paper.bytes().all(|c| c.is_ascii_digit() || c == b'.') || paper.starts_with('.') {
+        return Err("invalid paper id".into());
+    }
+    let root = PathBuf::from("data/benchmarks/024-eval/test_figures_and_tables").join(paper);
+    let before = article.full_text.len();
+    for figure in &article.figures_and_tables {
+        if !figure.file.contains("-Table")
+            || !figure.file.ends_with(".png")
+            || !figure
+                .file
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+        {
+            continue;
+        }
+        let path = root.join(format!("{}.txt", figure.file));
+        if !path.try_exists()? {
+            continue;
+        }
+        if fs::symlink_metadata(&path)?.file_type().is_symlink()
+            || fs::metadata(&path)?.len() > 64 * 1024
+        {
+            return Err("invalid table transcript".into());
+        }
+        let transcript = fs::read_to_string(path)?;
+        if transcript.trim().is_empty() {
+            return Err("empty table transcript".into());
+        }
+        eprintln!("Adding table {}", figure.file);
+        article.full_text.push(Section {
+            section_name: Some(figure.caption.clone()),
+            paragraphs: vec![format!("{}\n{}", figure.caption, transcript.trim())],
+        });
+    }
+    if article.full_text.len() == before {
+        return Err("no reviewed table transcripts for this paper".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Section {
+    section_name: Option<String>,
+    paragraphs: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Question {
+    question_id: String,
+    question: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Prediction {
+    question_id: String,
+    predicted_answer: String,
+    predicted_evidence: Vec<String>,
+    raw_answer: String,
+    outcome: Outcome,
+    trace: serde_json::Value,
+}
+
+fn strip_markers(mut text: &str) -> String {
+    let mut clean = String::new();
+    while let Some((before, after)) = text.split_once("[S") {
+        clean.push_str(before);
+        if let Some((number, rest)) = after.split_once(']')
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            text = rest;
+        } else {
+            clean.push_str("[S");
+            text = after;
+        }
+    }
+    clean.push_str(text);
+    clean
+}
+
+async fn run_paper(
+    service: AskService,
+    topic: TopicId,
+    article: Article,
+    output: &mut fs::File,
+    deadline: Instant,
+) -> Result<usize, RunError> {
+    let papers = PaperRepo::new(service.db.clone());
+    let passages = PassageRepo::new(service.db.clone());
+    let id = papers
+        .insert(NewPaper::new(
+            article.title,
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    TopicRepo::new(service.db.clone())
+        .add_paper(topic, id)
+        .await?;
+    let mut blocks = Vec::new();
+    let mut index = Vec::new();
+    let mut offset = 0;
+    let sections = std::iter::once(Section {
+        section_name: Some("Abstract".into()),
+        paragraphs: vec![article.summary],
+    })
+    .chain(article.full_text);
+    for section in sections {
+        let heading = section.section_name.as_deref().unwrap_or_default().trim();
+        if !heading.is_empty() {
+            blocks.push(TextBlock {
+                text: heading.into(),
+                kind: BlockKind::Heading { level: 1 },
+            });
+            offset += i64::try_from(heading.chars().count())? + 2;
+        }
+        for paragraph in section.paragraphs {
+            let text = paragraph.trim();
+            if !text.is_empty() {
+                blocks.push(TextBlock {
+                    text: text.into(),
+                    kind: BlockKind::Body,
+                });
+                let end = offset + i64::try_from(text.chars().count())?;
+                let label = article
+                    .figures_and_tables
+                    .iter()
+                    .find(|fig| fig.caption == heading && text.starts_with(&format!("{heading}\n")))
+                    .map_or(paragraph, |fig| format!("FLOAT SELECTED: {}", fig.caption));
+                index.push((offset, end, label));
+                offset = end + 2;
+            }
+        }
+    }
+    let doc = ExtractedDocument {
+        info: Default::default(),
+        page_count: 1,
+        pages: vec![ExtractedPage { number: 1, blocks }],
+        reference_start: None,
+    };
+    passages
+        .replace_for_paper(id, chunk(&doc, &ChunkConfig::default())?)
+        .await?;
+    embed_paper_local(
+        service.embedder.as_ref(),
+        &passages,
+        id,
+        &EmbedConfig {
+            model: service
+                .settings
+                .models
+                .local_vector_model()
+                .ok_or("missing vector model")?
+                .to_owned(),
+        },
+    )
+    .await?;
+    papers.set_status(id, PaperStatus::Ready, None).await?;
+
+    let mut count = 0;
+    for question in article.qas {
+        if Instant::now() >= deadline {
+            return Err("session deadline reached".into());
+        }
+        let started = Instant::now();
+        eprintln!("question {} started", question.question_id);
+        let result: Result<Prediction, RunError> = async {
+            let (tx, mut rx) = mpsc::channel(64);
+            let options = AgentOptions {
+                deadline,
+                reviewer: None,
+                progress: |stage| eprintln!("  {stage}"),
+            };
+            let (run, (raw_answer, finished)) = tokio::join!(
+                async {
+                    let result = service
+                        .run_agentic(topic, question.question.clone(), vec![id], options, &tx)
+                        .await;
+                    drop(tx);
+                    result
+                },
+                async {
+                    let mut raw = String::new();
+                    let mut finished = None;
+                    while let Some(event) = rx.recv().await {
+                        match event {
+                            AnswerEvent::Delta { text } => raw.push_str(&text),
+                            AnswerEvent::Completed {
+                                outcome, citations, ..
+                            } => finished = Some((outcome, citations)),
+                            _ => {}
+                        }
+                    }
+                    (raw, finished)
+                }
+            );
+            run?;
+            let (outcome, citations) = finished.ok_or("missing completion")?;
+            let predicted_answer = match outcome {
+                Outcome::Answered => strip_markers(&raw_answer).trim().to_owned(),
+                Outcome::NotFound => "Unanswerable".into(),
+                other => return Err(format!("unexpected answer outcome {other:?}").into()),
+            };
+            let mut evidence = BTreeSet::new();
+            for citation in &citations {
+                if let Some(passage_id) = citation.passage_id {
+                    let passage = passages.get(passage_id).await?;
+                    for (start, end, paragraph) in &index {
+                        let overlap =
+                            (*end).min(passage.char_end) - (*start).max(passage.char_start);
+                        if overlap > 0
+                            && 2 * overlap
+                                >= (end - start).min(passage.char_end - passage.char_start)
+                        {
+                            evidence.insert(paragraph.clone());
+                        }
+                    }
+                }
+            }
+            Ok(Prediction {
+                question_id: question.question_id.clone(),
+                predicted_answer,
+                predicted_evidence: evidence.into_iter().collect(),
+                raw_answer,
+                outcome,
+                trace: serde_json::json!({"elapsed_ms":started.elapsed().as_millis(), "question":question.question,"citations":citations}),
+            })
+        }
+        .await;
+        match result {
+            Ok(prediction) => {
+                writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
+                count += 1;
+                output.flush()?;
+                eprintln!(
+                    "Saved prediction {} in {:?}",
+                    prediction.question_id,
+                    started.elapsed()
+                );
+            }
+            Err(error) => eprintln!("question {} failed: {error}", question.question_id),
+        }
+    }
+    Ok(count)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), RunError> {
+    let root = PathBuf::from("data/benchmarks/qasper");
+    let mut args = std::env::args().skip(1);
+    let offset: usize = args.next().ok_or("missing paper offset")?.parse()?;
+    let limit: usize = args.next().ok_or("missing paper count")?.parse()?;
+    let seconds: u64 = args
+        .next()
+        .ok_or("missing remaining session seconds")?
+        .parse()?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .ok_or("invalid deadline")?;
+    let mode = args.next();
+    let super_model = matches!(
+        mode.as_deref(),
+        Some("nvidia-super" | "nvidia-super-tables")
+    );
+    let (nvidia, tables) = match mode.as_deref() {
+        Some("nvidia" | "nvidia-super") => (true, false),
+        Some("nvidia-tables" | "nvidia-super-tables") => (true, true),
+        None => (false, false),
+        _ => return Err("expected nvidia or nvidia-super with optional -tables suffix".into()),
+    };
+    let selected = args.next();
+    if selected
+        .as_ref()
+        .is_some_and(|id| !tables || id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        || args.next().is_some()
+    {
+        return Err("only table probes accept one full question ID".into());
+    }
+    let path = if nvidia {
+        let dir = PathBuf::from("data/benchmarks/024-eval");
+        fs::create_dir_all(&dir)?;
+        let prefix = match (super_model, tables) {
+            (true, true) => "super-tables",
+            (true, false) => "super",
+            (false, true) => "tables",
+            (false, false) => "ultra",
+        };
+        let suffix = selected
+            .as_ref()
+            .map_or_else(String::new, |id| format!("-{id}"));
+        dir.join(format!("{prefix}-{offset}-{limit}{suffix}.jsonl"))
+    } else {
+        root.join(format!("agent-{offset}-{limit}.jsonl"))
+    };
+    let articles: BTreeMap<String, Article> = serde_json::from_reader(std::io::BufReader::new(
+        fs::File::open(root.join("qasper-test-v0.3.json"))?,
+    ))?;
+    let mut articles = articles
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .collect::<BTreeMap<_, _>>();
+    if articles.len() != limit {
+        return Err("not enough papers".into());
+    }
+    if let Some(id) = selected {
+        for article in articles.values_mut() {
+            article.qas.retain(|q| q.question_id == id);
+        }
+        if articles.values().filter(|a| !a.qas.is_empty()).count() != 1 {
+            return Err("unknown table probe".into());
+        }
+    }
+    let total: usize = articles.values().map(|paper| paper.qas.len()).sum();
+    let mut prior = HashSet::new();
+    if path.exists() {
+        let ids: HashSet<_> = articles
+            .values()
+            .flat_map(|paper| paper.qas.iter().map(|q| q.question_id.as_str()))
+            .collect();
+        for line in fs::read_to_string(&path)?.lines() {
+            let row = serde_json::from_str::<Prediction>(line)?;
+            if !ids.contains(row.question_id.as_str()) || !prior.insert(row.question_id) {
+                return Err("foreign or duplicate checkpoint".into());
+            }
+        }
+    }
+    for article in articles.values_mut() {
+        article
+            .qas
+            .retain(|question| !prior.contains(&question.question_id));
+    }
+    let mut settings = Settings::default();
+    if super_model {
+        settings.models.nvidia_model = domain::settings::NvidiaModel::Super;
+    }
+    settings.models.provider = if nvidia {
+        domain::settings::ModelProvider::Nvidia
+    } else {
+        domain::settings::ModelProvider::LlamaCpp
+    };
+    let model_port = NonZeroU16::new(18421).ok_or("invalid model port")?;
+    settings.models.local_port = model_port;
+    let embedding_port = NonZeroU16::new(18420).ok_or("invalid benchmark embedding port")?;
+    settings.models.local_embedding_port = Some(embedding_port);
+    settings.models.local_model = "qwen2.5-7b-instruct-q4-k-m".to_owned();
+    settings.models.local_embedding_model = "qwen3-embedding-0.6b-q8".to_owned();
+    let db = Db::open_in_memory()?;
+    let settings = Arc::new(settings);
+    let topic = TopicRepo::new(db.clone())
+        .create(
+            TopicName::new(&format!(
+                "QASPER test {}",
+                time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+            ))?,
+            None,
+        )
+        .await?;
+    let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) = if nvidia {
+        let client = Arc::new(Nvidia::new(Some(&std::env::var("NVIDIA_API_KEY")?))?);
+        (client.clone(), client)
+    } else {
+        (
+            Arc::new(LocalLlama::new(model_port)?),
+            Arc::new(LocalLlama::new(embedding_port)?),
+        )
+    };
+    let service = AskService {
+        db,
+        settings,
+        model,
+        embedder,
+        key_configured: true,
+        image_verifier: None,
+    };
+    let mut output = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let mut complete = prior.len();
+    eprintln!("Scorable predictions: {complete}/{total}");
+    for (id, mut article) in articles {
+        if article.qas.is_empty() {
+            continue;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        if tables {
+            add_tables(&id, &mut article)?;
+        }
+        eprintln!("Indexing {id}");
+        match run_paper(service.clone(), topic, article, &mut output, deadline).await {
+            Ok(count) => complete += count,
+            Err(error) => eprintln!("paper {id} failed: {error}"),
+        }
+        eprintln!("Scorable predictions: {complete}/{total}");
+    }
+    if complete == 0 || complete != total {
+        return Err(format!("Incomplete predictions: {complete}/{total}").into());
+    }
+    Ok(())
+}

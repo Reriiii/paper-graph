@@ -79,6 +79,35 @@ impl<'a> AnswerSources<'a> {
         }
     }
 
+    /// Keep the original marker prefix intact. When there is no room left
+    /// for recovery or for a required paper, keep the initial answer instead.
+    pub(crate) async fn fit(
+        &mut self,
+        model: &dyn llm::traits::LanguageModel,
+        request: &mut GenerationRequest,
+        mut history: &[InputMessage],
+        question: &str,
+        pinned: bool,
+    ) -> bool {
+        while !model.fits_prompt(request).await {
+            if !history.is_empty() {
+                history = history.get(2..).unwrap_or_default();
+            } else {
+                let Some((last, rest)) = self.passages.split_last() else {
+                    return false;
+                };
+                if pinned || !rest.iter().any(|row| row.paper_id == last.paper_id) {
+                    return false;
+                }
+                self.passages = rest;
+            }
+            request.input = self
+                .request(request.context.clone(), history, question)
+                .input;
+        }
+        true
+    }
+
     /// Source previews for the stream before any model output arrives.
     pub fn previews(&self) -> Vec<SourceRef> {
         self.passages
@@ -144,5 +173,81 @@ fn escaped_char(ch: char) -> Option<&'static str> {
         '>' => Some("&gt;"),
         '"' => Some("&quot;"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::{
+        enums::UsageOperation,
+        ids::{PaperId, PassageId},
+    };
+    use llm::stub::StubLanguageModel;
+
+    #[tokio::test]
+    async fn fitting_preserves_instructions_and_never_drops_a_required_paper() {
+        let row = |paper, id, text| RetrievedPassage {
+            paper_id: PaperId::new(paper),
+            passage_id: PassageId::new(id),
+            text,
+            paper_title: "Fixture".into(),
+            year: None,
+            page_start: 1,
+            page_end: 1,
+            section: None,
+            char_start: 0,
+            char_end: 1,
+            score: 0.0,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        };
+        let model = StubLanguageModel::new();
+        for (paper, pinned, expected) in [(1, false, true), (1, true, false), (2, false, false)] {
+            let rows = [
+                row(1, 1, "First".into()),
+                row(paper, 2, "x".repeat(100_000)),
+            ];
+            let mut sources = AnswerSources::new(&rows);
+            let history = [
+                InputMessage::User("earlier".into()),
+                InputMessage::Assistant("obsolete".into()),
+            ];
+            let mut request = sources.request(
+                CallContext {
+                    topic_id: None,
+                    operation: UsageOperation::Answer,
+                    model: "fixture".into(),
+                },
+                &history,
+                "Current?",
+            );
+            request
+                .instructions
+                .push_str(" Important extra constraints.");
+            assert_eq!(
+                sources
+                    .fit(&model, &mut request, &history, "Current?", pinned)
+                    .await,
+                expected
+            );
+            assert!(
+                request
+                    .instructions
+                    .ends_with("Important extra constraints.")
+            );
+            assert_eq!(sources.passages.len(), if expected { 1 } else { 2 });
+            if let [InputMessage::User(input)] = request.input.as_slice() {
+                assert!(
+                    input.contains("Current?")
+                        && input.contains("First")
+                        && !input.contains("obsolete")
+                );
+                assert_eq!(input.contains("S2"), !expected);
+            } else {
+                assert_eq!(request.input.len(), 1);
+            }
+        }
     }
 }

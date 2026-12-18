@@ -60,6 +60,37 @@ impl Retriever {
             .await
     }
 
+    /// Return all literal label candidates that fit in a single scoped batch.
+    /// A partial set can hide a competing value, so overflow is indeterminate.
+    ///
+    /// # Errors
+    /// Returns a storage error if the index lookup fails.
+    pub async fn operand_candidates(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        labels: [&str; 2],
+    ) -> Result<Option<Vec<RetrievedPassage>>, StoreError> {
+        if scope.len() != 1
+            || labels
+                .iter()
+                .any(|s| s.len() > 96 || !s.chars().any(char::is_alphanumeric))
+        {
+            return Ok(None);
+        }
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let expression = labels
+            .map(|label| format!("\"{}\"", label.replace('"', "\"\"")))
+            .join(" OR ");
+        let limit = self.config.top_n.min(SOURCE_LIMIT);
+        self.db
+            .call(move |conn| {
+                let hits = keyword_hits(conn, &filter, &expression, limit + 1)?;
+                Ok((hits.len() <= limit).then_some(hits))
+            })
+            .await
+    }
+
     /// Search only the original clauses whose answers lack validated citations.
     /// Preserve the original source positions of all cited passages.
     ///

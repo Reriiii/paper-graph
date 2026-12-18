@@ -277,6 +277,16 @@ pub(crate) struct VisualPageQuestion {
 }
 
 pub(crate) fn visual_page_question(question: &str) -> Option<VisualPageQuestion> {
+    visual_target(question, false)
+}
+
+/// Only use this fallback after verifying the PDF has exactly one physical page.
+pub(crate) fn sole_page_property(question: &str) -> Option<VisualProperty> {
+    let target = visual_target(question, true)?;
+    (target.caption.is_none() && target.page == Some(1)).then_some(target.property)
+}
+
+fn visual_target(question: &str, implicit: bool) -> Option<VisualPageQuestion> {
     if question.len() > 260 {
         return None;
     }
@@ -318,6 +328,26 @@ pub(crate) fn visual_page_question(question: &str) -> Option<VisualPageQuestion>
         return None;
     }
     let pairs = || words.iter().copied().zip(words.iter().copied().skip(1));
+    if implicit
+        && words.iter().any(|w| {
+            matches!(
+                *w,
+                "page"
+                    | "pages"
+                    | "slide"
+                    | "slides"
+                    | "first"
+                    | "last"
+                    | "second"
+                    | "next"
+                    | "previous"
+                    | "and"
+                    | "or"
+            )
+        })
+    {
+        return None;
+    }
     let mut pages = pairs().filter(|(word, _)| *word == "page");
     let page = match pages.next() {
         Some((_, number)) => Some(
@@ -327,7 +357,7 @@ pub(crate) fn visual_page_question(question: &str) -> Option<VisualPageQuestion>
                 .ok()
                 .filter(|n| *n > 0)?,
         ),
-        None => None,
+        None => implicit.then_some(1),
     };
     let mut captions = pairs().filter_map(|(kind, label)| visual_caption_key(kind, label));
     let caption = captions.next();

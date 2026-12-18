@@ -230,7 +230,7 @@ fn TopicNotes(topic: TopicId) -> impl IntoView {
     }.into_any()
 }
 
-// Display only the validated message. Stream deltas can still contain invented markers.
+// Load the stored message together with its final citation snapshots.
 async fn analyze(
     topic: TopicId,
     paper: Option<(PaperId, String)>,

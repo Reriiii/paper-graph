@@ -595,6 +595,8 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             status.as_ref().and_then(|status| {
                 if status.local_model.is_some() {
                     None
+                } else if status.nvidia_key_configured == Some(false) {
+                    Some("Add NVIDIA_API_KEY to send messages. You can still edit your draft.")
                 } else if status.openai_key_configured == Some(false) {
                     Some("Add an OpenAI API key to send messages. You can still edit your draft.")
                 } else if status.budget_remaining_usd.is_some_and(|usd| usd <= 0.0)
@@ -814,7 +816,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         }}</span>
                     </button>
                     <Show
-                        when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some()))
+                        when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some() || s.nvidia_key_configured.is_some()))
                         fallback=move || view! {
                     <label><span class="sr-only">"Model"</span>
                         <select disabled=move || busy.get() || blocked().is_some()
@@ -830,8 +832,8 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                     </label>
                         }
                     >
-                        <span class="local-model" title="Local generation with llama.cpp">
-                            {move || paid.get().and_then(|status| status.local_model)}
+                        <span class="local-model" title="Configured model">
+                            {move || paid.get().and_then(|status| status.nvidia_model.map(|m|m.id().to_owned()).or(status.local_model))}
                         </span>
                     </Show>
                 </div>

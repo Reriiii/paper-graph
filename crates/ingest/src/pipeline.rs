@@ -110,7 +110,7 @@ pub enum StageError {
     )]
     EmbeddingBudgetExceeded,
     /// The configured embedding service could not be used.
-    #[error("The embedding service isn't available. Check the OpenAI key and retry.")]
+    #[error("The embedding service isn't available. Check the model provider key and retry.")]
     EmbeddingUnavailable,
     /// The provider response did not match the requested batch shape.
     #[error("The embedding service returned invalid results. Retry to continue processing.")]
@@ -242,7 +242,7 @@ impl Pipeline {
 
     /// Persist one stage and return its successor, or [`None`] after connection.
     /// Missing or damaged cached text restarts extraction so a retry can rebuild it.
-    /// A missing OpenAI API key lets the embed stage advance with vectors still pending.
+    /// A missing model API key lets the embed stage advance with vectors still pending.
     ///
     /// # Errors
     /// Returns [`StageError`] for missing PDFs or failed extraction, chunking, embedding, or persistence.

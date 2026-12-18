@@ -67,7 +67,32 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let answer=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?","model":"gpt-6.2-sol","scope_paper_ids":[paper]})).await?;
+    assert!(answer.iter().any(|event|matches!(event,AnswerEvent::Completed{outcome:Outcome::Answered,citations,..} if citations.len()==1)));
+    let calls = app.stub_model.requests();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.request.context.model == domain::settings::NVIDIA_CHAT)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .settings(|settings| settings.models.provider = ModelProvider::LlamaCpp)
         .openai_key_configured(false)
@@ -113,6 +138,7 @@ async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() ->
 
 #[tokio::test]
 async fn graph_pair_requires_two_live_topic_sources_before_creating_a_turn() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .stub_model(
             StubLanguageModel::new().with_stream(["The studies discuss solar activity [S1]."]),
@@ -175,6 +201,7 @@ async fn graph_pair_requires_two_live_topic_sources_before_creating_a_turn() -> 
 
 #[tokio::test]
 async fn graph_comparison_does_not_publish_unvalidated_citations() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .settings(|settings| settings.graph.assisted_chat = true)
         .stub_model(StubLanguageModel::new().with_stream(["Invalid draft citation [S999]."]))
@@ -200,8 +227,35 @@ async fn graph_comparison_does_not_publish_unvalidated_citations() -> TestResult
     Ok(())
 }
 
+// Leptos also renders during route discovery. Keep independent test routers
+// out of page renders while allowing stream tests to run together and
+// exercising concurrent requests on one server.
+static CHAT_RENDER: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_chat_renders_complete_on_one_server() -> TestResult {
+    let _render = CHAT_RENDER.write().await;
+    let app = std::sync::Arc::new(TestApp::builder().build()?);
+    let (topic, _) = seed(&app).await?;
+    let mut requests = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let server = app.clone();
+        requests.spawn(async move { server.get(&format!("/topics/{topic}/ask")).await });
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(result) = requests.join_next().await {
+            let response = result??;
+            assert!(response.status.is_success());
+            assert!(response.text()?.contains("<form class=\"ask-composer\""));
+        }
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await?
+}
+
 #[tokio::test]
 async fn chat_places_one_conversation_switcher_before_the_thread_and_composer() -> TestResult {
+    let _render = CHAT_RENDER.write().await;
     let app = TestApp::builder().build()?;
     let (topic, _) = seed(&app).await?;
     let response = app.get(&format!("/topics/{topic}/ask")).await?;
@@ -225,6 +279,7 @@ async fn chat_places_one_conversation_switcher_before_the_thread_and_composer() 
 
 #[tokio::test]
 async fn ask_without_a_key_offers_drafting_keyword_search_and_setup() -> TestResult {
+    let _render = CHAT_RENDER.write().await;
     let app = TestApp::builder().openai_key_configured(false).build()?;
     let (topic, _) = seed(&app).await?;
     let response = app.get(&format!("/topics/{topic}/ask")).await?;
@@ -265,6 +320,7 @@ async fn ask_without_a_key_offers_drafting_keyword_search_and_setup() -> TestRes
 
 #[tokio::test]
 async fn ask_uses_and_meters_the_selected_model_for_one_question() -> TestResult {
+    let _render = CHAT_RENDER.write().await;
     let app = TestApp::builder()
         .metered(true)
         .stub_model(
@@ -320,6 +376,7 @@ async fn ask_uses_and_meters_the_selected_model_for_one_question() -> TestResult
 
 #[tokio::test]
 async fn scope_stream_validation_and_deleted_sources() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .stub_model(
             StubLanguageModel::new()
@@ -411,6 +468,7 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
 
 #[tokio::test]
 async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .stub_model(
             StubLanguageModel::new()
@@ -478,6 +536,7 @@ async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() ->
 
 #[tokio::test]
 async fn existing_chat_can_expand_its_source_selection() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .stub_model(
             StubLanguageModel::new()
@@ -549,6 +608,7 @@ async fn existing_chat_can_expand_its_source_selection() -> TestResult {
 
 #[tokio::test]
 async fn no_paid_calls_for_refusal_missing_key_or_exhausted_budget() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
     for key in [false, true] {
         let app = TestApp::builder()
             .openai_key_configured(key)

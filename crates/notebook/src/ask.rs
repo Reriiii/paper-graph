@@ -3,7 +3,8 @@ use crate::{
     chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
-    validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
+    reasoning::{Decision, Gap, RatePlan, TurnBudget},
+    validate::{RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
     visual::{
         ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
     },
@@ -50,6 +51,7 @@ pub struct AskService {
 enum TurnScope {
     Regular(Vec<PaperId>),
     GraphPair([PaperId; 2]),
+    Agent(Vec<PaperId>, crate::agent::AgentOptions),
 }
 
 /// Outcome before the final answer is committed to the conversation.
@@ -57,10 +59,15 @@ enum TurnScope {
 #[serde(rename_all = "snake_case")]
 pub enum AttemptReason {
     NoEvidence,
+    ImageOnly,
     ModelRefusal,
     RejectedDraft,
     VerifiedEvidence,
     AmbiguousEvidence,
+    MissingOperand,
+    IncompleteSet,
+    RevokedEvidence,
+    ContextLimit,
     Accepted,
 }
 
@@ -69,6 +76,9 @@ pub enum AttemptReason {
 pub struct BenchmarkAttempt {
     pub reason: AttemptReason,
     pub draft: Option<String>,
+    /// A deterministic result before adding citation markers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_value: Option<String>,
     pub passages: Vec<PassageId>,
     pub page_ranges: Vec<(i64, i64)>,
 }
@@ -89,6 +99,7 @@ impl TurnOutput<'_> {
             trace.push(BenchmarkAttempt {
                 reason,
                 draft,
+                checked_value: None,
                 passages: sources.passages.iter().map(|p| p.passage_id).collect(),
                 page_ranges: sources
                     .passages
@@ -102,7 +113,6 @@ impl TurnOutput<'_> {
 
 struct AnswerChecks<'a> {
     question: &'a str,
-    buffered: bool,
     compared: Option<[PaperId; 2]>,
     numeric: bool,
     requested_difference: bool,
@@ -238,7 +248,7 @@ impl AskService {
         Ok(())
     }
 
-    async fn retrieve(
+    pub(crate) async fn retrieve(
         &self,
         topic: TopicId,
         scope: &[PaperId],
@@ -291,12 +301,11 @@ impl AskService {
             if paper.status != PaperStatus::Ready {
                 continue;
             }
-            let Some(p) = passages
-                .for_paper(id)
-                .await?
-                .into_iter()
-                .find(|p| !p.is_reference)
-            else {
+            let Some(p) = passages.for_paper(id).await?.into_iter().find(|p| {
+                !p.is_reference
+                    && p.section.as_deref() != Some(domain::dto::IMAGE_REGION_SECTION)
+                    && !p.text.trim().is_empty()
+            }) else {
                 continue;
             };
             chosen.push(RetrievedPassage {
@@ -336,6 +345,47 @@ impl AskService {
             question,
             TurnScope::Regular(scope),
             purpose,
+            TurnOutput { tx, trace: None },
+        )
+        .await
+    }
+
+    /// Opt in to local evidence search and semantic review for a new conversation.
+    ///
+    /// # Errors
+    /// Returns a scope, budget, storage, cancellation or generation error.
+    pub async fn run_agentic(
+        &self,
+        topic: TopicId,
+        question: String,
+        scope: Vec<PaperId>,
+        options: crate::agent::AgentOptions,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(), AppError> {
+        if options.deadline <= std::time::Instant::now() {
+            return Err(ModelError::Timeout.into());
+        }
+        if tx.is_closed() {
+            return Err(ModelError::Cancelled.into());
+        }
+        if scope.is_empty()
+            || scope.len() != scope.iter().collect::<HashSet<_>>().len()
+            || PaperRepo::new(self.db.clone())
+                .ready_body_ids(topic, &scope)
+                .await?
+                != scope
+        {
+            return Err(AppError::validation(
+                "scope",
+                "Select ready text sources in this topic.",
+            ));
+        }
+        self.run_turn(
+            topic,
+            None,
+            question,
+            TurnScope::Agent(scope, options),
+            None,
             TurnOutput { tx, trace: None },
         )
         .await
@@ -420,7 +470,15 @@ impl AskService {
         self.check_budget().await?;
         let repo = ConversationRepo::new(self.db.clone());
         let mut history = Vec::new();
+        let mut agent = None;
         let (conversation_id, scope) = match (turn_scope, conversation) {
+            (TurnScope::Agent(scope, options), _) => {
+                agent = Some(options);
+                let id = repo
+                    .create(topic, scope.clone(), question.chars().take(90).collect())
+                    .await?;
+                (id, scope)
+            }
             (TurnScope::GraphPair(pair), _) => {
                 let id = repo
                     .create_for_graph_pair(topic, pair, question.chars().take(90).collect())
@@ -455,6 +513,14 @@ impl AskService {
                 (id, scope)
             }
         };
+        if agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none() {
+            agent = Some(crate::agent::AgentOptions {
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(300),
+                reviewer: None,
+                progress: |_| {},
+            });
+        }
+        let snapshot = repo.source_snapshot(topic, &scope).await?;
         repo.append_message(
             conversation_id,
             MessageRole::User,
@@ -480,42 +546,51 @@ impl AskService {
             },
         )
         .await?;
-        let result = self
-            .answer(topic, &scope, question, history, purpose, &mut output)
-            .await;
+        let result = if let Some(options) = agent {
+            let query = retrieval_query(question, &history);
+            tokio::select! {
+                biased;
+                () = tx.closed() => Err(ModelError::Cancelled.into()),
+                () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
+                answer = self.investigate(topic,&scope,&query,&options) => answer,
+            }
+        } else {
+            within_deadline(
+                std::time::Duration::from_secs(300),
+                self.answer(topic, &scope, question, history, purpose, &mut output),
+            )
+            .await
+        };
         match result {
-            Ok((mut answer, buffered)) => {
-                let saved = if buffered {
-                    repo.finish_assisted_answer(
+            Ok(mut answer) => {
+                // Only the validated, persisted message can leave the server.
+                if !repo
+                    .finish_assisted_answer(
                         conversation_id,
                         message_id,
                         answer.text.clone(),
                         answer.outcome,
                         answer.flags.clone(),
-                        answer.citations.clone(),
+                        (snapshot, answer.citations.clone()),
                     )
                     .await?
-                } else {
-                    false
-                };
-                if !saved {
-                    if buffered {
-                        answer = ValidatedAnswer::not_found();
+                {
+                    if let Some(last) = output.trace.as_mut().and_then(|trace| trace.last_mut()) {
+                        last.checked_value = None;
+                        last.reason = AttemptReason::RevokedEvidence;
                     }
-                    let citations = answer.snapshots();
+                    answer = ValidatedAnswer::not_found();
                     repo.finish_answer(
                         conversation_id,
                         message_id,
                         answer.text.clone(),
                         answer.outcome,
                         answer.flags.clone(),
-                        citations,
+                        Vec::new(),
                     )
                     .await?;
                 }
-                if buffered {
-                    emit(tx, AnswerEvent::Delta { text: answer.text }).await?;
-                }
+                emit(tx, AnswerEvent::Delta { text: answer.text }).await?;
                 emit(
                     tx,
                     AnswerEvent::Completed {
@@ -554,7 +629,7 @@ impl AskService {
         history: Vec<Message>,
         purpose: Option<&'static str>,
         output: &mut TurnOutput<'_>,
-    ) -> Result<(ValidatedAnswer, bool), AppError> {
+    ) -> Result<ValidatedAnswer, AppError> {
         let tx = output.tx;
         let retriever = Retriever::new(
             self.db.clone(),
@@ -562,6 +637,17 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        let collection = if purpose.is_none() && query == question {
+            crate::collection::Plan::parse(question)
+        } else {
+            None
+        };
+        if collection.is_some() && scope.len() != 1 {
+            output.record(&AnswerSources::new(&[]), AttemptReason::IncompleteSet, None);
+            let mut answer = ValidatedAnswer::not_found();
+            answer.text = "Select one paper so I can verify the complete set of entries.".into();
+            return Ok(answer);
+        }
         let mut missing_embedded_count = false;
         if purpose.is_none()
             && let Some((page, color)) = boxed_url_question(question)
@@ -587,14 +673,15 @@ impl AskService {
                             },
                         )
                         .await?;
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
-                    return Ok((ValidatedAnswer::not_found(), true));
+                    return Ok(ValidatedAnswer::not_found());
                 }
-                _ => return Ok((ValidatedAnswer::not_found(), true)),
+                _ => return Ok(ValidatedAnswer::not_found()),
             }
         }
         if purpose.is_none()
+            && collection.is_none()
             && let Some(verifier) = &self.image_verifier
             && let Some((page, property)) = visual_question(question)
         {
@@ -607,12 +694,12 @@ impl AskService {
                     verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
                         .await?
                 {
-                    return Ok((answer, true));
+                    return Ok(answer);
                 }
                 let mut refusal = ValidatedAnswer::not_found();
                 refusal.text =
                     "I couldn’t verify the requested detail in the original PDF image.".into();
-                return Ok((refusal, true));
+                return Ok(refusal);
             }
             missing_embedded_count = property == VisualProperty::Count;
         }
@@ -632,9 +719,9 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((answer, true));
+                return Ok(answer);
             }
-            return Ok((ValidatedAnswer::not_found(), true));
+            return Ok(ValidatedAnswer::not_found());
         }
         if purpose.is_none()
             && let Some(condition) = country_max_condition(question)
@@ -652,7 +739,7 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((answer, true));
+                return Ok(answer);
             }
         }
         if purpose.is_none()
@@ -671,10 +758,11 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((answer, true));
+                return Ok(answer);
             }
         }
         if purpose.is_none()
+            && collection.is_none()
             && let Some(verifier) = &self.image_verifier
             && let Some(target) = visual_page_question(question)
             && let Some(passage) = retriever
@@ -685,12 +773,71 @@ impl AskService {
                 verified_visual_answer(verifier.as_ref(), passage, target.property, question, tx)
                     .await?
         {
-            return Ok((answer, true));
+            return Ok(answer);
         }
         if missing_embedded_count {
             let mut refusal = ValidatedAnswer::not_found();
             refusal.text = "I couldn’t verify a count from the original PDF. Select one paper and specify its PDF page.".into();
-            return Ok((refusal, true));
+            return Ok(refusal);
+        }
+        if retriever.image_only(topic, scope).await? {
+            if purpose.is_none()
+                && query == question
+                && collection.is_none()
+                && let [paper] = scope
+                && let Some(verifier) = &self.image_verifier
+                && let Some(property) = crate::visual::sole_page_property(question)
+                && PaperRepo::new(self.db.clone())
+                    .get(*paper)
+                    .await?
+                    .page_count
+                    == Some(1)
+                && let Some(passage) = retriever.page_snapshot(topic, scope, Some(1), None).await?
+                && let Some(answer) =
+                    verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
+                        .await?
+            {
+                return Ok(answer);
+            }
+            output.record(&AnswerSources::new(&[]), AttemptReason::ImageOnly, None);
+            emit(
+                tx,
+                AnswerEvent::Sources {
+                    sources: Vec::new(),
+                },
+            )
+            .await?;
+            let mut answer = ValidatedAnswer::not_found();
+            answer.text = if self.image_verifier.is_some() && purpose.is_none() {
+                "This paper has images but no searchable text. Specify a PDF page number for a visual question, or import an OCR copy."
+            } else {
+                "This paper has images but no searchable text. Import a copy with OCR so I can search it."
+            }.into();
+            return Ok(answer);
+        }
+        if let Some(plan) = collection {
+            let scan = retriever.ordered_body(topic, scope).await?;
+            let limit = RetrievalConfig::from(self.settings.as_ref()).top_n;
+            if let Some(checked) = plan.execute(scan.as_deref().unwrap_or_default(), limit)? {
+                let sources = AnswerSources::new(&checked.passages);
+                output.record(&sources, AttemptReason::VerifiedEvidence, None);
+                if let Some(last) = output.trace.as_mut().and_then(|trace| trace.last_mut()) {
+                    last.checked_value = Some(checked.value);
+                }
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok(checked.answer);
+            }
+            output.record(&AnswerSources::new(&[]), AttemptReason::IncompleteSet, None);
+            let mut answer = ValidatedAnswer::not_found();
+            answer.text =
+                "I couldn't verify the complete set of entries in the selected source.".into();
+            return Ok(answer);
         }
         let mut retrieval = if purpose.is_none() {
             Some(
@@ -704,7 +851,6 @@ impl AskService {
         };
         let checks = AnswerChecks {
             question,
-            buffered: purpose.is_none(),
             compared: retrieval
                 .as_ref()
                 .and_then(|result| result.comparison_papers),
@@ -768,16 +914,82 @@ impl AskService {
                 _ => None,
             })
             .collect();
-        let mut recovered = false;
+        let normalized = question.to_ascii_lowercase();
+        let rates = (purpose.is_none()
+            && scope.len() == 1
+            && query == question
+            && checks.expected_parts == 1
+            && checks.compared.is_none())
+        .then(|| RatePlan::parse(&normalized))
+        .flatten();
+        let mut checked_candidates = false;
+        let mut budget = TurnBudget::new(self.settings.retrieval.max_recovery_rounds);
         let mut first_partial: Option<PartialAnswer> = None;
         loop {
+            if tx.is_closed() {
+                return Err(ModelError::Cancelled.into());
+            }
             let hits = match retrieval.as_ref().map(|result| &result.retrieval) {
                 Some(Retrieval::Hits { passages, .. }) => passages.as_slice(),
                 Some(Retrieval::NotRelevant { .. }) => &[],
                 None => &analysis_hits,
             };
-            let sources = AnswerSources::new(hits);
-            let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
+            let mut sources = AnswerSources::new(hits);
+            let mut previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
+            if let Some(plan) = &rates {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                let mut decision = plan.evaluate(&sources)?;
+                if !checked_candidates && let Decision::Answer(answer) = &decision {
+                    let candidates = retriever
+                        .operand_candidates(topic, scope, plan.labels)
+                        .await?;
+                    if !candidates
+                        .as_deref()
+                        .is_some_and(|all| plan.confirmed(answer, all))
+                    {
+                        decision = Decision::Conflict;
+                    }
+                }
+                if matches!(decision, Decision::Missing)
+                    && budget.take(Gap::MissingOperand)
+                    && let Some(candidates) = retriever
+                        .operand_candidates(topic, scope, plan.labels)
+                        .await?
+                    && let Some(passages) = plan.expand(
+                        &sources,
+                        candidates,
+                        RetrievalConfig::from(self.settings.as_ref()).top_n.min(10),
+                    )
+                {
+                    checked_candidates = true;
+                    output.record(&sources, AttemptReason::MissingOperand, None);
+                    if let Some(result) = &mut retrieval {
+                        let degraded =
+                            matches!(result.retrieval, Retrieval::Hits { degraded: true, .. });
+                        result.retrieval = Retrieval::Hits { passages, degraded };
+                        continue;
+                    }
+                    return Ok(ValidatedAnswer::not_found());
+                }
+                let (answer, reason) = match decision {
+                    Decision::Answer(answer) => (answer, AttemptReason::VerifiedEvidence),
+                    Decision::Conflict => (
+                        ValidatedAnswer::not_found(),
+                        AttemptReason::AmbiguousEvidence,
+                    ),
+                    Decision::Missing => {
+                        (ValidatedAnswer::not_found(), AttemptReason::MissingOperand)
+                    }
+                };
+                output.record(&sources, reason, None);
+                return Ok(answer);
+            }
             let attempt = if sources.passages.is_empty() {
                 output.record(&sources, AttemptReason::NoEvidence, None);
                 Ok((ValidatedAnswer::not_found(), true, Vec::new()))
@@ -792,9 +1004,9 @@ impl AskService {
                 if checks.requested_difference
                     && let Some(answer) = sources.verify_count_difference(question)
                 {
-                    return Ok((answer, checks.buffered));
+                    return Ok(answer);
                 }
-                if checks.buffered && checks.compared.is_none() {
+                if checks.purpose.is_none() && checks.compared.is_none() {
                     if checks.expected_parts == 1
                         && query == question
                         && let Some(answer) = sources.verified_lookup(question)?
@@ -805,13 +1017,10 @@ impl AskService {
                             AttemptReason::AmbiguousEvidence
                         };
                         output.record(&sources, reason, None);
-                        return Ok((answer, true));
-                    }
-                    if let Some(answer) = sources.procedure_step_count(question)? {
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
                     if let Some(answer) = sources.chart_response_label(question)? {
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
                 }
                 let context = CallContext {
@@ -879,12 +1088,44 @@ impl AskService {
                     parts: &partial.missing,
                     new_sources: &partial.new_sources,
                 });
-                match self.check_budget().await {
-                    Ok(()) => {
-                        self.generate_answer(&sources, request, &checks, recovery.as_ref(), output)
-                            .await
+                if !sources
+                    .fit(
+                        self.model.as_ref(),
+                        &mut request,
+                        &turns,
+                        requested,
+                        recovery.is_some(),
+                    )
+                    .await
+                {
+                    output.record(&sources, AttemptReason::ContextLimit, None);
+                    Err(AppError::ModelUnavailable {
+                        reason: "The question and required sources exceed the model context. Try a narrower selection.".into(),
+                    })
+                } else {
+                    if previous.len() != sources.passages.len() {
+                        previous.truncate(sources.passages.len());
+                        emit(
+                            tx,
+                            AnswerEvent::Sources {
+                                sources: sources.previews(),
+                            },
+                        )
+                        .await?;
                     }
-                    Err(error) => Err(error),
+                    match self.check_budget().await {
+                        Ok(()) => {
+                            self.generate_answer(
+                                &sources,
+                                request,
+                                &checks,
+                                recovery.as_ref(),
+                                output,
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
             };
 
@@ -897,7 +1138,7 @@ impl AskService {
                         partial.missing.iter().any(|part| missing.contains(part)),
                     )
                 {
-                    return Ok((partial.answer, checks.buffered));
+                    return Ok(partial.answer);
                 }
                 emit(
                     tx,
@@ -906,16 +1147,16 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((partial.answer, checks.buffered));
+                return Ok(partial.answer);
             }
             let (answer, retry, missing) = attempt?;
-            if !recovered
-                && checks.buffered
+            if checks.purpose.is_none()
                 && checks.compared.is_none()
                 && answer.outcome == Outcome::Answered
                 && !missing.is_empty()
                 && missing.len() < checks.expected_parts
                 && let Some(followup) = missing_part_question(question, &missing)
+                && budget.take(Gap::MissingPart)
             {
                 let cited = answer
                     .citations
@@ -955,28 +1196,28 @@ impl AskService {
                             new_sources,
                             question: followup,
                         });
-                        recovered = true;
                         continue;
                     }
                 }
             }
             if retry
-                && !recovered
                 && let Some(result) = &mut retrieval
-            {
-                recovered = true;
-                if retriever
+                && budget.take(if previous.is_empty() {
+                    Gap::NoHits
+                } else {
+                    Gap::Refusal
+                })
+                && retriever
                     .augment_evidence(topic, scope, &query, result, true)
                     .await
                     .map_err(retrieval_error)?
-                    && let Retrieval::Hits { passages, .. } = &result.retrieval
-                    && AnswerSources::new(passages)
-                        .passages
-                        .iter()
-                        .any(|hit| !previous.contains(&hit.passage_id))
-                {
-                    continue;
-                }
+                && let Retrieval::Hits { passages, .. } = &result.retrieval
+                && AnswerSources::new(passages)
+                    .passages
+                    .iter()
+                    .any(|hit| !previous.contains(&hit.passage_id))
+            {
+                continue;
             }
             if previous.is_empty() {
                 emit(
@@ -987,7 +1228,7 @@ impl AskService {
                 )
                 .await?;
             }
-            return Ok((answer, checks.buffered));
+            return Ok(answer);
         }
     }
 
@@ -999,10 +1240,8 @@ impl AskService {
         recovery: Option<&RecoveryClaims<'_>>,
         output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
-        let tx = output.tx;
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
-        let mut published = false;
         while let Some(event) = stream.next().await {
             match event? {
                 TextEvent::Delta(delta) => {
@@ -1012,20 +1251,9 @@ impl AskService {
                         });
                     }
                     text.push_str(&delta);
-                    if !checks.buffered {
-                        if published {
-                            emit(tx, AnswerEvent::Delta { text: delta }).await?;
-                        } else if !REFUSAL.starts_with(text.trim_start())
-                            && !text.trim_start().starts_with(REFUSAL)
-                        {
-                            // Keep possible refusals buffered until the final checks.
-                            emit(tx, AnswerEvent::Delta { text: text.clone() }).await?;
-                            published = true;
-                        }
-                    }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let (mut answer, missing) = if checks.buffered {
+                    let (mut answer, missing) = if checks.purpose.is_none() {
                         sources.validate_chat(
                             &text,
                             checks.requested_difference,
@@ -1057,10 +1285,8 @@ impl AskService {
                             }
                         }
                     }
-                    let retry = !published && is_model_refusal(&text);
-                    if !published && !checks.buffered && answer.outcome == Outcome::Answered {
-                        emit(tx, AnswerEvent::Delta { text }).await?;
-                    } else if output.trace.is_some() {
+                    let retry = is_model_refusal(&text);
+                    if output.trace.is_some() {
                         let reason = if retry {
                             AttemptReason::ModelRefusal
                         } else if answer.outcome == Outcome::Answered {
@@ -1078,5 +1304,29 @@ impl AskService {
         Err(AppError::ModelUnavailable {
             reason: "The answer stream ended without a complete response. Please retry.".into(),
         })
+    }
+}
+
+pub(crate) async fn within_deadline<T>(
+    limit: std::time::Duration,
+    work: impl Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    tokio::time::timeout(limit, work)
+        .await
+        .unwrap_or_else(|_| Err(ModelError::Timeout.into()))
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stalled_reader_has_a_terminal_error() {
+        let result =
+            within_deadline::<()>(std::time::Duration::from_millis(5), std::future::pending())
+                .await;
+        assert!(
+            matches!(result,Err(AppError::ModelUnavailable{reason}) if reason==ModelError::Timeout.to_string())
+        );
     }
 }

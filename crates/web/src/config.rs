@@ -16,6 +16,7 @@ use toml::{Table, de::DeTable};
 
 const CONFIG_FILE: &str = "paper-graph.toml";
 const DATA_DIR_VAR: &str = "PAPER_GRAPH_DATA_DIR";
+const NVIDIA_KEY_VAR: &str = "NVIDIA_API_KEY";
 const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 const OPENALEX_KEY_VAR: &str = "OPENALEX_API_KEY";
 
@@ -26,7 +27,9 @@ const DEFAULT_CONFIG: &str = r#"# Local settings for paper-graph.
 port = 7878 # The HTTP server listens on 127.0.0.1.
 
 [models]
-provider = "openai" # Use "llama_cpp" for local inference without OpenAI calls.
+provider = "nvidia" # NVIDIA_API_KEY. Use "llama_cpp" to keep documents local.
+nvidia_model = "super" # Or "ultra" for Nemotron 3 Ultra. Both use Nemotron 3.5 Embed and Rerank 8B.
+# The answer, utility and embedding aliases below apply only to "openai".
 local_port = 8080
 local_model = "qwen2.5-7b-instruct-q4-k-m"
 # local_embedding_port = 8081 # Start the local Qwen3-Embedding server to enable hybrid retrieval.
@@ -83,11 +86,24 @@ pub struct LoadedConfig {
 /// Server-side provider credentials with redacted diagnostic output.
 #[derive(Default)]
 pub struct Secrets {
+    nvidia_api_key: Option<String>,
     openai_api_key: Option<String>,
     openalex_api_key: Option<String>,
 }
 
 impl Secrets {
+    /// Only the active backend may receive this credential.
+    pub fn model_key(&self, models: &domain::settings::ModelSettings) -> Option<&str> {
+        use domain::settings::ModelProvider;
+        match models.provider {
+            ModelProvider::Nvidia => self.nvidia_api_key.as_deref(),
+            ModelProvider::OpenAi => self.openai_api_key(),
+            ModelProvider::LlamaCpp => None,
+        }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    }
+
     /// Returns the OpenAI credential, if configured.
     #[must_use]
     pub fn openai_api_key(&self) -> Option<&str> {
@@ -227,25 +243,19 @@ fn read_or_create_config(path: &Path) -> Result<String, ConfigError> {
         result => return result.map_err(|source| io_error(path, source)),
     }
 
-    let mut file = match File::create_new(path) {
-        Ok(file) => file,
-        // Another startup already created the file.
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            return read_config(path).map_err(|source| io_error(path, source));
+    // An empty document selects the legacy provider. Publish only the complete
+    // template, without replacing a file created by another startup.
+    let parent = path.parent().ok_or(ConfigError::NoDataDir)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| io_error(path, e))?;
+    file.write_all(DEFAULT_CONFIG.as_bytes())
+        .map_err(|e| io_error(path, e))?;
+    match file.persist_noclobber(path) {
+        Ok(_) => Ok(DEFAULT_CONFIG.to_owned()),
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+            read_config(path).map_err(|source| io_error(path, source))
         }
-        Err(source) => return Err(io_error(path, source)),
-    };
-
-    // A concurrent reader either sees the complete file or an empty document (also defaults)
-    // if it acquires the lock before the creator starts writing.
-    if let Err(source) = file
-        .lock()
-        .and_then(|()| file.write_all(DEFAULT_CONFIG.as_bytes()))
-    {
-        let _ = fs::remove_file(path);
-        return Err(io_error(path, source));
+        Err(e) => Err(io_error(path, e.error)),
     }
-    Ok(DEFAULT_CONFIG.to_owned())
 }
 
 fn read_config(path: &Path) -> io::Result<String> {
@@ -330,6 +340,7 @@ fn load_secrets(
         Err(source) => return Err(io_error(dotenv_path, source)),
     };
     Ok(Secrets {
+        nvidia_api_key: env_secret(NVIDIA_KEY_VAR).or(dotenv.nvidia_api_key),
         openai_api_key: openai_api_key.or(dotenv.openai_api_key),
         openalex_api_key: openalex_api_key.or(dotenv.openalex_api_key),
     })
@@ -342,6 +353,7 @@ fn parse_dotenv(content: &str, warnings: &mut Vec<String>) -> Secrets {
             continue;
         }
         match dotenv_assignment(line) {
+            Some((NVIDIA_KEY_VAR, value)) => secrets.nvidia_api_key = value.map(str::to_owned),
             Some((OPENAI_KEY_VAR, value)) => secrets.openai_api_key = value.map(str::to_owned),
             Some((OPENALEX_KEY_VAR, value)) => secrets.openalex_api_key = value.map(str::to_owned),
             Some(_) => {}
@@ -416,6 +428,49 @@ mod tests {
         Ok(())
     }
 
+    fn fresh_settings() -> Settings {
+        let mut s = Settings::default();
+        s.models.provider = domain::settings::ModelProvider::Nvidia;
+        s.models.nvidia_model = domain::settings::NvidiaModel::Super;
+        s
+    }
+
+    #[test]
+    fn nvidia_super_drives_every_language_role() -> Result<(), Box<dyn std::error::Error>> {
+        let s: Settings = toml::from_str("[models]\nprovider='nvidia'\nnvidia_model='super'")?;
+        assert_eq!(s.models.answer(), domain::settings::NVIDIA_SUPER);
+        assert_eq!(s.models.utility(), s.models.answer());
+        assert_eq!(
+            s.models.local_vector_model(),
+            Some(domain::settings::NVIDIA_EMBED)
+        );
+        assert!(
+            toml::from_str::<Settings>("[models]\nprovider='nvidia'\nnvidia_model='invalid'")
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn nvidia_key_is_independent_and_redacted() {
+        let mut warnings = Vec::new();
+        let s = parse_dotenv(
+            "NVIDIA_API_KEY=private-nvidia\nOPENAI_API_KEY=private-openai",
+            &mut warnings,
+        );
+        let models = fresh_settings().models;
+        assert_eq!(s.model_key(&models), Some("private-nvidia"));
+        assert_eq!(
+            s.model_key(&Settings::default().models),
+            Some("private-openai")
+        );
+        assert!(!format!("{s:?}").contains("private-"));
+        assert_eq!(
+            parse_dotenv("OPENAI_API_KEY=other", &mut warnings).model_key(&models),
+            None
+        );
+    }
+
     #[test]
     fn first_run_creates_a_commented_default_config() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
@@ -426,12 +481,12 @@ mod tests {
 
         assert_eq!(loaded.data_dir, data_dir);
         assert_eq!(loaded.config_path, config_path);
-        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.settings, fresh_settings());
         assert!(loaded.warnings.is_empty());
         assert!(loaded.secrets.openai_api_key().is_none());
         assert!(loaded.secrets.openalex_api_key().is_none());
         assert!(saved.starts_with('#'));
-        assert_eq!(toml::from_str::<Settings>(&saved)?, Settings::default());
+        assert_eq!(toml::from_str::<Settings>(&saved)?, fresh_settings());
 
         fs::write(&config_path, "[server]\nport = 8080\n")?;
         let loaded = load_with(Some(data_dir), &|_| None, root.path())?;
@@ -471,8 +526,8 @@ mod tests {
             (load(), other.join().expect("config loader thread panicked"))
         });
 
-        assert_eq!(first?.settings, Settings::default());
-        assert_eq!(second?.settings, Settings::default());
+        assert_eq!(first?.settings, fresh_settings());
+        assert_eq!(second?.settings, fresh_settings());
         assert_eq!(
             fs::read_to_string(data_dir.join(CONFIG_FILE))?,
             DEFAULT_CONFIG

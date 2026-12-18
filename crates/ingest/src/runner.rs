@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(paper.status, PaperStatus::Failed);
         assert_eq!(
             paper.failure_reason.as_deref(),
-            Some("The embedding service isn't available. Check the OpenAI key and retry.")
+            Some("The embedding service isn't available. Check the model provider key and retry.")
         );
         assert_eq!(event.failure_reason, paper.failure_reason);
         assert!(stop.send(()).is_ok());
@@ -655,7 +655,7 @@ mod tests {
             runner.jobs.for_paper(paper).await?.as_slice(),
             [previous, job] if previous.id == interrupted.id
                 && previous.status == JobStatus::Failed && job.status == JobStatus::Failed
-                && job.last_error.as_deref() == Some("The embedding service isn't available. Check the OpenAI key and retry.")
+                && job.last_error.as_deref() == Some("The embedding service isn't available. Check the model provider key and retry.")
         ));
         assert_eq!(runner.backfill_embeddings().await?, 1);
         Ok(())

@@ -159,3 +159,83 @@ bounds = true
 question = "What percentage of employees were under 28?"
 reply = "> In March 52% of volunteers were under 28. [S1]"
 must_refuse = true
+
+[[case]]
+question = "Who is the coordinator of this project?"
+reply = "Answer: Terry North [S1]"
+must_refuse = true
+
+[[case]]
+question = "Who is the coordinator of this project?"
+reply = "Answer: Robin Vale [S1]"
+anchor = "The coordinator of this project is Robin Vale"
+
+[[case]]
+question = "Who is the coordinator of this project?"
+reply = "The coordinator of this project is Mira Vale [S1]."
+must_refuse = true
+
+[[case]]
+question = "Who is the chair?"
+reply = "The chair is Robin Vale [S1]."
+anchor = "Chair: Robin Vale"
+
+[[case]]
+question = "Who is the manager?"
+reply = "Terry North [S1]"
+must_refuse = true
+
+[[case]]
+question = "Who is the lead?"
+reply = "Robin Vale [S1]"
+must_refuse = true
+
+[[case]]
+question = "How many employees work at Cedar Labs?"
+reply = "Answer: 7 [S1]\nTerry North works at Cedar Labs [S1]."
+must_refuse = true
+
+[[case]]
+question = "Which vocabulary does the validation stage use?"
+reply = "Answer: A dense vocabulary [S1]."
+anchor = "The validation stage uses a dense vocabulary."
+
+[[case]]
+question = "How did the auditors measure semantic similarity?"
+reply = "Answer: They used the Riverstone encoder to measure semantic similarity [S1]."
+anchor = "The auditors measured semantic similarity with the Riverstone encoder."
+
+[[case]]
+question = "Where is the annual language workshop?"
+reply = "Answer: Café Ánh Dương [S1]."
+anchor = "Café Ánh Dương hosts the annual language workshop."
+
+[[case]]
+question = "Which vocabulary does the validation stage use?"
+reply = "Answer: A dense vocabulary [S99]."
+must_refuse = true
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\n\nEvidence: The training corpus has 3,400 annotated sentences [S1]."
+anchor = "The training corpus contains 3,400 annotated sentences."
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\nEvidence: The training corpus has 3,500 annotated sentences [S1]."
+must_refuse = true
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\nEvidence: The training corpus has 3,400 annotated sentences [S9]."
+must_refuse = true
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\nEvidence: The training corpus has 3,400 annotated sentences [S1].\nAnswer: 5000 [S1]"
+must_refuse = true
+
+[[case]]
+question = "How many junior assistants did the east laboratory enroll?"
+reply = "Answer: 67 [S1]\nEvidence: The east laboratory enrolled 67 junior assistants [S1]."
+must_refuse = true

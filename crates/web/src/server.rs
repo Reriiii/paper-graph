@@ -63,8 +63,8 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     /// Root for local notebook data.
     pub data_dir: PathBuf,
-    /// Whether an OpenAI credential was supplied at startup.
-    pub openai_key_configured: bool,
+    /// Whether a credential for the active provider was supplied at startup.
+    pub model_key_configured: bool,
     /// Whether an OpenAlex credential was supplied at startup.
     pub openalex_key_configured: bool,
     /// Rendering and static asset configuration.
@@ -101,7 +101,7 @@ impl AppState {
             settings,
             model: self.model.clone(),
             embedder: self.embedder.clone(),
-            key_configured: self.openai_key_configured,
+            key_configured: self.model_key_configured,
             image_verifier,
         })
     }
@@ -385,7 +385,7 @@ mod tests {
             embedder: Arc::new(HashEmbedder),
             settings: Arc::new(settings),
             data_dir: dir.path().to_owned(),
-            openai_key_configured: false,
+            model_key_configured: false,
             openalex_key_configured: false,
             leptos_options: LeptosOptions::builder()
                 .output_name("paper-graph")

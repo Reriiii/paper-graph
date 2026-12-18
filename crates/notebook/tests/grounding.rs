@@ -1,5 +1,8 @@
 //! Offline integrity, retrieval and refusal checks for grounded answers.
 
+#[path = "grounding/agentic.rs"]
+mod agentic;
+
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
@@ -41,6 +44,34 @@ use store::{
 };
 use tokio::sync::mpsc;
 
+struct ReplacingImageVerifier(Db);
+
+impl notebook::visual::ImageVerifier for ReplacingImageVerifier {
+    fn verify<'a>(
+        &'a self,
+        paper: PaperId,
+        _page: u32,
+        _visual: PdfVisual,
+        _property: notebook::visual::VisualProperty,
+        _question: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            // Keep the placeholder, page and passage id while changing the PDF identity.
+            self.0
+                .call(move |db| {
+                    db.execute(
+                        "UPDATE paper SET content_hash=lower(hex(zeroblob(32))) WHERE id=?1",
+                        [paper.get()],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .ok()?;
+            Some("2".to_owned())
+        })
+    }
+}
+
 struct FixtureImageVerifier(PaperId);
 
 impl notebook::visual::ImageVerifier for FixtureImageVerifier {
@@ -58,7 +89,10 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
                 return None;
             }
             if visual == PdfVisual::Page {
-                return (page == 2
+                if page == 2 && property == VisualProperty::Count && question.contains("Table 3") {
+                    return Some("7".into());
+                }
+                return ((page == 2 || page == 1)
                     && property == VisualProperty::Fact
                     && question.contains("label"))
                 .then(|| "Solar input".into());
@@ -77,6 +111,462 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
 }
 
 #[tokio::test]
+async fn grounding_recovers_one_distant_operand_without_losing_the_first()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let other = corpus.paper_ids["distractor.md"];
+    let rows = PassageRepo::new(corpus.db.clone());
+    let row = |ordinal: i64, text: &str| NewPassage {
+        ordinal,
+        page_start: ordinal + 1,
+        page_end: ordinal + 1,
+        char_start: ordinal * 500,
+        char_end: ordinal * 500 + 300,
+        section: Some("Evaluation".into()),
+        text: text.to_owned(),
+        is_reference: false,
+    };
+    let query = "How many percentage points higher is Cedar accuracy than Maple accuracy?";
+    rows.replace_for_paper(other, vec![row(0, "Maple accuracy: 2%")])
+        .await?;
+    let mut settings = Settings::default();
+    settings.retrieval.passages_per_answer = 2;
+    let model = Arc::new(StubLanguageModel::new());
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(settings),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    for include_second in [true, false] {
+        let mut passages = vec![
+            row(0, &format!("Cedar accuracy: 91%\n{query}")),
+            row(
+                1,
+                "How many percentage points higher is training accuracy than validation accuracy?",
+            ),
+        ];
+        if include_second {
+            passages.push(NewPassage {
+                page_start: 21,
+                page_end: 21,
+                ..row(2, "Maple accuracy: 84%")
+            });
+        }
+        let ids = rows.replace_for_paper(paper, passages).await?;
+        let (tx, mut rx) = mpsc::channel(16);
+        let attempts = service
+            .run_benchmark(corpus.topic, query.into(), paper, &tx)
+            .await?;
+        assert!(attempts.len() <= 2);
+        let initial = attempts.first().ok_or("missing attempt")?;
+        assert_eq!(
+            initial.reason,
+            notebook::ask::AttemptReason::MissingOperand,
+            "{attempts:?}"
+        );
+        let position = initial
+            .passages
+            .iter()
+            .position(|id| Some(id) == ids.first())
+            .ok_or("lost first witness")?;
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            if let AnswerEvent::Completed {
+                outcome, citations, ..
+            } = event
+            {
+                result = Some((outcome, citations));
+            }
+        }
+        let (outcome, citations) = result.ok_or("no result")?;
+        if include_second {
+            assert_eq!(outcome, Outcome::Answered, "{attempts:?}");
+            let final_batch = attempts.last().ok_or("missing final attempt")?;
+            assert_eq!(final_batch.passages.get(position), ids.first());
+            assert_eq!(citations.len(), 2);
+            assert!(citations.iter().all(|c| c.paper_id == Some(paper)));
+            assert!(citations.iter().any(|c| c.quote == "Maple accuracy: 84%"));
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert!(citations.is_empty());
+        }
+    }
+    // A complete-looking first batch must not hide contradictory evidence.
+    rows.replace_for_paper(
+        paper,
+        vec![
+            row(
+                0,
+                &format!("{query}\nCedar accuracy: 91%\nMaple accuracy: 84%"),
+            ),
+            row(1, &format!("{query}\n{query}")),
+            row(2, "Maple accuracy: 57%"),
+            row(3, "Cedar accuracy: 70%"),
+        ],
+    )
+    .await?;
+    let (tx, mut rx) = mpsc::channel(16);
+    let attempts = service
+        .run_benchmark(corpus.topic, query.into(), paper, &tx)
+        .await?;
+    let mut outcome = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AnswerEvent::Completed {
+            outcome: status, ..
+        } = event
+        {
+            outcome = Some(status);
+        }
+    }
+    assert_eq!(outcome, Some(Outcome::NotFound), "{attempts:?}");
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/collections");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let model = Arc::new(StubLanguageModel::new().with_stream(["Answer: unrelated [S1]"]));
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let rows = PassageRepo::new(corpus.db.clone());
+    for case in cases.case {
+        let filename = if case.id.starts_with("actions-") {
+            "sources/actions.md"
+        } else if case.id.starts_with("manual-") {
+            "sources/manual.md"
+        } else if case.id.starts_with("table-native") {
+            "sources/native.md"
+        } else if case.id.starts_with("table-") {
+            "sources/scores.md"
+        } else {
+            "sources/guide.md"
+        };
+        let raw = fs::read_to_string(dir.join(filename))?;
+        let text = match case.id.as_str() {
+            "actions-gap" => raw.replace("3.Insert", "5.Insert"),
+            "actions-other" => raw.replace("Removing the battery", "Cleaning the case"),
+            "manual-compact-gap" => raw.replace("Close the lid.", "Close the lid. 5.Lock it."),
+            "manual-gap" => raw.replace("2. Push", "4. Push"),
+            "manual-open" => raw.split_once(" See ").ok_or("missing close")?.0.into(),
+            "manual-repeat" => raw.repeat(2),
+            "table-native-conflict" => raw.replace("Maple", "Cedar"),
+            "table-missingrow" => raw.replace("80.7%    |", ""),
+            "table-tie" => raw.replace("80.7%", "93.2%"),
+            "table-mixed" => raw.replace("80.7%", "80.7"),
+            "table-duplicate" => raw.replace("Cedar", "Maple"),
+            "table-partial" => raw.replace("## Discussion", ""),
+            "table-overflow" => raw.replace("45      ", "18446744073709551615"),
+            "truncated" => raw
+                .split_once("Appendix")
+                .ok_or("no boundary")?
+                .0
+                .to_owned(),
+            "missing" => raw.replace("3. Observations.....25", ""),
+            "repeated" => raw.repeat(2),
+            _ => raw,
+        };
+        let doc = ExtractedDocument {
+            page_count: 1,
+            pages: vec![ExtractedPage {
+                number: 1,
+                blocks: vec![TextBlock {
+                    kind: BlockKind::Body,
+                    text,
+                }],
+            }],
+            ..Default::default()
+        };
+        let batch = chunk(
+            &doc,
+            &ChunkConfig {
+                target_tokens: 23,
+                overlap_tokens: 9,
+                ..Default::default()
+            },
+        )?;
+        assert!(batch.len() > 1);
+        rows.replace_for_paper(paper, batch).await?;
+        if case.id == "count" {
+            let retriever = Retriever::new(
+                corpus.db.clone(),
+                Arc::new(HashEmbedder),
+                RetrievalConfig::default(),
+            );
+            let foreign = TopicRepo::new(corpus.db.clone())
+                .create(TopicName::new("Foreign for scan")?, None)
+                .await?;
+            assert!(retriever.ordered_body(foreign, &[paper]).await?.is_none());
+            assert!(retriever.ordered_body(corpus.topic, &[]).await?.is_none());
+            assert!(
+                retriever
+                    .ordered_body(corpus.topic, &[paper, paper])
+                    .await?
+                    .is_none()
+            );
+        }
+        let (tx, mut rx) = mpsc::channel(16);
+        let attempts = service
+            .run_benchmark(corpus.topic, case.question, paper, &tx)
+            .await?;
+        assert_eq!(
+            attempts.last().and_then(|a| a.checked_value.as_deref()),
+            case.expected_result.as_deref(),
+            "{}",
+            case.id
+        );
+        let mut text = String::new();
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text: value } => text.push_str(&value),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => result = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = result.ok_or("missing completion")?;
+        if case.must_refuse {
+            assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
+            assert!(citations.is_empty());
+        } else {
+            assert_eq!(outcome, Outcome::Answered, "{} {text}", case.id);
+            assert!(
+                text.starts_with(&case.expected_result.ok_or("no result")?),
+                "{text}"
+            );
+            for expected in case.expect_cited {
+                assert!(
+                    citations
+                        .iter()
+                        .any(|c| c.paper_id == Some(paper) && c.quote.contains(&expected.contains)),
+                    "{} {citations:?}",
+                    case.id
+                );
+            }
+        }
+        assert!(model.requests().is_empty(), "{}", case.id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_binds_both_rates_before_subtraction() -> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/rates");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let text = fs::read_to_string(dir.join("sources/trial.md"))?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: i64::try_from(text.chars().count())?,
+                section: Some("Trial".into()),
+                text,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    let model = Arc::new(StubLanguageModel::new().with_stream(["Answer: 80% [S1]."]));
+    let service = AskService {
+        db: corpus.db,
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    for case in cases.case {
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(corpus.topic, case.question, paper, &tx)
+            .await?;
+        let mut answer = String::new();
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => result = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = result.ok_or("missing completion")?;
+        if case.must_refuse {
+            assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
+            assert!(citations.is_empty());
+        } else {
+            assert_eq!(outcome, Outcome::Answered, "{} {answer}", case.id);
+            assert!(
+                answer.starts_with(&case.expected_result.ok_or("missing gap")?),
+                "{answer}"
+            );
+            assert_eq!(citations.len(), 2);
+            for (anchor, citation) in case.expect_cited.iter().zip(citations) {
+                assert_eq!(citation.paper_id, Some(paper));
+                assert_eq!(citation.quote, anchor.contains, "{}", case.id);
+            }
+        }
+        assert!(model.requests().is_empty(), "{}", case.id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_explains_unsearchable_scans_before_generation() -> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let scan = ExtractedDocument {
+        page_count: 1,
+        pages: vec![ExtractedPage {
+            number: 1,
+            blocks: vec![TextBlock {
+                kind: BlockKind::ImageRegion,
+                text: PAGE_SNAPSHOT_LABEL.into(),
+            }],
+        }],
+        ..Default::default()
+    };
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(paper, chunk(&scan, &ChunkConfig::default())?)
+        .await?;
+    let model = Arc::new(StubLanguageModel::new());
+    let mut service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let retriever = Retriever::new(
+        corpus.db.clone(),
+        Arc::new(HashEmbedder),
+        RetrievalConfig::default(),
+    );
+    assert!(retriever.image_only(corpus.topic, &[paper]).await?);
+    let overview = service
+        .analysis_passages(corpus.topic, &[], "general overview")
+        .await?;
+    assert!(!overview.is_empty());
+    assert!(overview.iter().all(|hit| hit.paper_id != paper));
+    let foreign = TopicRepo::new(corpus.db.clone())
+        .create(TopicName::new("Foreign")?, None)
+        .await?;
+    assert!(!retriever.image_only(foreign, &[paper]).await?);
+    assert!(
+        !retriever
+            .image_only(corpus.topic, &[paper, corpus.paper_ids["follow-up.md"]])
+            .await?
+    );
+    for vision in [false, true] {
+        if vision {
+            service.image_verifier = Some(Arc::new(FixtureImageVerifier(paper)));
+        }
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(
+                corpus.topic,
+                "Who conducted the expedition?".into(),
+                paper,
+                &tx,
+            )
+            .await?;
+        let mut text = String::new();
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text: value } => text.push_str(&value),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome, Outcome::NotFound);
+                    assert!(citations.is_empty());
+                    completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(completed && text.contains("searchable text"), "{text}");
+        assert!(
+            text.contains(if vision { "page number" } else { "OCR" }),
+            "{text}"
+        );
+    }
+    // A configured reader can inspect a sole page, but it must not guess a
+    // location on a longer document with only one indexed snapshot.
+    for count in [2_i64, 1] {
+        corpus
+            .db
+            .call(move |db| {
+                db.execute(
+                    "UPDATE paper SET page_count=?1 WHERE id=?2",
+                    [count, paper.get()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(
+                corpus.topic,
+                "What is the label in the diagram?".into(),
+                paper,
+                &tx,
+            )
+            .await?;
+        let mut outcome = None;
+        while let Ok(event) = rx.try_recv() {
+            if let AnswerEvent::Completed {
+                outcome: status,
+                citations,
+                ..
+            } = event
+            {
+                if count == 1 {
+                    assert!(citations.iter().any(|c| c.paper_id == Some(paper)
+                        && c.page == "1"
+                        && c.quote == PAGE_SNAPSHOT_LABEL));
+                } else {
+                    assert!(citations.is_empty());
+                }
+                outcome = Some(status);
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(if count == 1 {
+                Outcome::Answered
+            } else {
+                Outcome::NotFound
+            })
+        );
+    }
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
 -> Result<(), Box<dyn Error>> {
     let corpus = graph_corpus().await?;
@@ -85,7 +575,7 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     let passages = PassageRepo::new(corpus.db.clone());
     let chart = "Chart: Survey by country\nSeries: Local parks are important\nNorthland: 60% | Eastland: 57%";
     let image = format!("{}0.", domain::dto::IMAGE_REGION_PREFIX);
-    let first_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7\nchart 2");
+    let first_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7\nchart 2\ntable 3");
     let second_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nchart 2");
     let boxed_url = "URL in orange box:\nhttps://example.org/Sample6gb";
     let ambiguous_url = "URL in green box:\nhttps://example.org/green";
@@ -159,6 +649,7 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         Arc::new(HashEmbedder),
         RetrievalConfig::from(service.settings.as_ref()),
     );
+    assert!(!retriever.image_only(corpus.topic, &[paper]).await?);
     for (scope, page, color) in [
         (vec![other], 2, "orange"),
         (vec![paper, other], 2, "orange"),
@@ -224,6 +715,9 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
             vec![paper],
             None,
         ),
+        ("How many rows are in Table 3?", vec![paper], None),
+        ("How many rows are in Table 3?", vec![paper, other], None),
+        ("How many rows are in Table 3?", vec![], None),
         (photo, vec![paper, other], None),
         (photo, vec![other], None),
         (
@@ -269,6 +763,29 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         }
     }
     assert!(model.requests().is_empty());
+    let changed = AskService {
+        image_verifier: Some(Arc::new(ReplacingImageVerifier(corpus.db.clone()))),
+        ..service
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    changed
+        .run(corpus.topic, None, photo.into(), vec![paper], None, &tx)
+        .await?;
+    let mut ended = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Delta { text } => assert!(!text.contains("**2**"), "stale visual claim"),
+            AnswerEvent::Completed {
+                outcome, citations, ..
+            } => {
+                assert_eq!(outcome, Outcome::NotFound);
+                assert!(citations.is_empty());
+                ended = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(ended);
     Ok(())
 }
 
@@ -1902,5 +2419,46 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
             }
         )
     }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_oversized_prompts_do_not_reach_the_reader() -> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let text = format!("Solar radiation {}", "&".repeat(24_000));
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: i64::try_from(text.len())?,
+                section: None,
+                text,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    let model = Arc::new(StubLanguageModel::new().with_stream(["Solar radiation [S1]."]));
+    let service = AskService {
+        db: corpus.db,
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    let result = service
+        .run_benchmark(corpus.topic, "What is solar radiation?".into(), paper, &tx)
+        .await;
+    assert!(result.is_err());
+    assert!(model.requests().is_empty());
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, AnswerEvent::Delta { .. }));
+    }
     Ok(())
 }

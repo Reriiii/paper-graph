@@ -1,0 +1,170 @@
+[[case]]
+id = "count"
+question = "How many chapters are in this report?"
+expected_result = "5"
+expect_cited = [{source="guide.md", contains="1. Những bước đầu"}, {source="guide.md", contains="5. Future research"}]
+
+[[case]]
+id = "ordered"
+question = "What are the last 2 chapters listed in the table of contents?"
+expected_result = "Interpretation; Future research"
+expect_cited = [{source="guide.md", contains="4. Interpretation"}, {source="guide.md", contains="5. Future research"}]
+
+[[case]]
+id = "truncated"
+question = "List all chapters in the table of contents."
+must_refuse = true
+
+[[case]]
+id = "missing"
+question = "How many chapters does the book have?"
+must_refuse = true
+
+[[case]]
+id = "repeated"
+question = "How many chapters are in this report?"
+must_refuse = true
+
+[[case]]
+id = "insufficient"
+question = "List the first 6 chapters in the table of contents."
+must_refuse = true
+
+[[case]]
+id = "table-lookup"
+question = "What is the accuracy for Maple in Table 3?"
+expected_result = "80.7%"
+expect_cited = [{source="scores.md", contains="Maple | 80.7%"}]
+
+[[case]]
+id = "table-sum"
+question = "What is the total samples in Table 3?"
+expected_result = "141"
+expect_cited = [{source="scores.md", contains="Cedar | 82.4%"}, {source="scores.md", contains="Birch | 93.2%"}]
+
+[[case]]
+id = "table-argmax"
+question = "Which model has the highest accuracy in Table 3?"
+expected_result = "Birch"
+expect_cited = [{source="scores.md", contains="Birch | 93.2%"}]
+
+[[case]]
+id = "table-argmin"
+question = "Which model has the lowest accuracy in Table 3?"
+expected_result = "Maple"
+expect_cited = [{source="scores.md", contains="Maple | 80.7%"}]
+
+[[case]]
+id = "table-list"
+question = "List all models in Table 3."
+expected_result = "Cedar; Maple; Birch"
+expect_cited = [{source="scores.md", contains="Maple | 80.7%"}]
+
+[[case]]
+id = "table-count"
+question = "How many rows are in Table 3?"
+expected_result = "3"
+expect_cited = [{source="scores.md", contains="Cedar | 82.4%"}]
+
+[[case]]
+id = "table-unknown"
+question = "What is the accuracy for Oak in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-missingrow"
+question = "How many rows are in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-tie"
+question = "Which model has the highest accuracy in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-mixed"
+question = "Which model has the lowest accuracy in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-duplicate"
+question = "What is the accuracy for Maple in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-wrong"
+question = "What is the accuracy for Maple in Table 5?"
+must_refuse = true
+
+[[case]]
+id = "table-partial"
+question = "How many rows are in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-rate"
+question = "What is the total accuracy in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-overflow"
+question = "What is the total samples in Table 3?"
+must_refuse = true
+
+[[case]]
+id = "table-native"
+question = "What is the accuracy for Cedar in Table 4?"
+expected_result = "84.0%"
+expect_cited = [{source="native.md", contains="Model: Cedar | Accuracy: 84.0%"}]
+
+[[case]]
+id = "table-native-conflict"
+question = "What is the accuracy for Cedar in Table 4?"
+must_refuse = true
+
+[[case]]
+id = "table-native-count"
+question = "How many rows are in Table 4?"
+must_refuse = true
+
+[[case]]
+id = "manual-count"
+question = "How many steps are required to replace the cover? Write the answer in integer format."
+expected_result = "3"
+expect_cited = [{source="manual.md",contains="To replace the cover:"},{source="manual.md",contains="3. Close the lid."}]
+
+[[case]]
+id = "manual-gap"
+question = "How many steps are needed to replace the cover?"
+must_refuse = true
+
+[[case]]
+id = "manual-open"
+question = "How many steps are required to replace the cover?"
+must_refuse = true
+
+[[case]]
+id = "manual-repeat"
+question = "How many steps does it take to replace the cover?"
+must_refuse = true
+
+[[case]]
+id = "actions-count"
+question = "How many steps are needed for installing the battery?"
+expected_result = "4"
+expect_cited = [{source="actions.md",contains="3.Insert the battery."},{source="actions.md",contains="Removing the battery"}]
+
+[[case]]
+id = "actions-gap"
+question = "How many steps are needed to install the battery?"
+must_refuse = true
+
+[[case]]
+id = "actions-other"
+question = "How many steps are needed for installing the battery?"
+must_refuse = true
+
+[[case]]
+id = "manual-compact-gap"
+question = "How many steps are needed to replace the cover?"
+must_refuse = true

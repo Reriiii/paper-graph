@@ -555,6 +555,9 @@ pub struct SettingsView {
     pub ingest: IngestSettings,
     /// Defaults for similarity connections.
     pub graph: GraphSettings,
+    /// Whether the active NVIDIA credential is configured.
+    #[serde(default)]
+    pub nvidia_key_configured: bool,
     /// Whether the OpenAI API key is configured.
     pub openai_key_configured: bool,
     /// Whether the OpenAlex API key is configured.
@@ -1063,6 +1066,7 @@ mod tests {
             budget: BudgetSettings::default(),
             ingest: IngestSettings::default(),
             graph: GraphSettings::default(),
+            nvidia_key_configured: false,
             openai_key_configured: true,
             openalex_key_configured: false,
         };

@@ -151,9 +151,31 @@ async fn rejects_incomplete_and_ungrounded_sections() -> TestResult {
     ] {
         let (service, topic, ids) =
             setup(Arc::new(StubLanguageModel::new().with_stream([bad]))).await?;
-        let (tx, _rx) = mpsc::channel(16);
+        let (tx, mut rx) = mpsc::channel(16);
         assert!(service.summarize_paper(topic, ids[0], &tx).await.is_err());
+        drop(tx);
+        while let Some(event) = rx.recv().await {
+            assert!(!matches!(event, AnswerEvent::Delta { .. }), "draft escaped");
+        }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_streams_only_the_validated_text() -> TestResult {
+    let draft = "Themes: Encoders [S1] [S98].\n\nGroups of papers: Models [S2].\n\nOpen questions: Future work [S1].";
+    let model = StubLanguageModel::new().with_stream(["Themes: ", &draft[8..]]);
+    let (service, topic, _) = setup(Arc::new(model)).await?;
+    let (tx, mut rx) = mpsc::channel(16);
+    service.topic_overview(topic, &tx).await?;
+    drop(tx);
+    let mut deltas = Vec::new();
+    while let Some(event) = rx.recv().await {
+        if let AnswerEvent::Delta { text } = event {
+            deltas.push(text);
+        }
+    }
+    assert_eq!(deltas, [draft.replace("[S98]", "")]);
     Ok(())
 }
 
@@ -212,5 +234,49 @@ async fn comparison_rejects_unknown_and_cross_paper_citations_and_preserves_vali
     assert!(
         matches!(&removed.cells[0][0],Cell::Cited{citations,..} if citations[0].passage_id.is_none()&&citations[0].paper_title=="BERT")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn comparison_requires_the_whole_measurement_in_its_own_paper() -> TestResult {
+    let model=Arc::new(StubLanguageModel::new().with_json(json!({"rows":[
+        {"paper_id":1,"cells":{"Results":{"text":"The Cedar test reached 84% accuracy.","sources":["S1"]}}},
+        {"paper_id":2,"cells":{"Results":{"text":"The Cedar test reached 84% accuracy.","sources":["S2"]}}},
+        {"paper_id":3,"cells":{"Results":{"text":"84% accuracy.","sources":["S3"]}}}
+    ]})));
+    let (service, topic, ids) = setup(model).await?;
+    for (id, text) in ids.iter().zip([
+        "The Cedar test reached 84% accuracy.",
+        "The Cedar test reached 60% accuracy.",
+        "The Cedar test did not reach 84% accuracy.",
+    ]) {
+        PassageRepo::new(service.db.clone())
+            .replace_for_paper(
+                *id,
+                vec![NewPassage {
+                    ordinal: 0,
+                    page_start: 1,
+                    page_end: 1,
+                    char_start: 0,
+                    char_end: i64::try_from(text.len())?,
+                    section: None,
+                    text: text.into(),
+                    is_reference: false,
+                }],
+            )
+            .await?;
+    }
+    let table = service
+        .compare_papers(topic, ids, vec!["Results".into()])
+        .await?;
+    let [first, second, third] = table.cells.as_slice() else {
+        return Err("wrong row count".into());
+    };
+    assert!(
+        matches!(first.as_slice(),[Cell::Cited{citations,..}] if citations.iter().any(|citation|citation.quote=="The Cedar test reached 84% accuracy."))
+    );
+    assert_eq!(second.as_slice(), [Cell::NotReported]);
+    assert_eq!(third.as_slice(), [Cell::NotReported]);
+    assert!(table.dropped_uncited_cells);
     Ok(())
 }

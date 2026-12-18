@@ -68,6 +68,12 @@ impl SearchService {
         }
         TopicRepo::new(self.db.clone()).get(topic).await?;
 
+        let nvidia = self.config.embedding_model == domain::settings::NVIDIA_EMBED;
+        let wait = if nvidia {
+            Duration::from_secs(15)
+        } else {
+            EMBEDDING_WAIT
+        };
         let vector = match (mode, &self.embedder) {
             (SearchMode::Hybrid, Some(embedder)) => {
                 // When an interactive request stops waiting, let the metered call record its usage.
@@ -77,7 +83,7 @@ impl SearchService {
                 let task = tokio::spawn(async move {
                     embed_query(embedder.as_ref(), topic, &model, &query).await
                 });
-                tokio::time::timeout(EMBEDDING_WAIT, task)
+                tokio::time::timeout(wait, task)
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -95,8 +101,8 @@ impl SearchService {
             .db
             .call(move |conn| rank_passages(conn, &filter, &expression, vector.as_deref(), &config))
             .await?;
-        let degraded = mode == SearchMode::Hybrid && ranked.best_cosine.is_none();
-        let hits = ranked
+        let mut degraded = mode == SearchMode::Hybrid && ranked.best_cosine.is_none();
+        let mut candidates: Vec<_> = ranked
             .passages
             .into_iter()
             .filter(|passage| {
@@ -105,6 +111,21 @@ impl SearchService {
                         .cosine
                         .is_some_and(|score| f64::from(score) >= self.config.refusal_threshold)
             })
+            .collect();
+        if nvidia
+            && mode == SearchMode::Hybrid
+            && let Some(embedder) = &self.embedder
+        {
+            candidates.truncate(24.max(limit as usize));
+            degraded |= !tokio::time::timeout(
+                wait,
+                crate::hybrid::rerank_passages(embedder.as_ref(), topic, query, &mut candidates),
+            )
+            .await
+            .unwrap_or(false);
+        }
+        let hits = candidates
+            .into_iter()
             .take(limit as usize)
             .map(|passage| {
                 let (snippet, highlights) = snippet(&passage.text, &words);

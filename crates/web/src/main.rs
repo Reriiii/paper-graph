@@ -308,11 +308,9 @@ mod startup {
         tokio::fs::create_dir_all(data_dir.join("tmp")).await?;
         let db = Db::open(&data_dir.join("paper-graph.db"))?;
         let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
-        let openai_api_key = secrets
-            .openai_api_key()
-            .filter(|key| !key.trim().is_empty());
+        let api_key = secrets.model_key(&settings.models);
         let pricing = Pricing::from(&settings);
-        let openai_key_configured = openai_api_key.is_some();
+        let model_key_configured = api_key.is_some();
         let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) =
             if settings.models.is_local() {
                 let embedder: Arc<dyn Embedder> = match settings.models.local_embedding_port {
@@ -323,13 +321,20 @@ mod startup {
                     Arc::new(LocalLlama::new(settings.models.local_port)?),
                     embedder,
                 )
-            } else {
+            } else if settings.models.is_nvidia() {
                 let client = Arc::new(Metered::new(
-                    OpenAi::new(openai_api_key.map(str::to_owned)),
+                    llm::nvidia::Nvidia::new(api_key)?,
                     Arc::new(sink),
                     pricing.clone(),
                 ));
-                let embedder: Arc<dyn Embedder> = if openai_key_configured {
+                (client.clone(), client)
+            } else {
+                let client = Arc::new(Metered::new(
+                    OpenAi::new(api_key.map(str::to_owned)),
+                    Arc::new(sink),
+                    pricing.clone(),
+                ));
+                let embedder: Arc<dyn Embedder> = if model_key_configured {
                     client.clone()
                 } else {
                     Arc::new(OpenAi::new(None))
@@ -379,7 +384,7 @@ mod startup {
             embedder,
             settings: Arc::new(settings),
             data_dir,
-            openai_key_configured,
+            model_key_configured,
             openalex_key_configured: secrets.openalex_api_key().is_some(),
             leptos_options,
         };
@@ -387,13 +392,15 @@ mod startup {
         drop(secrets);
         let listener = TcpListener::bind(address).await?;
         runner.recover().await?;
-        if state.openai_key_configured && !state.settings.models.is_local() {
+        if state.model_key_configured && !state.settings.models.is_nvidia() {
             runner.backfill_embeddings().await?;
-        } else if let Some(name) = state.settings.models.local_vector_model() {
+        } else if (state.model_key_configured || state.settings.models.is_local())
+            && let Some(name) = state.settings.models.local_vector_model()
+        {
             let queued = runner.backfill_vectors(Some(name)).await?;
-            tracing::info!(queued, "Queued local vector backfill");
+            tracing::info!(queued, "Queued named vector backfill");
         }
-        if state.openai_key_configured || state.settings.models.is_local() {
+        if state.model_key_configured || state.settings.models.is_local() {
             tokio::spawn(check_models(state.model.clone(), state.settings.clone()));
         }
 
@@ -425,7 +432,12 @@ mod startup {
         for (role, name) in [
             ("answer", models.answer()),
             ("utility", models.utility()),
-            ("embedding", models.embedding_model.as_str()),
+            (
+                "embedding",
+                models
+                    .local_vector_model()
+                    .unwrap_or(&models.embedding_model),
+            ),
         ] {
             if role == "embedding" && models.is_local() {
                 continue;

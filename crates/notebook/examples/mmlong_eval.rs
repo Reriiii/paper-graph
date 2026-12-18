@@ -55,6 +55,8 @@ struct Prediction {
     index: usize,
     outcome: Outcome,
     answer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_value: Option<String>,
     retrieved_pages: Vec<i64>,
     cited_pages: Vec<i64>,
     #[serde(default)]
@@ -211,6 +213,10 @@ async fn run_questions(
                 index,
                 latency_ms: started.elapsed().as_millis(),
                 source_batches,
+                checked_value: attempts
+                    .last()
+                    .filter(|_| outcome == Outcome::Answered)
+                    .and_then(|attempt| attempt.checked_value.clone()),
                 attempts: Some(attempts),
                 outcome,
                 answer,
@@ -676,6 +682,7 @@ mod tests {
             answer_format: "Str".into(),
         };
         let row = Prediction {
+            checked_value: None,
             index: 0,
             outcome: Outcome::NotFound,
             answer: String::new(),

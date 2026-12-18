@@ -63,6 +63,16 @@ pub struct Pricing {
 impl From<&Settings> for Pricing {
     fn from(settings: &Settings) -> Self {
         let mut prices = settings.prices.clone();
+        // Catalog trials have no invoice data. Explicit per-model prices take precedence.
+        if settings.models.is_nvidia() {
+            use domain::settings::{NVIDIA_EMBED, NVIDIA_RERANK};
+            for id in [settings.models.answer(), NVIDIA_EMBED, NVIDIA_RERANK] {
+                prices.entry(id.into()).or_insert(Price {
+                    input: 0.0,
+                    output: 0.0,
+                });
+            }
+        }
         for model in ASK_MODELS {
             prices.entry(model.id.to_owned()).or_insert(model.price);
         }
@@ -165,6 +175,10 @@ impl<M> Metered<M> {
 }
 
 impl<M: LanguageModel> LanguageModel for Metered<M> {
+    fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {
+        self.inner.fits_prompt(request)
+    }
+
     fn stream_text(
         &self,
         request: GenerationRequest,
@@ -208,6 +222,31 @@ impl<M: LanguageModel> LanguageModel for Metered<M> {
 }
 
 impl<M: Embedder> Embedder for Metered<M> {
+    fn embed_query<'a>(
+        &'a self,
+        request: &'a EmbeddingRequest,
+    ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+        Box::pin(async move {
+            self.check_paid_call(&request.context).await?;
+            let response = self.inner.embed_query(request).await?;
+            self.record_usage(&request.context, &response.usage).await;
+            Ok(response)
+        })
+    }
+
+    fn rerank<'a>(
+        &'a self,
+        ctx: &'a CallContext,
+        query: &'a str,
+        passages: &'a [&'a str],
+    ) -> BoxFuture<'a, Result<crate::traits::Rankings, ModelError>> {
+        Box::pin(async move {
+            self.check_paid_call(ctx).await?;
+            let result = self.inner.rerank(ctx, query, passages).await?;
+            self.record_usage(ctx, &result.usage).await;
+            Ok(result)
+        })
+    }
     fn embed<'a>(
         &'a self,
         request: &'a EmbeddingRequest,

@@ -297,7 +297,7 @@ impl TestAppBuilder {
             embedder: Arc::new(HashEmbedder),
             settings: Arc::new(self.settings),
             data_dir: data_dir.path().to_owned(),
-            openai_key_configured: self.openai_key_configured,
+            model_key_configured: self.openai_key_configured,
             openalex_key_configured: false,
             leptos_options,
         };

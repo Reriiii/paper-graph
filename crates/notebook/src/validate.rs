@@ -10,6 +10,7 @@ use store::conversations::NewCitation;
 
 use crate::prompt::{AnswerSources, preview};
 
+mod excerpt;
 mod quantity;
 pub(crate) mod scope;
 
@@ -116,9 +117,16 @@ impl AnswerSources<'_> {
         simple_question: Option<&str>,
     ) -> Result<(ValidatedAnswer, Vec<usize>), domain::error::AppError> {
         let mut published = ValidatedAnswer::not_found();
+        if expected_parts == 1
+            && !requested_difference
+            && recovery.is_none()
+            && simple_question.is_some_and(|question| self.conflicting_values(question))
+        {
+            return Ok((published, Vec::new()));
+        }
         let scope = simple_question
             .filter(|_| expected_parts == 1)
-            .map(scope::Scope::new);
+            .map(|question| scope::Scope::new(question, self));
         // Do not use a repaired summary to stand in for separate rejected evidence.
         let standalone = output.len() <= 1024 && !output.trim().contains('\n');
         let mut incomplete = requested_difference;
@@ -184,7 +192,10 @@ impl AnswerSources<'_> {
                     incomplete = true;
                     continue;
                 };
-                if scope.as_ref().is_some_and(|s| !s.accepts(self, &checked)) {
+                if scope
+                    .as_ref()
+                    .is_some_and(|s| !s.accepts(self, &mut checked))
+                {
                     incomplete = true;
                     continue;
                 }
@@ -203,6 +214,13 @@ impl AnswerSources<'_> {
                     })
                 }) {
                     continue;
+                }
+                if let Some(question) = simple_question
+                    && expected_parts == 1
+                    && published.citations.len() < 32
+                    && checked.citations.len() <= 10
+                {
+                    excerpt::focus(self, &mut checked, question);
                 }
                 if let Some(covered) = section.and_then(|index| covered_parts.get_mut(index)) {
                     *covered = true;
@@ -247,7 +265,7 @@ impl AnswerSources<'_> {
             && output.len() <= 512
             && let Some(quote) = self.quantity_quote(question, &chat_markers(output))
             && let Some(mut checked) = self.check_claim(&quote)?
-            && scope.as_ref().is_none_or(|s| s.accepts(self, &checked))
+            && scope.as_ref().is_none_or(|s| s.accepts(self, &mut checked))
         {
             if output.trim().contains('\n') {
                 checked.text.push_str(INCOMPLETE_NOTICE);
@@ -688,7 +706,7 @@ fn abbreviation(claim: &str) -> bool {
     )
 }
 
-fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
+pub(crate) fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
     if quote.len() > 2500 || quote.contains('\n') {
         return None;
     }
@@ -827,6 +845,23 @@ mod tests {
             text: include_str!("../../../fixtures/grounding/answer-scope/sources/bounds.md").into(),
             ..hits[0].clone()
         }];
+        let pair = [
+            hits[0].clone(),
+            RetrievedPassage {
+                passage_id: PassageId::new(2),
+                text: "Robin Vale attended the meeting.".into(),
+                ..hits[0].clone()
+            },
+        ];
+        let (answer, _) = AnswerSources::new(&pair).validate_chat(
+            "Answer: Robin Vale [S1, S2]",
+            false,
+            1,
+            None,
+            Some("Who is the chair?"),
+        )?;
+        assert_eq!(answer.outcome, Outcome::NotFound);
+        assert!(answer.citations.is_empty());
         for case in cases.case {
             let sources = AnswerSources::new(if case.bounds { &bounds } else { &hits });
             let (answer, _) =
@@ -844,6 +879,79 @@ mod tests {
                 );
                 assert!(!answer.text.starts_with("No "));
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grounding_restores_the_complete_sentence_for_a_unique_result_span()
+    -> Result<(), domain::error::AppError> {
+        let result = "7.5/6.1 (accuracy/recall) on Forest and 4.2/5.4 on Lake";
+        let sentence = format!("The margin between Cedar and Maple was {result}.");
+        let reply = format!("Answer: {result} [S1]");
+        let check = |text: &str, question: &str, draft: &str| {
+            let hits = [RetrievedPassage {
+                passage_id: PassageId::new(4),
+                paper_id: PaperId::new(1),
+                paper_title: "Results".into(),
+                year: None,
+                page_start: 3,
+                page_end: 3,
+                section: None,
+                text: text.into(),
+                char_start: 0,
+                char_end: 300,
+                score: 1.0,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            }];
+            AnswerSources::new(&hits).validate_chat(draft, false, 1, None, Some(question))
+        };
+        let question = "What was the margin between Cedar and Maple?";
+        let (answer, _) = check(
+            &format!("Study results. {sentence} Further notes."),
+            question,
+            &reply,
+        )?;
+        assert_eq!(answer.text, format!("> {sentence} [S1]"));
+        assert_eq!(answer.citations.first().map(|c| &c.quote), Some(&sentence));
+        for (text, q, draft) in [
+            (
+                sentence.clone(),
+                "What was the margin between Cedar and Pine?",
+                reply.clone(),
+            ),
+            (format!("{sentence} {sentence}"), question, reply.clone()),
+            (
+                sentence.replace("was ", "was not "),
+                question,
+                reply.clone(),
+            ),
+            (sentence.replace("was ", "was 1"), question, reply.clone()),
+            (
+                sentence.clone(),
+                "What percentage margin between Cedar and Maple?",
+                reply.clone(),
+            ),
+            (sentence.clone(), question, reply.replace("4.2", "2.4")),
+            (sentence.clone(), question, reply.replace("S1", "S3")),
+            (
+                sentence.clone(),
+                question,
+                reply.replace(" on Forest and 4.2/5.4 on Lake", ""),
+            ),
+            (
+                sentence.clone(),
+                question,
+                reply.replace("7.5/6.1 (accuracy/recall) on Forest and ", ""),
+            ),
+        ] {
+            assert_eq!(
+                check(&text, q, &draft)?.0.outcome,
+                Outcome::NotFound,
+                "{q} {draft}"
+            );
         }
         Ok(())
     }

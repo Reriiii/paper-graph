@@ -5,15 +5,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent;
 pub mod analysis;
 pub mod ask;
 mod chart_answer;
+mod collection;
 pub mod compare;
 mod count_difference;
 mod evidence;
 pub mod link_description;
 mod procedure;
 pub mod prompt;
+mod reasoning;
 pub mod validate;
 mod verified;
 pub mod visual;

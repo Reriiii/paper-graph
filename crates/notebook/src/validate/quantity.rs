@@ -9,16 +9,9 @@ impl AnswerSources<'_> {
         }
         let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
         let first = lines.next()?;
-        if let Some(extra) = lines.next() {
-            let (label, note) = answer_label(extra)?;
-            if label != "missing"
-                || lines.next().is_some()
-                || note.contains(['[', ']', '%'])
-                || note.chars().any(char::is_numeric)
-                || note.contains(super::REFUSAL)
-            {
-                return None;
-            }
+        let extra = lines.next();
+        if lines.next().is_some() {
+            return None;
         }
         let answer = match answer_label(first) {
             Some((heading, answer)) if heading == "answer" => answer,
@@ -51,9 +44,78 @@ impl AnswerSources<'_> {
             find_sentence(question, token, &source.text)?
         } else {
             answer_label(first)?;
-            find_sentence(question, prose, &source.text)?
+            find_sentence(question, prose, &source.text)
+                .or_else(|| result_sentence(question, prose, &source.text))?
         };
+        if let Some(extra) = extra {
+            match answer_label(extra) {
+                Some((label, note)) if label == "missing" => {
+                    if note.contains(['[', ']', '%'])
+                        || note.chars().any(char::is_numeric)
+                        || note.contains(super::REFUSAL)
+                    {
+                        return None;
+                    }
+                }
+                _ => {
+                    // An explanation may corroborate a short value. Both lines must
+                    // independently select the same complete sentence in one passage.
+                    let explanation = match answer_label(extra) {
+                        Some((label, text)) if label == "evidence" => text.trim(),
+                        None => extra,
+                        _ => return None,
+                    };
+                    let detail = explanation
+                        .trim_end_matches('.')
+                        .strip_suffix(&format!(" [{marker}]"))?
+                        .trim_end_matches('.');
+                    let query = question.trim().to_ascii_lowercase();
+                    if detail.contains(['[', ']', '>', '<', '!', '?'])
+                        || detail.contains(". ")
+                        || quantity(prose).is_none()
+                        || !(query.starts_with("how many ") || query.starts_with("what "))
+                        || !detail.chars().any(char::is_alphabetic)
+                        || find_sentence(question, detail, &source.text)? != quote
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
         Some(format!("> {quote} [{marker}]"))
+    }
+
+    // Reject conflicting direct lookups even when the model happened to
+    // quote one of them verbatim. Overlap can repeat the same value.
+    pub(super) fn conflicting_values(&self, question: &str) -> bool {
+        if question.len() > 512 {
+            return false;
+        }
+        let query = question.trim().to_ascii_lowercase();
+        if !query.starts_with("how many ") && !query.starts_with("what percentage ") {
+            return false;
+        }
+        let mut value = None;
+        for passage in self.passages {
+            for sentence in super::excerpt::sentences(&passage.text) {
+                let Some(word) = sentence
+                    .split_whitespace()
+                    .find(|s| s.chars().any(char::is_numeric))
+                else {
+                    continue;
+                };
+                let Some(amount) = quantity(word) else {
+                    continue;
+                };
+                if find_sentence(question, word, sentence).is_some() {
+                    if value.as_ref().is_some_and(|old| old != &amount) {
+                        return true;
+                    }
+                    value = Some(amount);
+                }
+            }
+        }
+        false
     }
 }
 
@@ -134,6 +196,100 @@ fn anchors(text: &str) -> impl Iterator<Item = &str> {
                     | "percent"
             )
     })
+}
+
+// A reader may copy the right-hand side of a result verbatim, including
+// several labelled values. Restore the subject and relation from the source.
+// This path cannot infer a calculation, reorder fields or splice two clauses.
+fn result_sentence<'a>(question: &str, fragment: &str, source: &'a str) -> Option<&'a str> {
+    let question = question.trim().to_ascii_lowercase();
+    if !question.starts_with("what ")
+        || question.contains(['<', '>', '=', '+', '/'])
+        || question.contains("percent") && !fragment.contains('%')
+        || fragment.contains(". ")
+        || fragment.contains(['!', '?', ';'])
+        || source.len() > 32_768
+        || fragment.len() > 280
+        || !fragment.starts_with(|c: char| c.is_ascii_digit())
+        || !fragment.chars().any(char::is_alphabetic)
+        || fragment
+            .split_whitespace()
+            .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+            .count()
+            < 2
+    {
+        return None;
+    }
+    let (prefix, after) = source.split_once(fragment)?;
+    if after.contains(fragment) || !after.starts_with('.') {
+        return None;
+    }
+    let (period, tail) = after.split_at_checked(1)?;
+    if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let subject = prefix
+        .rsplit_once(['.', '!', '?', '\n'])
+        .map_or(prefix, |(_, part)| part)
+        .trim_start();
+    if ![" is ", " was ", " are ", " were "]
+        .iter()
+        .any(|verb| subject.ends_with(verb))
+        || !subject.starts_with(char::is_uppercase)
+        || subject.contains([':', ';', '|'])
+    {
+        return None;
+    }
+    let start = prefix.len().checked_sub(subject.len())?;
+    let end = prefix
+        .len()
+        .checked_add(fragment.len())?
+        .checked_add(period.len())?;
+    let sentence = source.get(start..end)?;
+    if sentence.len() > 300 || sentence.contains(['[', ']', '<', '>', '`', '|', '\n']) {
+        return None;
+    }
+    let lower = sentence.to_ascii_lowercase();
+    let words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .collect::<Vec<_>>();
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "not"
+                | "no"
+                | "neither"
+                | "never"
+                | "except"
+                | "without"
+                | "incorrect"
+                | "hypothetical"
+        )
+    }) {
+        return None;
+    }
+    // Require the requested measure in the subject itself. A coincidental
+    // match in a dataset label or the numeric part is insufficient.
+    let heading = subject.to_ascii_lowercase();
+    let measure = anchors(&question).next()?;
+    if !heading
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == measure)
+    {
+        return None;
+    }
+    for word in anchors(&question) {
+        if matches!(
+            word,
+            "and" | "between" | "system" | "previous" | "ones" | "outperformed"
+        ) {
+            continue;
+        }
+        if !words.contains(&word) {
+            return None;
+        }
+    }
+    Some(sentence)
 }
 
 fn find_sentence<'a>(question: &str, prose: &str, source: &'a str) -> Option<&'a str> {

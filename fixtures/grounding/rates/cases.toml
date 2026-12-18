@@ -1,0 +1,32 @@
+[[case]]
+id = "decimal-gap"
+question = "How many percentage points higher is Cedar accuracy than Maple accuracy?"
+expected_result = "3.05 percentage points"
+expect_cited = [{source="trial.md", contains="Cedar accuracy: 92.75%"}, {source="trial.md", contains="Maple accuracy: 89.7%"}]
+
+[[case]]
+id = "reverse-gap"
+question = "How many percentage points higher is Maple accuracy than Cedar accuracy?"
+expected_result = "-3.05 percentage points"
+expect_cited = [{source="trial.md", contains="Maple accuracy: 89.7%"}, {source="trial.md", contains="Cedar accuracy: 92.75%"}]
+
+[[case]]
+id = "conflicting-labels"
+question = "How many percentage points higher is Pine accuracy than Cedar accuracy?"
+must_refuse = true
+
+[[case]]
+id = "missing-label"
+question = "How many percentage points higher is Cedar accuracy than Oak accuracy?"
+must_refuse = true
+
+[[case]]
+id = "ordered-periods"
+question = "Compared with 24Q2, in 25Q2, how much higher is the increase rate of completed trials than registered trials?"
+expected_result = "6 percentage points"
+expect_cited = [{source="trial.md", contains="Completed trials 25Q2 24Q2 38%"}, {source="trial.md", contains="Registered trials 25Q2 24Q2 32%"}]
+
+[[case]]
+id = "mismatched-period"
+question = "Compared with 24Q2, in 25Q2, how much higher is the increase rate of abandoned trials than completed trials?"
+must_refuse = true

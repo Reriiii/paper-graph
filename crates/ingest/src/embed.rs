@@ -65,7 +65,9 @@ async fn embed_paper_in_index(
         })
         .peekable();
     let mut embedded = 0;
-    let (batch_inputs, batch_tokens) = if local {
+    let (batch_inputs, batch_tokens) = if local && config.model == domain::settings::NVIDIA_EMBED {
+        (16, 12_000)
+    } else if local {
         (4, 2400)
     } else {
         (MAX_BATCH_INPUTS, MAX_BATCH_TOKENS)
@@ -99,7 +101,7 @@ async fn embed_paper_in_index(
         let response = match embedder.embed(&request).await {
             Ok(response) => response,
             Err(ModelError::MissingApiKey) => {
-                tracing::info!(paper_id = %paper, "embeddings skipped: no OpenAI key");
+                tracing::info!(paper_id = %paper, "embeddings skipped: missing provider key");
                 return Ok(embedded);
             }
             Err(ModelError::BudgetExceeded { .. }) => {
@@ -380,7 +382,8 @@ mod tests {
     async fn reports_budget_and_service_errors_as_plain_messages() -> TestResult {
         let (repo, paper, config) = setup().await?;
         replace_samples(&repo, paper, 1, "sample passage").await?;
-        let unavailable = "The embedding service isn't available. Check the OpenAI key and retry.";
+        let unavailable =
+            "The embedding service isn't available. Check the model provider key and retry.";
         for (error, message) in [
             (
                 ModelError::BudgetExceeded { limit_usd: 5.0 },

@@ -151,6 +151,13 @@ impl Settings {
             }
         }
 
+        if self.retrieval.max_recovery_rounds > 2 {
+            errors.push(SettingsError::new(
+                "retrieval.max_recovery_rounds",
+                "must be at most two",
+            ));
+        }
+
         for (key, name) in [
             ("models.answer_model", &self.models.answer_model),
             ("models.utility_model", &self.models.utility_model),
@@ -161,7 +168,9 @@ impl Settings {
                     key,
                     "model name must contain non-whitespace text",
                 ));
-            } else if !self.models.is_local() && !self.prices.contains_key(name) {
+            } else if self.models.provider == ModelProvider::OpenAi
+                && !self.prices.contains_key(name)
+            {
                 errors.push(SettingsError::new(
                     key,
                     format!("missing price at prices.{name:?}"),
@@ -275,6 +284,12 @@ impl Default for ServerSettings {
     }
 }
 
+/// Hosted models used together by the NVIDIA provider.
+pub const NVIDIA_CHAT: &str = "nvidia/nemotron-3-ultra-550b-a55b";
+pub const NVIDIA_SUPER: &str = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+pub const NVIDIA_EMBED: &str = "nvidia/nemotron-3.5-embed-8b";
+pub const NVIDIA_RERANK: &str = "nvidia/nemotron-3.5-rerank-8b";
+
 /// Backend used for generation and retrieval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -283,16 +298,36 @@ pub enum ModelProvider {
     #[default]
     #[serde(rename = "openai")]
     OpenAi,
+    /// NVIDIA API Catalog generation, embeddings and passage reranking.
+    Nvidia,
     /// Local llama.cpp generation and keyword retrieval.
     LlamaCpp,
+}
+
+/// Shared by answer generation, review and utility calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NvidiaModel {
+    #[default]
+    Ultra,
+    Super,
+}
+impl NvidiaModel {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Ultra => NVIDIA_CHAT,
+            Self::Super => NVIDIA_SUPER,
+        }
+    }
 }
 
 /// Model names and embedding dimensions.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSettings {
-    /// Active backend. Both providers retain their own configuration.
+    /// Active backend. All providers retain their own configuration.
     pub provider: ModelProvider,
+    pub nvidia_model: NvidiaModel,
     /// Loopback port for llama.cpp.
     pub local_port: NonZeroU16,
     /// llama.cpp alias used for both answer and utility generation.
@@ -321,6 +356,7 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             provider: ModelProvider::default(),
+            nvidia_model: NvidiaModel::default(),
             local_port: NonZeroU16::MIN.saturating_add(8079),
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             local_embedding_port: None,
@@ -341,15 +377,24 @@ impl ModelSettings {
         self.provider == ModelProvider::LlamaCpp
     }
 
-    /// The vector namespace active for local retrieval and ingestion.
+    pub fn is_nvidia(&self) -> bool {
+        self.provider == ModelProvider::Nvidia
+    }
+
+    /// Model-specific index, separate from the legacy OpenAI column.
     pub fn local_vector_model(&self) -> Option<&str> {
+        if self.is_nvidia() {
+            return Some(NVIDIA_EMBED);
+        }
         (self.is_local() && self.local_embedding_port.is_some())
             .then_some(self.local_embedding_model.as_str())
     }
 
     /// Model sent for the next answer.
     pub fn answer(&self) -> &str {
-        if self.is_local() {
+        if self.is_nvidia() {
+            self.nvidia_model.id()
+        } else if self.is_local() {
             &self.local_model
         } else {
             &self.answer_model
@@ -358,7 +403,9 @@ impl ModelSettings {
 
     /// Model sent for the next utility request.
     pub fn utility(&self) -> &str {
-        if self.is_local() {
+        if self.is_nvidia() {
+            self.nvidia_model.id()
+        } else if self.is_local() {
             &self.local_model
         } else {
             &self.utility_model
@@ -436,6 +483,8 @@ pub struct RetrievalSettings {
     pub passages_per_answer: i64,
     /// Minimum relevance for answering, on a scale from 0 to 1.
     pub refusal_threshold: f64,
+    /// Maximum distinct evidence recovery rounds shared by one answer (0–2).
+    pub max_recovery_rounds: u8,
 }
 
 impl Default for RetrievalSettings {
@@ -443,6 +492,7 @@ impl Default for RetrievalSettings {
         Self {
             passages_per_answer: 10,
             refusal_threshold: 0.30,
+            max_recovery_rounds: 1,
         }
     }
 }
@@ -499,6 +549,7 @@ mod tests {
             "server": {"port": 7878},
             "models": {
                 "provider": "openai",
+                "nvidia_model": "ultra",
                 "local_port": 8080,
                 "local_model": "qwen2.5-7b-instruct-q4-k-m",
                 "local_embedding_model": "qwen3-embedding-0.6b-q8",
@@ -520,7 +571,7 @@ mod tests {
                 "extract_timeout_secs": 120,
                 "concurrent_jobs": 2,
             },
-            "retrieval": {"passages_per_answer": 10, "refusal_threshold": 0.30},
+            "retrieval": {"passages_per_answer": 10, "refusal_threshold": 0.30, "max_recovery_rounds": 1},
             "graph": {"similar_top_k": 5, "default_similarity_threshold": 0.55, "assisted_chat": false},
         });
         let defaults = Settings::default();
@@ -529,6 +580,15 @@ mod tests {
         assert_eq!(from_value::<Settings>(contract)?, defaults);
         assert_eq!(defaults.validate(), Ok(()));
         Ok(())
+    }
+
+    #[test]
+    fn recovery_budget_is_bounded_and_can_be_disabled() {
+        let mut settings = Settings::default();
+        settings.retrieval.max_recovery_rounds = 0;
+        assert!(settings.validate().is_ok());
+        settings.retrieval.max_recovery_rounds = 3;
+        assert!(settings.validate().is_err());
     }
 
     #[test]
