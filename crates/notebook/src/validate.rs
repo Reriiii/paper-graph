@@ -10,6 +10,7 @@ use store::conversations::NewCitation;
 
 use crate::prompt::{AnswerSources, preview};
 
+mod excerpt;
 mod quantity;
 pub(crate) mod scope;
 
@@ -206,6 +207,13 @@ impl AnswerSources<'_> {
                     })
                 }) {
                     continue;
+                }
+                if let Some(question) = simple_question
+                    && expected_parts == 1
+                    && published.citations.len() < 32
+                    && checked.citations.len() <= 10
+                {
+                    excerpt::focus(self, &mut checked, question);
                 }
                 if let Some(covered) = section.and_then(|index| covered_parts.get_mut(index)) {
                     *covered = true;

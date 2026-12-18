@@ -12,3 +12,6 @@ The manager is not Terry North.
 Lead: Robin Vale
 Lead: Mira Vale
 Chair: Robin Vale
+The extraction stage uses a sparse vocabulary. The validation stage uses a dense vocabulary.
+The auditors measured semantic similarity with the Riverstone encoder.
+Café Ánh Dương hosts the annual language workshop.

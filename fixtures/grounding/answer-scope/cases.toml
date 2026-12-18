@@ -194,3 +194,23 @@ must_refuse = true
 question = "How many employees work at Cedar Labs?"
 reply = "Answer: 7 [S1]\nTerry North works at Cedar Labs [S1]."
 must_refuse = true
+
+[[case]]
+question = "Which vocabulary does the validation stage use?"
+reply = "Answer: A dense vocabulary [S1]."
+anchor = "The validation stage uses a dense vocabulary."
+
+[[case]]
+question = "How did the auditors measure semantic similarity?"
+reply = "Answer: They used the Riverstone encoder to measure semantic similarity [S1]."
+anchor = "The auditors measured semantic similarity with the Riverstone encoder."
+
+[[case]]
+question = "Where is the annual language workshop?"
+reply = "Answer: Café Ánh Dương [S1]."
+anchor = "Café Ánh Dương hosts the annual language workshop."
+
+[[case]]
+question = "Which vocabulary does the validation stage use?"
+reply = "Answer: A dense vocabulary [S99]."
+must_refuse = true

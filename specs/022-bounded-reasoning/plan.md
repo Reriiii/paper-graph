@@ -104,3 +104,26 @@ rendered pages in one process. Isolate page rendering between those test
 apps with a test-only async lock. Include router construction by other tests
 in the shared side of the lock. Keep concurrency within a single app
 and all stream-only tests. Repeat both modes. Do not change server locking.
+
+For US14 measure direct answer grounding on public QASPER text. Use
+the existing Kaggle benchmark adapter with the public inputs. Freeze
+the unmodified service at 48d2576, select 48 papers from sorted document
+IDs starting at offset 30, and keep all questions. Use the first 12
+papers for diagnostics and the rest for evaluation. The model receives
+only the question and retrieved sources. Use reference annotations only
+for offline scoring. Track changes to answers, coverage and exact quote
+support on identical model drafts, including negative controls. Reuse
+the Rust validator, stored passage IDs and the 300-character quote
+contract. Avoid more calls, external services in the app, new crates,
+migrations and inference settings. Principles I–V still apply.
+
+For the paired diagnostic, count questions where a displayed citation
+contains at least one complete annotated extractive span with four or
+more letters. Normalize case and punctuation and match whole tokens.
+Count one hit at most per question. Include refusals in the denominator.
+Replay single-draft direct questions and require an exact match to the
+original answer, source markers and excerpts at baseline. Report excluded
+records and inspect changes in either direction. Resample by paper
+(10,000 draws) for the 95% interval on the paired difference. This tests
+visible evidence, separate from answer correctness. A nonpositive lower bound
+or any newly unsupported answer blocks promotion.

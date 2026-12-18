@@ -134,3 +134,12 @@ object. Missing spaces after ordinals must not cause silent undercounts.
 Concurrent page loads for the same topic on one local server must
 finish and include the composer. Check completion independently of
 parallel test runtimes.
+
+### US14 — See the actual evidence for a direct answer (P1)
+
+A reader opening a chat citation should see the relevant sentence
+even when it occurs late in the cited passage. Preserve the original
+words and source marker. Avoid a misleading excerpt for competing facts.
+Recover rejected short answers only when the source can support a
+complete, attributable statement. Do not infer an exhaustive list or
+a new answer from a partially supported draft.
