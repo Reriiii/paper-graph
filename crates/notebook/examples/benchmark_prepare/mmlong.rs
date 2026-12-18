@@ -1,6 +1,81 @@
 use super::{EvalResult, Value, identifier, json, qasper};
 use std::collections::BTreeMap;
 
+fn count(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let mut groups = text.split(',');
+    let first = groups.next()?;
+    if first.is_empty()
+        || !first.bytes().all(|b| b.is_ascii_digit())
+        || (text.contains(',') && first.len() > 3)
+        || !groups.all(|g| g.len() == 3 && g.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    text.replace(',', "").parse().ok()
+}
+
+// Accept only the application's two-line count comparison with both
+// operands, matching labels, direction and independently checked arithmetic.
+fn difference(first: &str, evidence: &str) -> Option<u64> {
+    let (a, rest) = first.split_once(" has ")?;
+    let (n, rest) = rest.split_once(' ')?;
+    let (direction, rest) = rest.split_once(' ')?;
+    let (_, b) = rest.rsplit_once(" than ")?;
+    let (left, right) = evidence.split_once(", and ")?;
+    let left = count(left.strip_prefix(a)?.strip_prefix(" has ")?)?;
+    let right = count(right.strip_prefix(b)?.strip_prefix(" has ")?)?;
+    let delta = match direction {
+        "more" => left.checked_sub(right)?,
+        "fewer" => right.checked_sub(left)?,
+        _ => return None,
+    };
+    (count(n)? == delta).then_some(delta)
+}
+
+/// Extract without consulting reference answers, types, or annotated pages.
+fn normalized(question: &str, raw: &str) -> EvalResult<Value> {
+    let mut parts = Vec::new();
+    let mut previous = None;
+    for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        // Collapse adjacent repeats only when both text and citations agree.
+        if previous.replace(line) == Some(line) {
+            continue;
+        }
+        if line == "Some parts of the question could not be verified in the available passages." {
+            continue;
+        }
+        let cleaned = qasper::clean(line)?.replace(" , ", ", ");
+        let part = cleaned
+            .trim_start_matches("> ")
+            .trim_end_matches('.')
+            .trim()
+            .trim_matches(['`', '*'])
+            .trim();
+        if !part.is_empty() {
+            parts.push(part.to_owned());
+        }
+    }
+    let result = match parts.as_slice() {
+        [only] => {
+            let literal = only
+                .strip_prefix("The count in the image is **")
+                .or_else(|| {
+                    only.strip_suffix(" steps")
+                        .filter(|_| question.to_ascii_lowercase().contains("how many steps"))
+                });
+            literal
+                .and_then(count)
+                .map_or_else(|| only.clone(), |n| n.to_string())
+        }
+        [first, second] if question.to_ascii_lowercase().contains("how many") => {
+            difference(first, second).map_or_else(|| parts.join("\n"), |n| n.to_string())
+        }
+        _ => parts.join("\n"),
+    };
+    Ok(json!({"version": "multipart-v1", "answer":result,"parts":parts}))
+}
+
 /// Only an explicit refusal can earn abstention credit. Keep infrastructure failures
 /// in the denominator even when the corresponding question is unanswerable.
 pub(super) fn prepare(input: Vec<Value>, samples: &Value) -> EvalResult<Vec<Value>> {
@@ -95,6 +170,15 @@ pub(super) fn prepare(input: Vec<Value>, samples: &Value) -> EvalResult<Vec<Valu
         }
         row["doc_id"] = json!(doc);
         row["evaluation"] = json!({"status":status,"direct_answer":pred,"exact_match":hit});
+        if status == "answered" {
+            let mut diagnostic = normalized(
+                sample["question"].as_str().unwrap_or_default(),
+                identifier(&row, "answer")?,
+            )?;
+            diagnostic["exact_match"] =
+                json!(expected != "Not answerable" && diagnostic["answer"] == expected);
+            row["evaluation"]["normalized"] = diagnostic;
+        }
         output.push(row);
     }
     println!(
@@ -110,6 +194,41 @@ pub(super) fn prepare(input: Vec<Value>, samples: &Value) -> EvalResult<Vec<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_keeps_all_parts_and_recovers_counts_without_labels() -> EvalResult<()> {
+        for (question, raw, normalized) in [
+            ("How many?", "The count in the image is **2** [S1].", "2"),
+            ("How many?", "> 44 [S2]", "44"),
+            ("How many steps?", "**2 steps** [S1].", "2"),
+            (
+                "How many more pairs?",
+                "Maple has 12,300 more pairs than Elm [S1, S2].\n\nMaple has 13,300 [S1], and Elm has 1,000 [S2].",
+                "12300",
+            ),
+            ("Which?", "Oak [S1].\n\nBirch [S2].", "Oak\nBirch"),
+            ("Which?", "Oak [S1].\n\nOak [S1].", "Oak"),
+            ("Which?", "Oak [S1].\n\nOak [S2].", "Oak\nOak"),
+            (
+                "How many more?",
+                "A has 8 more pairs than B [S1, S2].\nA has 9 [S1], and B has 2 [S2].",
+                "A has 8 more pairs than B\nA has 9, and B has 2",
+            ),
+            ("How many?", "12 or 14 [S1].", "12 or 14"),
+            ("Which?", "[12, 14] [S1].", "[12, 14]"),
+            ("What value?", "42% [S1].", "42%"),
+        ] {
+            let rows = prepare(
+                vec![json!({"index":0,"outcome":"answered","answer":raw})],
+                &json!([{"doc_id":"test", "question":question, "answer":"unrelated"}]),
+            )?;
+            let row = rows.first().ok_or("no row")?;
+            assert_eq!(row["answer"], raw);
+            assert_eq!(row["evaluation"]["normalized"]["answer"], normalized);
+            assert_eq!(row["evaluation"]["normalized"]["exact_match"], false);
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_an_explicit_refusal_can_score_on_unanswerable() -> EvalResult<()> {
