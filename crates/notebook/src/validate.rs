@@ -691,7 +691,7 @@ fn abbreviation(claim: &str) -> bool {
     )
 }
 
-fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
+pub(crate) fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a str> {
     if quote.len() > 2500 || quote.contains('\n') {
         return None;
     }

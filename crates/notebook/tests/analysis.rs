@@ -236,3 +236,47 @@ async fn comparison_rejects_unknown_and_cross_paper_citations_and_preserves_vali
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn comparison_requires_the_whole_measurement_in_its_own_paper() -> TestResult {
+    let model=Arc::new(StubLanguageModel::new().with_json(json!({"rows":[
+        {"paper_id":1,"cells":{"Results":{"text":"The Cedar test reached 84% accuracy.","sources":["S1"]}}},
+        {"paper_id":2,"cells":{"Results":{"text":"The Cedar test reached 84% accuracy.","sources":["S2"]}}},
+        {"paper_id":3,"cells":{"Results":{"text":"84% accuracy.","sources":["S3"]}}}
+    ]})));
+    let (service, topic, ids) = setup(model).await?;
+    for (id, text) in ids.iter().zip([
+        "The Cedar test reached 84% accuracy.",
+        "The Cedar test reached 60% accuracy.",
+        "The Cedar test did not reach 84% accuracy.",
+    ]) {
+        PassageRepo::new(service.db.clone())
+            .replace_for_paper(
+                *id,
+                vec![NewPassage {
+                    ordinal: 0,
+                    page_start: 1,
+                    page_end: 1,
+                    char_start: 0,
+                    char_end: i64::try_from(text.len())?,
+                    section: None,
+                    text: text.into(),
+                    is_reference: false,
+                }],
+            )
+            .await?;
+    }
+    let table = service
+        .compare_papers(topic, ids, vec!["Results".into()])
+        .await?;
+    let [first, second, third] = table.cells.as_slice() else {
+        return Err("wrong row count".into());
+    };
+    assert!(
+        matches!(first.as_slice(),[Cell::Cited{citations,..}] if citations.iter().any(|citation|citation.quote=="The Cedar test reached 84% accuracy."))
+    );
+    assert_eq!(second.as_slice(), [Cell::NotReported]);
+    assert_eq!(third.as_slice(), [Cell::NotReported]);
+    assert!(table.dropped_uncited_cells);
+    Ok(())
+}

@@ -86,7 +86,7 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
                 return None;
             }
             if visual == PdfVisual::Page {
-                return (page == 2
+                return ((page == 2 || page == 1)
                     && property == VisualProperty::Fact
                     && question.contains("label"))
                 .then(|| "Solar input".into());
@@ -495,6 +495,55 @@ async fn grounding_explains_unsearchable_scans_before_generation() -> Result<(),
         assert!(
             text.contains(if vision { "page number" } else { "OCR" }),
             "{text}"
+        );
+    }
+    // A configured reader can inspect a sole page, but it must not guess a
+    // location on a longer document with only one indexed snapshot.
+    for count in [2_i64, 1] {
+        corpus
+            .db
+            .call(move |db| {
+                db.execute(
+                    "UPDATE paper SET page_count=?1 WHERE id=?2",
+                    [count, paper.get()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(
+                corpus.topic,
+                "What is the label in the diagram?".into(),
+                paper,
+                &tx,
+            )
+            .await?;
+        let mut outcome = None;
+        while let Ok(event) = rx.try_recv() {
+            if let AnswerEvent::Completed {
+                outcome: status,
+                citations,
+                ..
+            } = event
+            {
+                if count == 1 {
+                    assert!(citations.iter().any(|c| c.paper_id == Some(paper)
+                        && c.page == "1"
+                        && c.quote == PAGE_SNAPSHOT_LABEL));
+                } else {
+                    assert!(citations.is_empty());
+                }
+                outcome = Some(status);
+            }
+        }
+        assert_eq!(
+            outcome,
+            Some(if count == 1 {
+                Outcome::Answered
+            } else {
+                Outcome::NotFound
+            })
         );
     }
     assert!(model.requests().is_empty());

@@ -701,6 +701,23 @@ impl AskService {
             return Ok(refusal);
         }
         if retriever.image_only(topic, scope).await? {
+            if purpose.is_none()
+                && query == question
+                && let [paper] = scope
+                && let Some(verifier) = &self.image_verifier
+                && let Some(property) = crate::visual::sole_page_property(question)
+                && PaperRepo::new(self.db.clone())
+                    .get(*paper)
+                    .await?
+                    .page_count
+                    == Some(1)
+                && let Some(passage) = retriever.page_snapshot(topic, scope, Some(1), None).await?
+                && let Some(answer) =
+                    verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
+                        .await?
+            {
+                return Ok(answer);
+            }
             output.record(&AnswerSources::new(&[]), AttemptReason::ImageOnly, None);
             emit(
                 tx,
@@ -1008,7 +1025,9 @@ impl AskService {
                     .await
                 {
                     output.record(&sources, AttemptReason::ContextLimit, None);
-                    Err(AppError::ModelUnavailable{reason:"The question and required sources exceed the model context. Try a narrower selection.".into()})
+                    Err(AppError::ModelUnavailable {
+                        reason: "The question and required sources exceed the model context. Try a narrower selection.".into(),
+                    })
                 } else {
                     if previous.len() != sources.passages.len() {
                         previous.truncate(sources.passages.len());
@@ -1214,7 +1233,7 @@ impl AskService {
     }
 }
 
-async fn within_deadline<T>(
+pub(crate) async fn within_deadline<T>(
     limit: std::time::Duration,
     work: impl Future<Output = Result<T, AppError>>,
 ) -> Result<T, AppError> {

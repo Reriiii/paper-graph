@@ -139,6 +139,16 @@ fn source_identities(
 }
 
 impl SourceSnapshot {
+    /// Whether both selections refer to the same source in the same topic.
+    #[must_use]
+    pub fn same_source(&self, other: &Self, paper: PaperId) -> bool {
+        self.topic == other.topic
+            && self
+                .identities
+                .get(&paper)
+                .is_some_and(|stamp| other.identities.get(&paper) == Some(stamp))
+    }
+
     fn valid(
         &self,
         db: &Connection,
