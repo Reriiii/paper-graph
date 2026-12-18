@@ -3,7 +3,7 @@ use crate::{
     chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
-    validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
+    validate::{RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
     visual::{
         ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
     },
@@ -102,7 +102,6 @@ impl TurnOutput<'_> {
 
 struct AnswerChecks<'a> {
     question: &'a str,
-    buffered: bool,
     compared: Option<[PaperId; 2]>,
     numeric: bool,
     requested_difference: bool,
@@ -484,9 +483,10 @@ impl AskService {
             .answer(topic, &scope, question, history, purpose, &mut output)
             .await;
         match result {
-            Ok((mut answer, buffered)) => {
-                let saved = if buffered {
-                    repo.finish_assisted_answer(
+            Ok(mut answer) => {
+                // Only the validated, persisted message can leave the server.
+                if !repo
+                    .finish_assisted_answer(
                         conversation_id,
                         message_id,
                         answer.text.clone(),
@@ -495,27 +495,19 @@ impl AskService {
                         answer.citations.clone(),
                     )
                     .await?
-                } else {
-                    false
-                };
-                if !saved {
-                    if buffered {
-                        answer = ValidatedAnswer::not_found();
-                    }
-                    let citations = answer.snapshots();
+                {
+                    answer = ValidatedAnswer::not_found();
                     repo.finish_answer(
                         conversation_id,
                         message_id,
                         answer.text.clone(),
                         answer.outcome,
                         answer.flags.clone(),
-                        citations,
+                        Vec::new(),
                     )
                     .await?;
                 }
-                if buffered {
-                    emit(tx, AnswerEvent::Delta { text: answer.text }).await?;
-                }
+                emit(tx, AnswerEvent::Delta { text: answer.text }).await?;
                 emit(
                     tx,
                     AnswerEvent::Completed {
@@ -554,7 +546,7 @@ impl AskService {
         history: Vec<Message>,
         purpose: Option<&'static str>,
         output: &mut TurnOutput<'_>,
-    ) -> Result<(ValidatedAnswer, bool), AppError> {
+    ) -> Result<ValidatedAnswer, AppError> {
         let tx = output.tx;
         let retriever = Retriever::new(
             self.db.clone(),
@@ -587,11 +579,11 @@ impl AskService {
                             },
                         )
                         .await?;
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
-                    return Ok((ValidatedAnswer::not_found(), true));
+                    return Ok(ValidatedAnswer::not_found());
                 }
-                _ => return Ok((ValidatedAnswer::not_found(), true)),
+                _ => return Ok(ValidatedAnswer::not_found()),
             }
         }
         if purpose.is_none()
@@ -607,12 +599,12 @@ impl AskService {
                     verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
                         .await?
                 {
-                    return Ok((answer, true));
+                    return Ok(answer);
                 }
                 let mut refusal = ValidatedAnswer::not_found();
                 refusal.text =
                     "I couldn’t verify the requested detail in the original PDF image.".into();
-                return Ok((refusal, true));
+                return Ok(refusal);
             }
             missing_embedded_count = property == VisualProperty::Count;
         }
@@ -632,9 +624,9 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((answer, true));
+                return Ok(answer);
             }
-            return Ok((ValidatedAnswer::not_found(), true));
+            return Ok(ValidatedAnswer::not_found());
         }
         if purpose.is_none()
             && let Some(condition) = country_max_condition(question)
@@ -652,7 +644,7 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((answer, true));
+                return Ok(answer);
             }
         }
         if purpose.is_none()
@@ -671,7 +663,7 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((answer, true));
+                return Ok(answer);
             }
         }
         if purpose.is_none()
@@ -685,12 +677,12 @@ impl AskService {
                 verified_visual_answer(verifier.as_ref(), passage, target.property, question, tx)
                     .await?
         {
-            return Ok((answer, true));
+            return Ok(answer);
         }
         if missing_embedded_count {
             let mut refusal = ValidatedAnswer::not_found();
             refusal.text = "I couldn’t verify a count from the original PDF. Select one paper and specify its PDF page.".into();
-            return Ok((refusal, true));
+            return Ok(refusal);
         }
         let mut retrieval = if purpose.is_none() {
             Some(
@@ -704,7 +696,6 @@ impl AskService {
         };
         let checks = AnswerChecks {
             question,
-            buffered: purpose.is_none(),
             compared: retrieval
                 .as_ref()
                 .and_then(|result| result.comparison_papers),
@@ -792,9 +783,9 @@ impl AskService {
                 if checks.requested_difference
                     && let Some(answer) = sources.verify_count_difference(question)
                 {
-                    return Ok((answer, checks.buffered));
+                    return Ok(answer);
                 }
-                if checks.buffered && checks.compared.is_none() {
+                if checks.purpose.is_none() && checks.compared.is_none() {
                     if checks.expected_parts == 1
                         && query == question
                         && let Some(answer) = sources.verified_lookup(question)?
@@ -805,13 +796,13 @@ impl AskService {
                             AttemptReason::AmbiguousEvidence
                         };
                         output.record(&sources, reason, None);
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
                     if let Some(answer) = sources.procedure_step_count(question)? {
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
                     if let Some(answer) = sources.chart_response_label(question)? {
-                        return Ok((answer, true));
+                        return Ok(answer);
                     }
                 }
                 let context = CallContext {
@@ -897,7 +888,7 @@ impl AskService {
                         partial.missing.iter().any(|part| missing.contains(part)),
                     )
                 {
-                    return Ok((partial.answer, checks.buffered));
+                    return Ok(partial.answer);
                 }
                 emit(
                     tx,
@@ -906,11 +897,11 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok((partial.answer, checks.buffered));
+                return Ok(partial.answer);
             }
             let (answer, retry, missing) = attempt?;
             if !recovered
-                && checks.buffered
+                && checks.purpose.is_none()
                 && checks.compared.is_none()
                 && answer.outcome == Outcome::Answered
                 && !missing.is_empty()
@@ -987,7 +978,7 @@ impl AskService {
                 )
                 .await?;
             }
-            return Ok((answer, checks.buffered));
+            return Ok(answer);
         }
     }
 
@@ -999,10 +990,8 @@ impl AskService {
         recovery: Option<&RecoveryClaims<'_>>,
         output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
-        let tx = output.tx;
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
-        let mut published = false;
         while let Some(event) = stream.next().await {
             match event? {
                 TextEvent::Delta(delta) => {
@@ -1012,20 +1001,9 @@ impl AskService {
                         });
                     }
                     text.push_str(&delta);
-                    if !checks.buffered {
-                        if published {
-                            emit(tx, AnswerEvent::Delta { text: delta }).await?;
-                        } else if !REFUSAL.starts_with(text.trim_start())
-                            && !text.trim_start().starts_with(REFUSAL)
-                        {
-                            // Keep possible refusals buffered until the final checks.
-                            emit(tx, AnswerEvent::Delta { text: text.clone() }).await?;
-                            published = true;
-                        }
-                    }
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
-                    let (mut answer, missing) = if checks.buffered {
+                    let (mut answer, missing) = if checks.purpose.is_none() {
                         sources.validate_chat(
                             &text,
                             checks.requested_difference,
@@ -1057,10 +1035,8 @@ impl AskService {
                             }
                         }
                     }
-                    let retry = !published && is_model_refusal(&text);
-                    if !published && !checks.buffered && answer.outcome == Outcome::Answered {
-                        emit(tx, AnswerEvent::Delta { text }).await?;
-                    } else if output.trace.is_some() {
+                    let retry = is_model_refusal(&text);
+                    if output.trace.is_some() {
                         let reason = if retry {
                             AttemptReason::ModelRefusal
                         } else if answer.outcome == Outcome::Answered {

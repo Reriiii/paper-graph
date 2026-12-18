@@ -151,9 +151,31 @@ async fn rejects_incomplete_and_ungrounded_sections() -> TestResult {
     ] {
         let (service, topic, ids) =
             setup(Arc::new(StubLanguageModel::new().with_stream([bad]))).await?;
-        let (tx, _rx) = mpsc::channel(16);
+        let (tx, mut rx) = mpsc::channel(16);
         assert!(service.summarize_paper(topic, ids[0], &tx).await.is_err());
+        drop(tx);
+        while let Some(event) = rx.recv().await {
+            assert!(!matches!(event, AnswerEvent::Delta { .. }), "draft escaped");
+        }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn overview_streams_only_the_validated_text() -> TestResult {
+    let draft = "Themes: Encoders [S1] [S98].\n\nGroups of papers: Models [S2].\n\nOpen questions: Future work [S1].";
+    let model = StubLanguageModel::new().with_stream(["Themes: ", &draft[8..]]);
+    let (service, topic, _) = setup(Arc::new(model)).await?;
+    let (tx, mut rx) = mpsc::channel(16);
+    service.topic_overview(topic, &tx).await?;
+    drop(tx);
+    let mut deltas = Vec::new();
+    while let Some(event) = rx.recv().await {
+        if let AnswerEvent::Delta { text } = event {
+            deltas.push(text);
+        }
+    }
+    assert_eq!(deltas, [draft.replace("[S98]", "")]);
     Ok(())
 }
 

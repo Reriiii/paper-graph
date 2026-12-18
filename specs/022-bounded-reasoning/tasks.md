@@ -7,8 +7,8 @@
 
 ## US1 — Publication
 
-- [ ] T003 [US1] Reproduce draft leakage in crates/notebook/tests/analysis.rs.
-- [ ] T004 [US1] Consolidate validation and publication in crates/notebook/src/ask.rs.
+- [x] T003 [US1] Reproduce draft leakage in crates/notebook/tests/analysis.rs.
+- [x] T004 [US1] Consolidate validation and publication in crates/notebook/src/ask.rs.
 
 ## US2 — Rate comparison
 
