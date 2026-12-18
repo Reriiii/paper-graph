@@ -15,4 +15,5 @@ pub mod link_description;
 mod procedure;
 pub mod prompt;
 pub mod validate;
+mod verified;
 pub mod visual;

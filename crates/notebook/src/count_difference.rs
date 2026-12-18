@@ -167,7 +167,7 @@ fn other_measurement(label: &str) -> bool {
     })
 }
 
-fn parse_count(text: &str) -> Option<i64> {
+pub(crate) fn parse_count(text: &str) -> Option<i64> {
     let text = text.trim();
     let mut groups = text.split(',');
     let first = groups.next()?;

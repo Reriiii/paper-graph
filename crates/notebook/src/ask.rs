@@ -59,6 +59,8 @@ pub enum AttemptReason {
     NoEvidence,
     ModelRefusal,
     RejectedDraft,
+    VerifiedEvidence,
+    AmbiguousEvidence,
     Accepted,
 }
 
@@ -772,6 +774,18 @@ impl AskService {
                     return Ok((answer, checks.buffered));
                 }
                 if checks.buffered && checks.compared.is_none() {
+                    if checks.expected_parts == 1
+                        && query == question
+                        && let Some(answer) = sources.verified_lookup(question)?
+                    {
+                        let reason = if answer.outcome == Outcome::Answered {
+                            AttemptReason::VerifiedEvidence
+                        } else {
+                            AttemptReason::AmbiguousEvidence
+                        };
+                        output.record(&sources, reason, None);
+                        return Ok((answer, true));
+                    }
                     if let Some(answer) = sources.procedure_step_count(question)? {
                         return Ok((answer, true));
                     }
