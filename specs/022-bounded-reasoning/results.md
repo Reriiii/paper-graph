@@ -1,5 +1,127 @@
 # Bounded QA evaluation · 18 December 2026
 
+## Extension evaluation
+
+**Decision** Keep the architecture and retain the release gate. The changes
+recover several verifiable results. Coverage on new documents is still low.
+The paired samples do not establish a positive lower confidence bound.
+There was no external judge, leaderboard submission or real vision run.
+
+### Matched replays
+
+The baseline executable includes the role check from `9ecbc84`. The
+candidate is `8886864`. Each pair used the same closed native text index,
+Qwen2.5-7B-Instruct Q4_K_M, Qwen3-Embedding-0.6B Q8 and an 8,192-token
+local context. Each run generated new proposals. I compared the final
+answers to the reference meaning and inspected source locations. A partial
+answer with a correct requested value counts as a match. A list of examples
+in place of a requested count counts as wrong. These criteria differ from
+strict string matching. See the original study below for earlier runs.
+
+| Sample | Correct on answerable questions | Wrong published | Missed answerable questions by refusal | Correct refusals on unanswerable |
+|---|---:|---:|---:|---:|
+| Pilot, 14 questions | 3/9 → 5/9 | 1 → 0 | 5 → 4 | 5/5 → 5/5 |
+| Additional PDFs, 12 questions | 1/8 → 2/8 | 1 → 0 | 6 → 6 | 4/4 → 4/4 |
+| Procedure check, 5 questions | 2/5 → 1/5 | 1 → 0 | 2 → 4 | — |
+
+- **Pilot** — 137–141, 488–491, 494, 650–653. Both runs retrieved all
+  annotated pages on 6/9 answerable cases. Pages 7–8 of one report support
+  the new results for 139 and 140, nine chapters and four ordered titles.
+  The matched baseline published names for 141 after rejecting its count.
+  A previous run declined that question. This variability is why the earlier
+  table and the matched replay are reported separately.
+- **Additional PDFs** — 82, 153, 187, 227, 329, 403, 454, 471, 596, 667,
+  758, 988. Selected by metadata across twelve other documents. The first
+  comparison before the procedure fix yielded one correct entity (82) and
+  one wrong answer (667) in both versions. The fix recovers 667 with the
+  replacement heading and three numbered instructions on page 17. Both
+  matched runs retrieved all annotated pages on 5/8 answerable cases.
+  The gain is on an inspected example.
+- **Procedures** — 96, 401, 476, 894, 904. Both versions verified 96.
+  The baseline published an unrelated instruction for 894. It also
+  matched the count for 904 with a lone quoted digit. That result was lost
+  because the extracted ordinals follow paragraphs and lack a reliable
+  closing boundary. The table credits the baseline for that match.
+
+### Follow-up checks
+
+At `ce3c82e` I retested the four affected questions on the saved indexes
+without model servers. The new reader recovered 894 from passages 629–630
+by recognizing the separate heading and the compact third ordinal. It
+returned 4 with both citations. It kept 2 for 96, 3 for 667 and a refusal
+for 904. This changes the procedure group to 2/5 correct with three refusals.
+The other two questions do not use this parser. This was a targeted rerun,
+and the improvement needs to be checked on independent documents.
+
+The 80 archived QASPER responses (20 questions × four readers) had identical
+status and text before and after the extension through `8886864`. This
+checks the validator on frozen outputs. It does not test fresh generation.
+
+### Remaining failure modes
+
+- Text extraction separated field labels from values in 454. In 988 the
+  identity and relation spanned separate passages. The validator could
+  not bind them reliably. Layout preservation and cross-passage identity
+  are the next areas to measure.
+- Counts in prose can still be ambiguous. A numerical token in a verified
+  quote is a necessary check for direct count questions, but by itself
+  cannot prove that the number describes the requested subject.
+- 153, 401 and 403 had image-only evidence. Visual routing and publication
+  were tested with offline readers. Accuracy on real images remains unknown.
+- All results above are diagnostics on public data with historical runs.
+  Neither the repeated pilot nor the corrected examples can establish
+  generalization or an improvement on an unseen leaderboard.
+
+### Chat concurrency
+
+The SSR chat suite stalled in a page render. The individual test passed
+in isolation. In 12 parallel repetitions of the original ten tests, three
+exceeded a seven-second watchdog. A new integration test sends eight
+concurrent GETs through one in-process router on a two-worker runtime.
+It checks response status and composer markup under a ten-second deadline.
+It passed 24 isolated runs (192 requests).
+
+For the eleven-test suite I repeated each configuration 12 times using
+a 13-second process watchdog. Each test app has its own Tokio runtime.
+The request fan-out inside the new test remains concurrent in both modes.
+
+| Isolation between test apps | One test thread | Twelve test threads |
+|---|---:|---:|
+| None | 12/12 | 7/12 |
+| Separate only the four page-render tests | 12/12 | 10/12 |
+| Also exclude construction of unrelated routers during page renders | 12/12 | 12/12 |
+
+At twelve threads the first configuration had four watchdog stops and
+one elapsed deadline. The second had two watchdog stops. The last uses
+a test-only read/write lock. Stream tests can still run together.
+This result narrows the failure to the test setup under these conditions.
+It does not identify a dependency-level cause or measure production
+throughput. No locks or deadlines were added to the HTTP server for this test.
+
+### Engineering checks for the extension
+
+A private CPU-only Kaggle run of `cargo xtask check` completed in about
+16 minutes excluding queueing. It checked `ce3c82e` with the SSR test patch.
+The resulting Git blob for `crates/web/tests/ask.rs` was
+`2ee375ae9708c6f2da6a2be8b8800bfa042f6e1a`, identical to `67a577f`.
+The run used the pinned Rust 1.100.1, three build jobs and one test thread.
+No benchmark inputs, local databases or private documents were attached.
+
+- Formatting, all three Clippy targets with warnings denied and fixture
+  generation passed. The WASM check covered the hydration library.
+- Workspace tests passed 505 with four ignored, including all 19 grounding
+  tests. The complete-section fixture exercised 32 cases.
+- SSR tests passed 143 with three ignored, including the concurrent render
+  and the localhost guard documentation example.
+
+A Windows rerun had hit a linker lock on the scholar test executable.
+Another reported a missing ring archive while compiling the guard doctest.
+Builds overlapped on the same target directory. The full Kaggle run is the
+completed verification. The Windows concurrency repetitions above were
+separate. A clean full Windows rerun remains unverified.
+
+## Initial implementation through d3953ca
+
 **Decision** Keep this branch experimental. The pilot gained one supported
 answer and the inspected text group lost one wrong answer. The evidence is
 too limited to establish a general improvement in answer coverage or deploy this by default.
