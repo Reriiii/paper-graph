@@ -8,6 +8,7 @@
 pub mod analysis;
 pub mod ask;
 mod chart_answer;
+mod collection;
 pub mod compare;
 mod count_difference;
 mod evidence;

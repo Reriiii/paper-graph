@@ -1,0 +1,31 @@
+[[case]]
+id = "count"
+question = "How many chapters are in this report?"
+expected_result = "5"
+expect_cited = [{source="guide.md", contains="1. Những bước đầu"}, {source="guide.md", contains="5. Future research"}]
+
+[[case]]
+id = "ordered"
+question = "What are the last 2 chapters listed in the table of contents?"
+expected_result = "Interpretation"
+expect_cited = [{source="guide.md", contains="4. Interpretation"}, {source="guide.md", contains="5. Future research"}]
+
+[[case]]
+id = "truncated"
+question = "List all chapters in the table of contents."
+must_refuse = true
+
+[[case]]
+id = "missing"
+question = "How many chapters does the book have?"
+must_refuse = true
+
+[[case]]
+id = "repeated"
+question = "How many chapters are in this report?"
+must_refuse = true
+
+[[case]]
+id = "insufficient"
+question = "List the first 6 chapters in the table of contents."
+must_refuse = true

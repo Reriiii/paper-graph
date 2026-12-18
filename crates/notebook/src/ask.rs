@@ -64,6 +64,8 @@ pub enum AttemptReason {
     VerifiedEvidence,
     AmbiguousEvidence,
     MissingOperand,
+    IncompleteSet,
+    RevokedEvidence,
     Accepted,
 }
 
@@ -72,6 +74,9 @@ pub enum AttemptReason {
 pub struct BenchmarkAttempt {
     pub reason: AttemptReason,
     pub draft: Option<String>,
+    /// A deterministic result before adding citation markers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_value: Option<String>,
     pub passages: Vec<PassageId>,
     pub page_ranges: Vec<(i64, i64)>,
 }
@@ -92,6 +97,7 @@ impl TurnOutput<'_> {
             trace.push(BenchmarkAttempt {
                 reason,
                 draft,
+                checked_value: None,
                 passages: sources.passages.iter().map(|p| p.passage_id).collect(),
                 page_ranges: sources
                     .passages
@@ -498,6 +504,10 @@ impl AskService {
                     )
                     .await?
                 {
+                    if let Some(last) = output.trace.as_mut().and_then(|trace| trace.last_mut()) {
+                        last.checked_value = None;
+                        last.reason = AttemptReason::RevokedEvidence;
+                    }
                     answer = ValidatedAnswer::not_found();
                     repo.finish_answer(
                         conversation_id,
@@ -701,6 +711,34 @@ impl AskService {
             } else {
                 "This paper has images but no searchable text. Import a copy with OCR so I can search it."
             }.into();
+            return Ok(answer);
+        }
+        if purpose.is_none()
+            && query == question
+            && scope.len() == 1
+            && let Some(plan) = crate::collection::Plan::parse(question)
+        {
+            let scan = retriever.ordered_body(topic, scope).await?;
+            let limit = RetrievalConfig::from(self.settings.as_ref()).top_n;
+            if let Some(checked) = plan.execute(scan.as_deref().unwrap_or_default(), limit)? {
+                let sources = AnswerSources::new(&checked.passages);
+                output.record(&sources, AttemptReason::VerifiedEvidence, None);
+                if let Some(last) = output.trace.as_mut().and_then(|trace| trace.last_mut()) {
+                    last.checked_value = Some(checked.value);
+                }
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                return Ok(checked.answer);
+            }
+            output.record(&AnswerSources::new(&[]), AttemptReason::IncompleteSet, None);
+            let mut answer = ValidatedAnswer::not_found();
+            answer.text =
+                "I couldn't verify the complete set of entries in the selected source.".into();
             return Ok(answer);
         }
         let mut retrieval = if purpose.is_none() {

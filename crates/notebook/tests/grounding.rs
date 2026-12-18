@@ -194,6 +194,113 @@ async fn grounding_recovers_one_distant_operand_without_losing_the_first()
 }
 
 #[tokio::test]
+async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/collections");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let model = Arc::new(StubLanguageModel::new().with_stream(["Answer: unrelated [S1]"]));
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let rows = PassageRepo::new(corpus.db.clone());
+    for case in cases.case {
+        let raw = fs::read_to_string(dir.join("sources/guide.md"))?;
+        let text = match case.id.as_str() {
+            "truncated" => raw
+                .split_once("Appendix")
+                .ok_or("no boundary")?
+                .0
+                .to_owned(),
+            "missing" => raw.replace("3. Observations.....25", ""),
+            "repeated" => raw.repeat(2),
+            _ => raw,
+        };
+        let doc = ExtractedDocument {
+            page_count: 1,
+            pages: vec![ExtractedPage {
+                number: 1,
+                blocks: vec![TextBlock {
+                    kind: BlockKind::Body,
+                    text,
+                }],
+            }],
+            ..Default::default()
+        };
+        let batch = chunk(
+            &doc,
+            &ChunkConfig {
+                target_tokens: 23,
+                overlap_tokens: 9,
+                ..Default::default()
+            },
+        )?;
+        assert!(batch.len() > 1);
+        rows.replace_for_paper(paper, batch).await?;
+        if case.id == "count" {
+            let retriever = Retriever::new(
+                corpus.db.clone(),
+                Arc::new(HashEmbedder),
+                RetrievalConfig::default(),
+            );
+            let foreign = TopicRepo::new(corpus.db.clone())
+                .create(TopicName::new("Foreign for scan")?, None)
+                .await?;
+            assert!(retriever.ordered_body(foreign, &[paper]).await?.is_none());
+            assert!(retriever.ordered_body(corpus.topic, &[]).await?.is_none());
+            assert!(
+                retriever
+                    .ordered_body(corpus.topic, &[paper, paper])
+                    .await?
+                    .is_none()
+            );
+        }
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(corpus.topic, case.question, paper, &tx)
+            .await?;
+        let mut text = String::new();
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text: value } => text.push_str(&value),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => result = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = result.ok_or("missing completion")?;
+        if case.must_refuse {
+            assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
+            assert!(citations.is_empty());
+        } else {
+            assert_eq!(outcome, Outcome::Answered, "{} {text}", case.id);
+            assert!(
+                text.starts_with(&case.expected_result.ok_or("no result")?),
+                "{text}"
+            );
+            for expected in case.expect_cited {
+                assert!(
+                    citations
+                        .iter()
+                        .any(|c| c.paper_id == Some(paper) && c.quote.contains(&expected.contains)),
+                    "{} {citations:?}",
+                    case.id
+                );
+            }
+        }
+        assert!(model.requests().is_empty(), "{}", case.id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_binds_both_rates_before_subtraction() -> Result<(), Box<dyn Error>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/rates");
     let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
