@@ -77,3 +77,13 @@ anchor = "12.3 points"
 question = "Which lab employs Terry North?"
 reply = "Mira Vale works for Birch Labs [S1]."
 must_refuse = true
+
+[[case]]
+question = "According to the report, which agency employs the coordinator, Cedar Labs or Birch Labs?"
+reply = "No [S1]."
+must_refuse = true
+
+[[case]]
+question = "Does the report, which includes the roster, name Terry North?"
+reply = "Yes [S1]."
+anchor = "Terry North"

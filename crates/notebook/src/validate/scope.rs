@@ -3,8 +3,9 @@
 use super::{AnswerSources, ValidatedAnswer, trailing_citations};
 
 pub(crate) fn open_question(question: &str) -> bool {
-    let clause = question.rsplit_once(',').map_or(question, |(_, tail)| tail);
-    [question, clause].iter().any(|text| {
+    // A leading context phrase may precede alternatives separated by
+    // commas. Stop at the first interrogative, including a binary one.
+    for text in question.split(',') {
         let mut words = text.split_whitespace();
         match words
             .next()
@@ -12,13 +13,20 @@ pub(crate) fn open_question(question: &str) -> bool {
             .to_ascii_lowercase()
             .as_str()
         {
-            "what" | "which" | "when" | "where" | "who" | "whose" | "why" | "list" | "name" => true,
-            "how" => words
-                .next()
-                .is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "many" | "much")),
-            _ => false,
+            "what" | "which" | "when" | "where" | "who" | "whose" | "why" | "list" | "name" => {
+                return true;
+            }
+            "does" | "do" | "did" | "is" | "are" | "was" | "were" | "can" | "has" | "have"
+            | "could" | "would" | "should" => return false,
+            "how" => {
+                return words
+                    .next()
+                    .is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "many" | "much"));
+            }
+            _ => {}
         }
-    })
+    }
+    false
 }
 
 pub(crate) fn binary(text: &str) -> bool {
