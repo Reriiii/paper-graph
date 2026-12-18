@@ -151,6 +151,13 @@ impl Settings {
             }
         }
 
+        if self.retrieval.max_recovery_rounds > 2 {
+            errors.push(SettingsError::new(
+                "retrieval.max_recovery_rounds",
+                "must be at most two",
+            ));
+        }
+
         for (key, name) in [
             ("models.answer_model", &self.models.answer_model),
             ("models.utility_model", &self.models.utility_model),
@@ -436,6 +443,8 @@ pub struct RetrievalSettings {
     pub passages_per_answer: i64,
     /// Minimum relevance for answering, on a scale from 0 to 1.
     pub refusal_threshold: f64,
+    /// Maximum distinct evidence recovery rounds shared by one answer (0–2).
+    pub max_recovery_rounds: u8,
 }
 
 impl Default for RetrievalSettings {
@@ -443,6 +452,7 @@ impl Default for RetrievalSettings {
         Self {
             passages_per_answer: 10,
             refusal_threshold: 0.30,
+            max_recovery_rounds: 1,
         }
     }
 }
@@ -520,7 +530,7 @@ mod tests {
                 "extract_timeout_secs": 120,
                 "concurrent_jobs": 2,
             },
-            "retrieval": {"passages_per_answer": 10, "refusal_threshold": 0.30},
+            "retrieval": {"passages_per_answer": 10, "refusal_threshold": 0.30, "max_recovery_rounds": 1},
             "graph": {"similar_top_k": 5, "default_similarity_threshold": 0.55, "assisted_chat": false},
         });
         let defaults = Settings::default();
@@ -529,6 +539,15 @@ mod tests {
         assert_eq!(from_value::<Settings>(contract)?, defaults);
         assert_eq!(defaults.validate(), Ok(()));
         Ok(())
+    }
+
+    #[test]
+    fn recovery_budget_is_bounded_and_can_be_disabled() {
+        let mut settings = Settings::default();
+        settings.retrieval.max_recovery_rounds = 0;
+        assert!(settings.validate().is_ok());
+        settings.retrieval.max_recovery_rounds = 3;
+        assert!(settings.validate().is_err());
     }
 
     #[test]

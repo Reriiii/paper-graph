@@ -3,7 +3,7 @@ use crate::{
     chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
-    reasoning::{Decision, RatePlan},
+    reasoning::{Decision, Gap, RatePlan, TurnBudget},
     validate::{RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
     visual::{
         ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
@@ -769,9 +769,12 @@ impl AskService {
             && checks.compared.is_none())
         .then(|| RatePlan::parse(&normalized))
         .flatten();
-        let mut recovered = false;
+        let mut budget = TurnBudget::new(self.settings.retrieval.max_recovery_rounds);
         let mut first_partial: Option<PartialAnswer> = None;
         loop {
+            if tx.is_closed() {
+                return Err(ModelError::Cancelled.into());
+            }
             let hits = match retrieval.as_ref().map(|result| &result.retrieval) {
                 Some(Retrieval::Hits { passages, .. }) => passages.as_slice(),
                 Some(Retrieval::NotRelevant { .. }) => &[],
@@ -779,6 +782,48 @@ impl AskService {
             };
             let sources = AnswerSources::new(hits);
             let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
+            if let Some(plan) = &rates {
+                emit(
+                    tx,
+                    AnswerEvent::Sources {
+                        sources: sources.previews(),
+                    },
+                )
+                .await?;
+                let decision = plan.evaluate(&sources)?;
+                if matches!(decision, Decision::Missing)
+                    && budget.take(Gap::MissingOperand)
+                    && let Some(candidates) = retriever
+                        .operand_candidates(topic, scope, plan.labels)
+                        .await?
+                    && let Some(passages) = RatePlan::expand(
+                        &sources,
+                        candidates,
+                        RetrievalConfig::from(self.settings.as_ref()).top_n.min(10),
+                    )
+                {
+                    output.record(&sources, AttemptReason::MissingOperand, None);
+                    if let Some(result) = &mut retrieval {
+                        let degraded =
+                            matches!(result.retrieval, Retrieval::Hits { degraded: true, .. });
+                        result.retrieval = Retrieval::Hits { passages, degraded };
+                        continue;
+                    }
+                    return Ok(ValidatedAnswer::not_found());
+                }
+                let (answer, reason) = match decision {
+                    Decision::Answer(answer) => (answer, AttemptReason::VerifiedEvidence),
+                    Decision::Conflict => (
+                        ValidatedAnswer::not_found(),
+                        AttemptReason::AmbiguousEvidence,
+                    ),
+                    Decision::Missing => {
+                        (ValidatedAnswer::not_found(), AttemptReason::MissingOperand)
+                    }
+                };
+                output.record(&sources, reason, None);
+                return Ok(answer);
+            }
             let attempt = if sources.passages.is_empty() {
                 output.record(&sources, AttemptReason::NoEvidence, None);
                 Ok((ValidatedAnswer::not_found(), true, Vec::new()))
@@ -790,20 +835,6 @@ impl AskService {
                     },
                 )
                 .await?;
-                if let Some(plan) = &rates {
-                    let (answer, reason) = match plan.evaluate(&sources)? {
-                        Decision::Answer(answer) => (answer, AttemptReason::VerifiedEvidence),
-                        Decision::Conflict => (
-                            ValidatedAnswer::not_found(),
-                            AttemptReason::AmbiguousEvidence,
-                        ),
-                        Decision::Missing => {
-                            (ValidatedAnswer::not_found(), AttemptReason::MissingOperand)
-                        }
-                    };
-                    output.record(&sources, reason, None);
-                    return Ok(answer);
-                }
                 if checks.requested_difference
                     && let Some(answer) = sources.verify_count_difference(question)
                 {
@@ -924,13 +955,13 @@ impl AskService {
                 return Ok(partial.answer);
             }
             let (answer, retry, missing) = attempt?;
-            if !recovered
-                && checks.purpose.is_none()
+            if checks.purpose.is_none()
                 && checks.compared.is_none()
                 && answer.outcome == Outcome::Answered
                 && !missing.is_empty()
                 && missing.len() < checks.expected_parts
                 && let Some(followup) = missing_part_question(question, &missing)
+                && budget.take(Gap::MissingPart)
             {
                 let cited = answer
                     .citations
@@ -970,28 +1001,28 @@ impl AskService {
                             new_sources,
                             question: followup,
                         });
-                        recovered = true;
                         continue;
                     }
                 }
             }
             if retry
-                && !recovered
                 && let Some(result) = &mut retrieval
-            {
-                recovered = true;
-                if retriever
+                && budget.take(if previous.is_empty() {
+                    Gap::NoHits
+                } else {
+                    Gap::Refusal
+                })
+                && retriever
                     .augment_evidence(topic, scope, &query, result, true)
                     .await
                     .map_err(retrieval_error)?
-                    && let Retrieval::Hits { passages, .. } = &result.retrieval
-                    && AnswerSources::new(passages)
-                        .passages
-                        .iter()
-                        .any(|hit| !previous.contains(&hit.passage_id))
-                {
-                    continue;
-                }
+                && let Retrieval::Hits { passages, .. } = &result.retrieval
+                && AnswerSources::new(passages)
+                    .passages
+                    .iter()
+                    .any(|hit| !previous.contains(&hit.passage_id))
+            {
+                continue;
             }
             if previous.is_empty() {
                 emit(

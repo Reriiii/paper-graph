@@ -17,8 +17,8 @@
 
 ## US3 — Recovery
 
-- [ ] T007 [US3] Verify missing operand recovery and isolation in crates/notebook/tests/grounding.rs.
-- [ ] T008 [US3] Enforce a shared turn allowance in crates/notebook/src/ask.rs and scoped search in crates/search/src/hybrid/adaptive.rs.
+- [x] T007 [US3] Verify missing operand recovery and isolation in crates/notebook/tests/grounding.rs.
+- [x] T008 [US3] Enforce a shared turn allowance in crates/notebook/src/ask.rs and scoped search in crates/search/src/hybrid/adaptive.rs.
 
 ## US4 — Scans
 

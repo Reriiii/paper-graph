@@ -77,6 +77,95 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
 }
 
 #[tokio::test]
+async fn grounding_recovers_one_distant_operand_without_losing_the_first()
+-> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let other = corpus.paper_ids["distractor.md"];
+    let rows = PassageRepo::new(corpus.db.clone());
+    let row = |ordinal: i64, text: &str| NewPassage {
+        ordinal,
+        page_start: ordinal + 1,
+        page_end: ordinal + 1,
+        char_start: ordinal * 500,
+        char_end: ordinal * 500 + 300,
+        section: Some("Evaluation".into()),
+        text: text.to_owned(),
+        is_reference: false,
+    };
+    let query = "How many percentage points higher is Cedar accuracy than Maple accuracy?";
+    rows.replace_for_paper(other, vec![row(0, "Maple accuracy: 2%")])
+        .await?;
+    let mut settings = Settings::default();
+    settings.retrieval.passages_per_answer = 2;
+    let model = Arc::new(StubLanguageModel::new());
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(settings),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    for include_second in [true, false] {
+        let mut passages = vec![
+            row(0, &format!("Cedar accuracy: 91%\n{query}")),
+            row(
+                1,
+                "How many percentage points higher is training accuracy than validation accuracy?",
+            ),
+        ];
+        if include_second {
+            passages.push(NewPassage {
+                page_start: 21,
+                page_end: 21,
+                ..row(2, "Maple accuracy: 84%")
+            });
+        }
+        let ids = rows.replace_for_paper(paper, passages).await?;
+        let (tx, mut rx) = mpsc::channel(16);
+        let attempts = service
+            .run_benchmark(corpus.topic, query.into(), paper, &tx)
+            .await?;
+        assert!(attempts.len() <= 2);
+        let initial = attempts.first().ok_or("missing attempt")?;
+        assert_eq!(
+            initial.reason,
+            notebook::ask::AttemptReason::MissingOperand,
+            "{attempts:?}"
+        );
+        let position = initial
+            .passages
+            .iter()
+            .position(|id| Some(id) == ids.first())
+            .ok_or("lost first witness")?;
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            if let AnswerEvent::Completed {
+                outcome, citations, ..
+            } = event
+            {
+                result = Some((outcome, citations));
+            }
+        }
+        let (outcome, citations) = result.ok_or("no result")?;
+        if include_second {
+            assert_eq!(outcome, Outcome::Answered, "{attempts:?}");
+            let final_batch = attempts.last().ok_or("missing final attempt")?;
+            assert_eq!(final_batch.passages.get(position), ids.first());
+            assert_eq!(citations.len(), 2);
+            assert!(citations.iter().all(|c| c.paper_id == Some(paper)));
+            assert!(citations.iter().any(|c| c.quote == "Maple accuracy: 84%"));
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert!(citations.is_empty());
+        }
+    }
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_binds_both_rates_before_subtraction() -> Result<(), Box<dyn Error>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/rates");
     let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;

@@ -3,8 +3,39 @@ use crate::{prompt::AnswerSources, validate::ValidatedAnswer};
 use domain::error::AppError;
 use search::hybrid::RetrievedPassage;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gap {
+    NoHits,
+    Refusal,
+    MissingPart,
+    MissingOperand,
+}
+
+/// Each gap may trigger one bounded action. All readers share the same budget.
+pub(crate) struct TurnBudget {
+    limit: usize,
+    attempted: Vec<Gap>,
+}
+
+impl TurnBudget {
+    pub(crate) fn new(rounds: u8) -> Self {
+        Self {
+            limit: usize::from(rounds.min(2)),
+            attempted: Vec::new(),
+        }
+    }
+
+    pub(crate) fn take(&mut self, gap: Gap) -> bool {
+        if self.attempted.len() >= self.limit || self.attempted.contains(&gap) {
+            return false;
+        }
+        self.attempted.push(gap);
+        true
+    }
+}
+
 pub(crate) struct RatePlan<'a> {
-    labels: [&'a str; 2],
+    pub(crate) labels: [&'a str; 2],
     periods: Option<(&'a str, &'a str)>,
 }
 
@@ -204,6 +235,44 @@ impl<'a> RatePlan<'a> {
         Some((excerpt, rate))
     }
 
+    /// Preserve existing marker positions. Only replace distractors, never
+    /// drop a competing observation or a known witness to fit the prompt.
+    pub(crate) fn expand(
+        sources: &AnswerSources<'_>,
+        candidates: Vec<RetrievedPassage>,
+        limit: usize,
+    ) -> Option<Vec<RetrievedPassage>> {
+        if sources.passages.len() > limit || candidates.len() > limit {
+            return None;
+        }
+        let mut batch = sources.passages.to_vec();
+        let mut free = sources
+            .passages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, old)| {
+                (!candidates.iter().any(|p| p.passage_id == old.passage_id)).then_some(index)
+            })
+            .collect::<Vec<_>>();
+        let mut changed = false;
+        for candidate in candidates {
+            if sources
+                .passages
+                .iter()
+                .any(|p| p.passage_id == candidate.passage_id)
+            {
+                continue;
+            }
+            if batch.len() < limit {
+                batch.push(candidate);
+            } else {
+                *batch.get_mut(free.pop()?)? = candidate;
+            }
+            changed = true;
+        }
+        (changed && AnswerSources::new(&batch).passages.len() == batch.len()).then_some(batch)
+    }
+
     pub(crate) fn evaluate(&self, sources: &AnswerSources<'_>) -> Result<Decision, AppError> {
         let [left, right] = self.labels.map(|label| self.witness(sources, label));
         let (Ok(a), Ok(b)) = (left, right) else {
@@ -241,6 +310,16 @@ impl<'a> RatePlan<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_charges_distinct_actions_once() {
+        assert!(!TurnBudget::new(0).take(Gap::NoHits));
+        let mut turn = TurnBudget::new(2);
+        assert!(turn.take(Gap::NoHits));
+        assert!(!turn.take(Gap::NoHits));
+        assert!(turn.take(Gap::MissingOperand));
+        assert!(!turn.take(Gap::MissingPart));
+    }
 
     #[test]
     fn rates_are_exact_and_bounded() {
