@@ -1,0 +1,10 @@
+[[case]]
+id = "group-total"
+question = "How many Cedar templates were counted separately and in the additional group combined?"
+expect_cited = [{source="groups.md", contains="106 templates"}, {source="groups.md", contains="163 additional templates"}]
+top_k = 2
+
+[[case]]
+id = "unrelated"
+question = "Which kiln fired the pottery?"
+must_refuse = true

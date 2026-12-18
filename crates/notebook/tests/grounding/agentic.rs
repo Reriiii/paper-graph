@@ -1,0 +1,202 @@
+use super::*;
+use notebook::agent::AgentOptions;
+use serde_json::json;
+
+#[derive(Deserialize)]
+struct Cases {
+    case: Vec<CaseData>,
+}
+#[derive(Deserialize)]
+struct CaseData {
+    question: String,
+    #[serde(default)]
+    expect_cited: Vec<Anchor>,
+    #[serde(default)]
+    must_refuse: bool,
+}
+#[derive(Deserialize)]
+struct Anchor {
+    contains: String,
+}
+
+async fn setup(
+    model: Arc<StubLanguageModel>,
+) -> Result<(AskService, GraphCorpus, Cases), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let source = include_str!("../../../../fixtures/grounding/agentic/sources/groups.md");
+    let cases = toml::from_str(include_str!(
+        "../../../../fixtures/grounding/agentic/cases.toml"
+    ))?;
+    let chunks = source
+        .replace("\r\n", "\n")
+        .split("\n\n")
+        .enumerate()
+        .map(|(i, text)| {
+            let ordinal = i64::try_from(i)?;
+            Ok(NewPassage {
+                ordinal,
+                page_start: 1,
+                page_end: 1,
+                char_start: ordinal * 200,
+                char_end: ordinal * 200 + i64::try_from(text.chars().count())?,
+                text: text.trim().to_owned(),
+                section: None,
+                is_reference: false,
+            })
+        })
+        .collect::<Result<Vec<_>, std::num::TryFromIntError>>()?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(corpus.paper_ids["origin.md"], chunks)
+        .await?;
+    let mut settings = Settings::default();
+    settings.retrieval.passages_per_answer = 1;
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(settings),
+        model,
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    Ok((service, corpus, cases))
+}
+
+fn options() -> AgentOptions {
+    AgentOptions {
+        deadline: Instant::now() + Duration::from_secs(10),
+        reviewer: None,
+        progress: |_| {},
+    }
+}
+
+#[tokio::test]
+async fn grounding_agent_repairs_searches_calculates_and_reviews() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"106","ids":[1]}))
+            .with_json(json!({"action":"grep","value":"Maple","ids":[]}))
+            .with_json(json!({"action":"answer","value":"269 [S4]","ids":[4]}))
+            .with_json(json!({"action":"calculate","value":"106 + 164","ids":[]}))
+            .with_json(json!({"action":"calculate","value":"106 + 163","ids":[]})),
+    );
+    let reviewer = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"verdict":"revise","gap":"Search Maple for the other group."}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (service, corpus, cases) = setup(reader.clone()).await?;
+    let case = cases.case.first().ok_or("missing case")?;
+    let (tx, mut rx) = mpsc::channel(10);
+    let mut run = options();
+    run.reviewer = Some((reviewer.clone(), "critic".into()));
+    service
+        .run_agentic(
+            corpus.topic,
+            case.question.clone(),
+            vec![corpus.paper_ids["origin.md"]],
+            run,
+            &tx,
+        )
+        .await?;
+    assert_eq!(reader.requests().len(), 5);
+    let reviews = reviewer.requests();
+    assert_eq!(reviews.len(), 2);
+    let first = &reviews.first().ok_or("missing review")?.request;
+    assert_eq!(first.context.model, "critic");
+    assert!(!first.instructions.contains("send a file"));
+    let input = format!("{:?}", first.input);
+    assert!(input.contains("send a file") && !input.contains("163 additional"));
+    assert!(!format!("{:?}", reviews.last()).contains("Search Maple"));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text=="269 [S1] [S2]"));
+    let AnswerEvent::Completed {
+        outcome, citations, ..
+    } = rx.try_recv()?
+    else {
+        return Err("missing result".into());
+    };
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(citations.len(), case.expect_cited.len());
+    for (citation, anchor) in citations.iter().zip(&case.expect_cited) {
+        assert!(citation.quote.contains(&anchor.contains));
+        assert_eq!(citation.paper_id, Some(corpus.paper_ids["origin.md"]));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_agent_rejects_unrelated_answer_before_abstention() -> Result<(), Box<dyn Error>>
+{
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"A wood kiln","ids":[1]}))
+            .with_json(json!({"verdict":"revise","gap":"No pottery evidence."}))
+            .with_json(json!({"action":"abstain","value":"","ids":[]}))
+            .with_json(json!({"verdict":"abstain","gap":""})),
+    );
+    let (service, corpus, cases) = setup(reader).await?;
+    let case = cases
+        .case
+        .iter()
+        .find(|c| c.must_refuse)
+        .ok_or("missing refusal")?;
+    let (tx, mut rx) = mpsc::channel(10);
+    service
+        .run_agentic(
+            corpus.topic,
+            case.question.clone(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await?;
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if !text.contains("kiln")));
+    assert!(
+        matches!(rx.try_recv()?,AnswerEvent::Completed{outcome:Outcome::NotFound,citations,..} if citations.is_empty())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Error>> {
+    let invalid = json!({"action":"answer","value":"fiction","ids":[999]});
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(invalid.clone())
+            .with_json(invalid.clone())
+            .with_json(invalid),
+    );
+    let (service, corpus, _) = setup(reader.clone()).await?;
+    for mode in ["scope", "cancel", "deadline", "repeat"] {
+        let (tx, mut rx) = mpsc::channel(10);
+        let mut run = options();
+        let mut paper = corpus.paper_ids["origin.md"];
+        match mode {
+            "scope" => paper = corpus.paper_ids["out-of-scope.md"],
+            "cancel" => rx.close(),
+            "deadline" => run.deadline = Instant::now(),
+            _ => {}
+        }
+        let err = service
+            .run_agentic(
+                corpus.topic,
+                "Cedar templates?".into(),
+                vec![paper],
+                run,
+                &tx,
+            )
+            .await
+            .err()
+            .ok_or("unexpected success")?;
+        if mode == "repeat" {
+            assert!(err.to_string().contains("without progress"), "{err}")
+        } else {
+            assert!(reader.requests().is_empty())
+        }
+        while let Ok(event) = rx.try_recv() {
+            assert!(matches!(event, AnswerEvent::Started { .. }));
+        }
+    }
+    Ok(())
+}

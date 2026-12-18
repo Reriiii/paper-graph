@@ -1,5 +1,8 @@
 //! Offline integrity, retrieval and refusal checks for grounded answers.
 
+#[path = "grounding/agentic.rs"]
+mod agentic;
+
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
