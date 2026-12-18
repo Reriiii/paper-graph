@@ -53,11 +53,11 @@ struct Witness<'a> {
 }
 
 // Hundredths of a percentage point. No rounding of unsupported precision.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Rate(i64);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Rate(i64);
 
 impl Rate {
-    fn read(literal: &str) -> Option<Self> {
+    pub(crate) fn read(literal: &str) -> Option<Self> {
         let (whole, fraction) = literal.split_once('.').unwrap_or((literal, "0"));
         if whole.is_empty()
             || !whole.bytes().all(|b| b.is_ascii_digit())

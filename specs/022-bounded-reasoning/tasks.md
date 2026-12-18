@@ -45,8 +45,8 @@ US1 precedes general publication. US3 builds on US2. US4 can be checked independ
 
 - [x] T016 [US7] Bound a single-paper ordered scan in crates/search/src/hybrid.rs.
 - [x] T017 [US7] Verify continuous ranges and numbered records in crates/notebook/src/collection.rs with fixture controls.
-- [ ] T018 [US8] Bind table fields and checked operations to original source excerpts in crates/notebook/src/collection.
-- [ ] T019 [US8] Export verified short values from the same result as chat in crates/notebook/examples/mmlong_eval.rs.
+- [x] T018 [US8] Bind table fields and checked operations to original source excerpts in crates/notebook/src/collection.
+- [x] T019 [US8] Export verified short values from the same result as chat in crates/notebook/examples/mmlong_eval.rs.
 - [ ] T020 [US9] Bound turns and context usage in crates/notebook/src/ask.rs and crates/notebook/src/prompt.rs.
 - [ ] T021 [US10] Audit and enforce source identity at publication in crates/store/src/conversations.rs.
 - [ ] T022 Record regression checks and evaluation in specs/022-bounded-reasoning/results.md.

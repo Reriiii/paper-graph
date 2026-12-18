@@ -210,8 +210,22 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
     };
     let rows = PassageRepo::new(corpus.db.clone());
     for case in cases.case {
-        let raw = fs::read_to_string(dir.join("sources/guide.md"))?;
+        let filename = if case.id.starts_with("table-native") {
+            "sources/native.md"
+        } else if case.id.starts_with("table-") {
+            "sources/scores.md"
+        } else {
+            "sources/guide.md"
+        };
+        let raw = fs::read_to_string(dir.join(filename))?;
         let text = match case.id.as_str() {
+            "table-native-conflict" => raw.replace("Maple", "Cedar"),
+            "table-missingrow" => raw.replace("80.7%    |", ""),
+            "table-tie" => raw.replace("80.7%", "93.2%"),
+            "table-mixed" => raw.replace("80.7%", "80.7"),
+            "table-duplicate" => raw.replace("Cedar", "Maple"),
+            "table-partial" => raw.replace("## Discussion", ""),
+            "table-overflow" => raw.replace("45      ", "18446744073709551615"),
             "truncated" => raw
                 .split_once("Appendix")
                 .ok_or("no boundary")?
@@ -261,9 +275,15 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
             );
         }
         let (tx, mut rx) = mpsc::channel(16);
-        service
+        let attempts = service
             .run_benchmark(corpus.topic, case.question, paper, &tx)
             .await?;
+        assert_eq!(
+            attempts.last().and_then(|a| a.checked_value.as_deref()),
+            case.expected_result.as_deref(),
+            "{}",
+            case.id
+        );
         let mut text = String::new();
         let mut result = None;
         while let Ok(event) = rx.try_recv() {

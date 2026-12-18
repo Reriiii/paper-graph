@@ -3,7 +3,10 @@ use crate::{prompt::AnswerSources, validate::ValidatedAnswer};
 use domain::error::AppError;
 use search::hybrid::RetrievedPassage;
 
+mod table;
+
 pub(crate) enum Plan {
+    Table(table::TablePlan),
     Chapters(Selection),
 }
 
@@ -29,6 +32,9 @@ impl Plan {
             .trim()
             .trim_end_matches(['?', '.'])
             .to_ascii_lowercase();
+        if let Some(table) = table::TablePlan::parse(&lower) {
+            return Some(Self::Table(table));
+        }
         let words = lower.split_whitespace().collect::<Vec<_>>();
         let selection = match words.as_slice() {
             [
@@ -86,6 +92,7 @@ impl Plan {
             return Ok(None);
         };
         let mut matches = segments.iter().filter(|s| match self {
+            Self::Table(plan) => s.text.lines().any(|line| plan.matches(line)),
             Self::Chapters(_) => s
                 .text
                 .lines()
@@ -98,6 +105,7 @@ impl Plan {
             return Ok(None);
         }
         let result = match self {
+            Self::Table(plan) => plan.read(&segment.text),
             Self::Chapters(selection) => chapters(&segment.text, selection),
         };
         let Some(result) = result else {
