@@ -37,6 +37,6 @@
 
 ## Acceptance
 
-- [ ] T013 Run offline and integration checks and record outcomes in specs/022-bounded-reasoning/results.md.
+- [x] T013 Run offline and integration checks and record outcomes in specs/022-bounded-reasoning/results.md.
 
 US1 precedes general publication. US3 builds on US2. US4 can be checked independently.
