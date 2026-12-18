@@ -13,10 +13,16 @@ pub(crate) fn paid_status(version: RwSignal<usize>) -> Resource<BannerStatus> {
             let settings = settings.ok();
             let usage = usage.ok();
             BannerStatus {
+                nvidia_key_configured: settings
+                    .as_ref()
+                    .filter(|s| s.models.is_nvidia())
+                    .map(|s| s.nvidia_key_configured),
                 local_model: settings
                     .as_ref()
                     .and_then(|s| s.models.is_local().then(|| s.models.local_model.clone())),
-                openai_key_configured: settings.map(|s| s.openai_key_configured),
+                openai_key_configured: settings
+                    .filter(|s| !s.models.is_nvidia())
+                    .map(|s| s.openai_key_configured),
                 budget_limit_usd: usage.as_ref().map_or(0.0, |u| u.limit_usd),
                 budget_remaining_usd: usage.and_then(|u| u.remaining_usd),
                 ..BannerStatus::default()
@@ -38,6 +44,7 @@ pub(crate) fn PaidStatus(version: RwSignal<usize>) -> impl IntoView {
 /// The known state of paid features, with an unknown status by default.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct BannerStatus {
+    pub nvidia_key_configured: Option<bool>,
     /// Model displayed in Ask when this workspace generates locally.
     pub local_model: Option<String>,
     /// Whether the OpenAI API key is configured, when known.
@@ -53,6 +60,7 @@ pub struct BannerStatus {
 /// A warning shown when a paid feature prerequisite fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BannerMessage {
+    MissingNvidiaKey,
     /// No OpenAI API key is configured.
     MissingOpenAiKey,
     /// At least one configured model is unavailable.
@@ -64,6 +72,9 @@ pub enum BannerMessage {
 /// Returns the warnings corresponding to the known status.
 pub fn banner_messages(status: &BannerStatus) -> Vec<BannerMessage> {
     let mut messages = Vec::new();
+    if status.nvidia_key_configured == Some(false) {
+        messages.push(BannerMessage::MissingNvidiaKey);
+    }
     if status.local_model.is_none() && status.openai_key_configured == Some(false) {
         messages.push(BannerMessage::MissingOpenAiKey);
     }
@@ -91,6 +102,9 @@ pub fn StatusBanner(status: BannerStatus) -> impl IntoView {
         .into_iter()
         .map(|message| {
             let text = match message {
+                BannerMessage::MissingNvidiaKey => {
+                    "NVIDIA key not configured. Set NVIDIA_API_KEY in .env"
+                }
                 BannerMessage::MissingOpenAiKey => "OpenAI key not configured",
                 BannerMessage::ModelUnavailable => "Configured model not available",
                 BannerMessage::SpendingLimitReached => {

@@ -74,7 +74,7 @@ pub async fn ask(
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
         if let Some(model) = model
-            && !service.settings.models.is_local()
+            && service.settings.models.provider == domain::settings::ModelProvider::OpenAi
         {
             if !ASK_MODELS.iter().any(|option| option.id == model) {
                 return Err(AppError::validation(

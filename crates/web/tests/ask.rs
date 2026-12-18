@@ -67,6 +67,30 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let answer=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?","model":"gpt-6.2-sol","scope_paper_ids":[paper]})).await?;
+    assert!(answer.iter().any(|event|matches!(event,AnswerEvent::Completed{outcome:Outcome::Answered,citations,..} if citations.len()==1)));
+    let calls = app.stub_model.requests();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|c| c.request.context.model == domain::settings::NVIDIA_CHAT)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()

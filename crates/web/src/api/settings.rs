@@ -22,7 +22,8 @@ json_server! {
         let app=state()?;
         let s=app.current_settings().await?;
         Ok(SettingsView{models:s.models.clone(),budget:s.budget.clone(),graph:s.graph.clone(),ingest:s.ingest.clone(),
-            openai_key_configured:app.openai_key_configured,openalex_key_configured:app.openalex_key_configured})
+            nvidia_key_configured:s.models.is_nvidia() && app.model_key_configured,
+            openai_key_configured:!s.models.is_nvidia() && app.model_key_configured,openalex_key_configured:app.openalex_key_configured})
     }
 }
 
@@ -150,7 +151,7 @@ json_server! {
         let app=state()?;
         let s=app.current_settings().await?;
         let local = s.models.is_local();
-        let answer_models = if local || app.openai_key_configured {
+        let answer_models = if local || app.model_key_configured {
             app.model.list_models().await.ok()
         } else {
             None
@@ -159,7 +160,7 @@ json_server! {
         let answer_model_ok = available(s.models.answer());
         let utility_model_ok = available(s.models.utility());
         let local_embedding = s.models.local_vector_model();
-        let embedding_model_ok = if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
+        let embedding_model_ok = if s.models.is_nvidia(){available(domain::settings::NVIDIA_EMBED)}else if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
             use llm::traits::LanguageModel;
             match llm::local::LocalLlama::new(port) {
                 Ok(client) => client.list_models().await.is_ok_and(|models| models.iter().any(|model| model.id == alias)),
@@ -178,10 +179,12 @@ json_server! {
             } else {
                 "Local generation is available. Retrieval uses keywords."
             }.into())
-        } else if !app.openai_key_configured {
-            Some("OpenAI key not configured.".into())
+        } else if !app.model_key_configured {
+            Some(if s.models.is_nvidia(){"NVIDIA key not configured."}else{"OpenAI key not configured."}.into())
         } else if answer_models.is_none() {
             Some("Could not check model availability.".into())
+        } else if s.models.is_nvidia() && answer_model_ok && embedding_model_ok {
+            Some("NVIDIA lists the chat and embedding models. Reranking uses a separate service and is checked during retrieval.".into())
         } else {
             None
         };

@@ -16,6 +16,7 @@ use toml::{Table, de::DeTable};
 
 const CONFIG_FILE: &str = "paper-graph.toml";
 const DATA_DIR_VAR: &str = "PAPER_GRAPH_DATA_DIR";
+const NVIDIA_KEY_VAR: &str = "NVIDIA_API_KEY";
 const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 const OPENALEX_KEY_VAR: &str = "OPENALEX_API_KEY";
 
@@ -26,7 +27,9 @@ const DEFAULT_CONFIG: &str = r#"# Local settings for paper-graph.
 port = 7878 # The HTTP server listens on 127.0.0.1.
 
 [models]
-provider = "openai" # Use "llama_cpp" for local inference without OpenAI calls.
+provider = "nvidia" # NVIDIA_API_KEY. Use "llama_cpp" to keep documents local.
+# NVIDIA uses Nemotron 3 Ultra and Nemotron 3.5 Embed and Rerank 8B.
+# The answer, utility and embedding aliases below apply only to "openai".
 local_port = 8080
 local_model = "qwen2.5-7b-instruct-q4-k-m"
 # local_embedding_port = 8081 # Start the local Qwen3-Embedding server to enable hybrid retrieval.
@@ -83,11 +86,24 @@ pub struct LoadedConfig {
 /// Server-side provider credentials with redacted diagnostic output.
 #[derive(Default)]
 pub struct Secrets {
+    nvidia_api_key: Option<String>,
     openai_api_key: Option<String>,
     openalex_api_key: Option<String>,
 }
 
 impl Secrets {
+    /// Only the active backend may receive this credential.
+    pub fn model_key(&self, models: &domain::settings::ModelSettings) -> Option<&str> {
+        use domain::settings::ModelProvider;
+        match models.provider {
+            ModelProvider::Nvidia => self.nvidia_api_key.as_deref(),
+            ModelProvider::OpenAi => self.openai_api_key(),
+            ModelProvider::LlamaCpp => None,
+        }
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    }
+
     /// Returns the OpenAI credential, if configured.
     #[must_use]
     pub fn openai_api_key(&self) -> Option<&str> {
@@ -330,6 +346,7 @@ fn load_secrets(
         Err(source) => return Err(io_error(dotenv_path, source)),
     };
     Ok(Secrets {
+        nvidia_api_key: env_secret(NVIDIA_KEY_VAR).or(dotenv.nvidia_api_key),
         openai_api_key: openai_api_key.or(dotenv.openai_api_key),
         openalex_api_key: openalex_api_key.or(dotenv.openalex_api_key),
     })
@@ -342,6 +359,7 @@ fn parse_dotenv(content: &str, warnings: &mut Vec<String>) -> Secrets {
             continue;
         }
         match dotenv_assignment(line) {
+            Some((NVIDIA_KEY_VAR, value)) => secrets.nvidia_api_key = value.map(str::to_owned),
             Some((OPENAI_KEY_VAR, value)) => secrets.openai_api_key = value.map(str::to_owned),
             Some((OPENALEX_KEY_VAR, value)) => secrets.openalex_api_key = value.map(str::to_owned),
             Some(_) => {}
@@ -416,6 +434,32 @@ mod tests {
         Ok(())
     }
 
+    fn fresh_settings() -> Settings {
+        let mut s = Settings::default();
+        s.models.provider = domain::settings::ModelProvider::Nvidia;
+        s
+    }
+
+    #[test]
+    fn nvidia_key_is_independent_and_redacted() {
+        let mut warnings = Vec::new();
+        let s = parse_dotenv(
+            "NVIDIA_API_KEY=private-nvidia\nOPENAI_API_KEY=private-openai",
+            &mut warnings,
+        );
+        let models = fresh_settings().models;
+        assert_eq!(s.model_key(&models), Some("private-nvidia"));
+        assert_eq!(
+            s.model_key(&Settings::default().models),
+            Some("private-openai")
+        );
+        assert!(!format!("{s:?}").contains("private-"));
+        assert_eq!(
+            parse_dotenv("OPENAI_API_KEY=other", &mut warnings).model_key(&models),
+            None
+        );
+    }
+
     #[test]
     fn first_run_creates_a_commented_default_config() -> Result<(), Box<dyn std::error::Error>> {
         let root = tempfile::tempdir()?;
@@ -426,12 +470,12 @@ mod tests {
 
         assert_eq!(loaded.data_dir, data_dir);
         assert_eq!(loaded.config_path, config_path);
-        assert_eq!(loaded.settings, Settings::default());
+        assert_eq!(loaded.settings, fresh_settings());
         assert!(loaded.warnings.is_empty());
         assert!(loaded.secrets.openai_api_key().is_none());
         assert!(loaded.secrets.openalex_api_key().is_none());
         assert!(saved.starts_with('#'));
-        assert_eq!(toml::from_str::<Settings>(&saved)?, Settings::default());
+        assert_eq!(toml::from_str::<Settings>(&saved)?, fresh_settings());
 
         fs::write(&config_path, "[server]\nport = 8080\n")?;
         let loaded = load_with(Some(data_dir), &|_| None, root.path())?;
@@ -471,8 +515,8 @@ mod tests {
             (load(), other.join().expect("config loader thread panicked"))
         });
 
-        assert_eq!(first?.settings, Settings::default());
-        assert_eq!(second?.settings, Settings::default());
+        assert_eq!(first?.settings, fresh_settings());
+        assert_eq!(second?.settings, fresh_settings());
         assert_eq!(
             fs::read_to_string(data_dir.join(CONFIG_FILE))?,
             DEFAULT_CONFIG
