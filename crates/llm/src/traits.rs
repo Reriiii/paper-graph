@@ -173,8 +173,36 @@ pub struct EmbeddingResponse {
     pub usage: Usage,
 }
 
+/// Scores in input order, never provider-selected passage identifiers.
+pub struct Rankings {
+    pub scores: Vec<f32>,
+    pub usage: Usage,
+}
+
 /// Batch text embedding provider.
 pub trait Embedder: Send + Sync {
+    /// Asymmetric retrievers use a separate query encoder.
+    fn embed_query<'a>(
+        &'a self,
+        request: &'a EmbeddingRequest,
+    ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+        self.embed(request)
+    }
+
+    /// Only invoked for a configured cross-encoder.
+    fn rerank<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        _query: &'a str,
+        _passages: &'a [&'a str],
+    ) -> BoxFuture<'a, Result<Rankings, ModelError>> {
+        Box::pin(async {
+            Err(ModelError::Unavailable {
+                reason: "Reranker not configured".into(),
+            })
+        })
+    }
+
     /// Return exactly `inputs.len()` vectors of length `dimensions` in input order.
     /// The caller can reuse the request for [`check_embeddings`].
     ///
@@ -264,7 +292,7 @@ impl From<ModelError> for AppError {
         match error {
             ModelError::BudgetExceeded { limit_usd } => Self::BudgetExceeded { limit_usd },
             ModelError::MissingApiKey => Self::ModelUnavailable {
-                reason: "OpenAI key not configured".into(),
+                reason: "Model API key not configured".into(),
             },
             other => Self::ModelUnavailable {
                 reason: other.to_string(),
@@ -433,7 +461,7 @@ mod tests {
         assert_eq!(
             AppError::from(ModelError::MissingApiKey),
             AppError::ModelUnavailable {
-                reason: "OpenAI key not configured".into()
+                reason: "Model API key not configured".into()
             }
         );
         for error in [

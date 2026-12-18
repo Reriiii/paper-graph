@@ -8,6 +8,7 @@
 pub mod groq;
 pub mod local;
 pub mod metered;
+pub mod nvidia;
 pub mod openai;
 pub mod stub;
 pub mod traits;

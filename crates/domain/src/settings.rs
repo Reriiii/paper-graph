@@ -168,7 +168,9 @@ impl Settings {
                     key,
                     "model name must contain non-whitespace text",
                 ));
-            } else if !self.models.is_local() && !self.prices.contains_key(name) {
+            } else if self.models.provider == ModelProvider::OpenAi
+                && !self.prices.contains_key(name)
+            {
                 errors.push(SettingsError::new(
                     key,
                     format!("missing price at prices.{name:?}"),
@@ -282,6 +284,11 @@ impl Default for ServerSettings {
     }
 }
 
+/// Hosted models used together by the NVIDIA provider.
+pub const NVIDIA_CHAT: &str = "nvidia/nemotron-3-ultra-550b-a55b";
+pub const NVIDIA_EMBED: &str = "nvidia/nemotron-3.5-embed-8b";
+pub const NVIDIA_RERANK: &str = "nvidia/nemotron-3.5-rerank-8b";
+
 /// Backend used for generation and retrieval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -290,6 +297,8 @@ pub enum ModelProvider {
     #[default]
     #[serde(rename = "openai")]
     OpenAi,
+    /// NVIDIA API Catalog generation, embeddings and passage reranking.
+    Nvidia,
     /// Local llama.cpp generation and keyword retrieval.
     LlamaCpp,
 }
@@ -298,7 +307,7 @@ pub enum ModelProvider {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSettings {
-    /// Active backend. Both providers retain their own configuration.
+    /// Active backend. All providers retain their own configuration.
     pub provider: ModelProvider,
     /// Loopback port for llama.cpp.
     pub local_port: NonZeroU16,
@@ -348,15 +357,24 @@ impl ModelSettings {
         self.provider == ModelProvider::LlamaCpp
     }
 
-    /// The vector namespace active for local retrieval and ingestion.
+    pub fn is_nvidia(&self) -> bool {
+        self.provider == ModelProvider::Nvidia
+    }
+
+    /// Model-specific index, separate from the legacy OpenAI column.
     pub fn local_vector_model(&self) -> Option<&str> {
+        if self.is_nvidia() {
+            return Some(NVIDIA_EMBED);
+        }
         (self.is_local() && self.local_embedding_port.is_some())
             .then_some(self.local_embedding_model.as_str())
     }
 
     /// Model sent for the next answer.
     pub fn answer(&self) -> &str {
-        if self.is_local() {
+        if self.is_nvidia() {
+            NVIDIA_CHAT
+        } else if self.is_local() {
             &self.local_model
         } else {
             &self.answer_model
@@ -365,7 +383,9 @@ impl ModelSettings {
 
     /// Model sent for the next utility request.
     pub fn utility(&self) -> &str {
-        if self.is_local() {
+        if self.is_nvidia() {
+            NVIDIA_CHAT
+        } else if self.is_local() {
             &self.local_model
         } else {
             &self.utility_model
