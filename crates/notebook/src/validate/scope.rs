@@ -33,6 +33,17 @@ fn title(word: &str) -> bool {
         })
 }
 
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    !phrase.is_empty()
+        && text.match_indices(phrase).any(|(start, _)| {
+            let (before, rest) = text.split_at(start);
+            !before.ends_with(char::is_alphanumeric)
+                && rest
+                    .strip_prefix(phrase)
+                    .is_some_and(|after| !after.starts_with(char::is_alphanumeric))
+        })
+}
+
 // Require a single explicit name or capitalized list qualifier to be
 // present locally. Do not infer identities from a shared surname.
 fn lookup_anchor(question: &str) -> Option<String> {
@@ -89,6 +100,26 @@ impl Scope {
             return true;
         };
         let value = text.to_lowercase();
+        if claim.text.starts_with("> ") {
+            // The quotation has already been verified against the source.
+            // Match inside that excerpt, including abbreviations and decimals.
+            return contains_phrase(&value, anchor);
+        }
+        if text.len() > 2500 {
+            return false;
+        }
+        let words: Vec<_> = text
+            .split_whitespace()
+            .map(|s| s.trim_matches(|c: char| !c.is_alphanumeric()))
+            .collect();
+        let names: Vec<_> = words
+            .windows(2)
+            .filter_map(|pair| {
+                let [first, last] = pair else { return None };
+                (title(first) && title(last) && *first != "The")
+                    .then(|| format!("{first} {last}").to_lowercase())
+            })
+            .collect();
         // For short, copied answers require a local binding to the subject.
         // A different sentence in the same passage may describe another row.
         claim
@@ -97,9 +128,14 @@ impl Scope {
             .filter_map(|c| sources.resolve(&c.marker))
             .any(|p| {
                 let lower = p.text.to_lowercase();
-                let copied = lower.contains(&value) || value.split_whitespace().all(title);
+                let copied = contains_phrase(&lower, &value) || value.split_whitespace().all(title);
                 lower.split(['.', '!', '?', '\n']).any(|line| {
-                    line.contains(anchor.as_str()) && (!copied || line.contains(&value))
+                    contains_phrase(line, anchor)
+                        && if copied {
+                            contains_phrase(line, &value)
+                        } else {
+                            names.iter().all(|name| contains_phrase(line, name))
+                        }
                 })
             })
     }

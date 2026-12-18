@@ -832,7 +832,11 @@ mod tests {
             } else {
                 let anchor = case.anchor.ok_or("missing expected anchor")?;
                 assert_eq!(answer.outcome, Outcome::Answered, "{}", case.question);
-                assert!(answer.citations.iter().any(|c| c.quote.contains(&anchor)));
+                assert!(
+                    answer.citations.iter().any(|c| c.quote.contains(&anchor)),
+                    "{}",
+                    case.question
+                );
                 assert!(!answer.text.starts_with("No "));
             }
         }

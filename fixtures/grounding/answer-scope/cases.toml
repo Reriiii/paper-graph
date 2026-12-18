@@ -62,3 +62,18 @@ must_refuse = true
 question = "Which agency employs Terry North?"
 reply = "Birch Labs [S1]."
 must_refuse = true
+
+[[case]]
+question = "Which agency employs Rita North?"
+reply = "Ash Labs [S1]."
+must_refuse = true
+
+[[case]]
+question = "What growth does the Cedar Study report?"
+reply = "> The Cedar Study reports 12.3 points of growth. [S1]"
+anchor = "12.3 points"
+
+[[case]]
+question = "Which lab employs Terry North?"
+reply = "Mira Vale works for Birch Labs [S1]."
+must_refuse = true

@@ -4,3 +4,5 @@ The Cedar survey enrolled 42 adult volunteers.
 The visiting schools include Elm University.
 The Canadian universities include Maple University.
 In Cedar, 84.2% of volunteers returned.
+Rita Northwood works at Ash Labs.
+The Cedar Study reports 12.3 points of growth.
