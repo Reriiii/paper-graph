@@ -3,7 +3,7 @@ use crate::{
     chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
-    validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal},
+    validate::{REFUSAL, RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
     visual::{
         ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
     },
@@ -105,6 +105,11 @@ async fn verified_visual_answer(
     else {
         return Ok(None);
     };
+    if answer_scope::open_question(question)
+        && answer_scope::binary(text.split('[').next().unwrap_or_default())
+    {
+        return Ok(None);
+    }
     let passages = [passage];
     let sources = AnswerSources::new(&passages);
     let answer = sources.validate(&text)?;
@@ -723,6 +728,9 @@ impl AskService {
                 } else {
                     request.instructions.push_str("\nStart with the shortest supported direct answer, using the prefix Answer: and a citation. Then put each additional cited statement on its own line. Every sentence needs its own current source marker. If parts of the question lack evidence, finish with a separate line beginning Missing:. For numerical findings, quote one complete source sentence or labelled table row verbatim, using a line beginning with > and ending with one source marker. Use one line for the whole quote. Leave comparisons unresolved when the supplied headings do not clearly identify both operands.");
                     let lower = requested.to_ascii_lowercase();
+                    if answer_scope::open_question(requested) {
+                        request.instructions.push_str("\nSupply the requested value, name or explanation. A bare yes or no is insufficient. Match every named subject and qualifier to the cited source. Never substitute a similar entity.");
+                    }
                     if lower.contains(" or ")
                         && (lower.contains("which one ")
                             || lower.contains("which of the two ")

@@ -11,6 +11,7 @@ use store::conversations::NewCitation;
 use crate::prompt::{AnswerSources, preview};
 
 mod quantity;
+pub(crate) mod scope;
 
 pub(crate) const REFUSAL: &str = "NOT_FOUND";
 const INCOMPLETE_NOTICE: &str =
@@ -115,6 +116,9 @@ impl AnswerSources<'_> {
         simple_question: Option<&str>,
     ) -> Result<(ValidatedAnswer, Vec<usize>), domain::error::AppError> {
         let mut published = ValidatedAnswer::not_found();
+        let scope = simple_question
+            .filter(|_| expected_parts == 1)
+            .map(scope::Scope::new);
         // Do not use a repaired summary to stand in for separate rejected evidence.
         let standalone = output.len() <= 1024 && !output.trim().contains('\n');
         let mut incomplete = requested_difference;
@@ -180,6 +184,10 @@ impl AnswerSources<'_> {
                     incomplete = true;
                     continue;
                 };
+                if scope.as_ref().is_some_and(|s| !s.accepts(self, &checked)) {
+                    incomplete = true;
+                    continue;
+                }
                 if repaired
                     && !checked.text.starts_with("> ")
                     && (!standalone || !self.repaired_prose_matches(&checked))
@@ -239,6 +247,7 @@ impl AnswerSources<'_> {
             && output.len() <= 512
             && let Some(quote) = self.quantity_quote(question, &chat_markers(output))
             && let Some(checked) = self.check_claim(&quote)?
+            && scope.as_ref().is_none_or(|s| s.accepts(self, &checked))
         {
             return Ok((checked, Vec::new()));
         }
@@ -774,6 +783,61 @@ mod tests {
     use super::*;
     use domain::ids::PaperId;
     use search::hybrid::RetrievedPassage;
+
+    #[test]
+    fn grounding_answer_scope() -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            case: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            question: String,
+            reply: String,
+            anchor: Option<String>,
+            #[serde(default)]
+            must_refuse: bool,
+        }
+        let cases: Cases = toml::from_str(include_str!(
+            "../../../fixtures/grounding/answer-scope/cases.toml"
+        ))?;
+        let text = include_str!("../../../fixtures/grounding/answer-scope/sources/report.md");
+        let hits = [RetrievedPassage {
+            passage_id: PassageId::new(1),
+            paper_id: PaperId::new(1),
+            paper_title: "Report".into(),
+            year: None,
+            page_start: 1,
+            page_end: 1,
+            section: None,
+            text: text.into(),
+            char_start: 0,
+            char_end: 200,
+            score: 1.0,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        }];
+        for case in cases.case {
+            let (answer, _) = AnswerSources::new(&hits).validate_chat(
+                &case.reply,
+                false,
+                1,
+                None,
+                Some(&case.question),
+            )?;
+            if case.must_refuse {
+                assert_eq!(answer.outcome, Outcome::NotFound, "{}", case.question);
+                assert!(answer.citations.is_empty());
+            } else {
+                let anchor = case.anchor.ok_or("missing expected anchor")?;
+                assert_eq!(answer.outcome, Outcome::Answered, "{}", case.question);
+                assert!(answer.citations.iter().any(|c| c.quote.contains(&anchor)));
+                assert!(!answer.text.starts_with("No "));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn grounding_quantity_recovery() -> Result<(), domain::error::AppError> {

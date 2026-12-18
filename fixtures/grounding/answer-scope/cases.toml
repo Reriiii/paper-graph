@@ -1,0 +1,64 @@
+[[case]]
+question = "Which agency employs Robin North?"
+reply = "Terry North works at Cedar Labs [S1]."
+must_refuse = true
+
+[[case]]
+question = "According to this report, Robin North belongs to which agency?"
+reply = "Cedar Labs [S1]."
+must_refuse = true
+
+[[case]]
+question = "Which agency employs Terry North?"
+reply = "Cedar Labs [S1]."
+anchor = "Terry North"
+
+[[case]]
+question = "What percentage of participants responded?"
+reply = "Answer: **Yes** [S1]."
+must_refuse = true
+
+[[case]]
+question = "In this survey, how many volunteers participated?"
+reply = "No [S1]"
+must_refuse = true
+
+[[case]]
+question = "How many adult volunteers did the Cedar survey enroll?"
+reply = "No [S1]\n> The Cedar survey enrolled 42 adult volunteers. [S1]"
+anchor = "42 adult volunteers"
+
+[[case]]
+question = "Does Terry North work at Cedar Labs?"
+reply = "Yes [S1]."
+anchor = "Terry North"
+
+[[case]]
+question = "Which lab employs Mira Vale?"
+reply = "No [S1]."
+must_refuse = true
+
+[[case]]
+question = "List all the Canadian universities."
+reply = "Elm University [S1]."
+must_refuse = true
+
+[[case]]
+question = "List all the Canadian universities."
+reply = "Maple University [S1]."
+anchor = "Maple University"
+
+[[case]]
+question = "What percentage of Cedar volunteers returned?"
+reply = "Yes [S1]"
+anchor = "84.2%"
+
+[[case]]
+question = "What percentage of Juniper volunteers returned?"
+reply = "Yes [S1]"
+must_refuse = true
+
+[[case]]
+question = "Which agency employs Terry North?"
+reply = "Birch Labs [S1]."
+must_refuse = true

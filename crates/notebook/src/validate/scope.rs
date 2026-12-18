@@ -1,0 +1,106 @@
+//! Conservative checks for single, direct lookups. A valid source ID alone
+//! cannot tell us whether the draft answered the question that was asked.
+use super::{AnswerSources, ValidatedAnswer, trailing_citations};
+
+pub(crate) fn open_question(question: &str) -> bool {
+    let clause = question.rsplit_once(',').map_or(question, |(_, tail)| tail);
+    [question, clause].iter().any(|text| {
+        let mut words = text.split_whitespace();
+        match words
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "what" | "which" | "when" | "where" | "who" | "whose" | "why" | "list" | "name" => true,
+            "how" => words
+                .next()
+                .is_some_and(|w| matches!(w.to_ascii_lowercase().as_str(), "many" | "much")),
+            _ => false,
+        }
+    })
+}
+
+pub(crate) fn binary(text: &str) -> bool {
+    let text = text.trim_matches(|c: char| c.is_whitespace() || "*_`.,!?".contains(c));
+    text.eq_ignore_ascii_case("yes") || text.eq_ignore_ascii_case("no")
+}
+
+fn title(word: &str) -> bool {
+    word.chars().count() >= 3
+        && word.split('-').all(|part| {
+            part.starts_with(char::is_uppercase) && part.chars().skip(1).all(char::is_lowercase)
+        })
+}
+
+// Require a single explicit name or capitalized list qualifier to be
+// present locally. Do not infer identities from a shared surname.
+fn lookup_anchor(question: &str) -> Option<String> {
+    let words: Vec<_> = question
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .collect();
+    if words
+        .first()
+        .is_some_and(|w| w.eq_ignore_ascii_case("list"))
+        && let Some(qualifier) = words.iter().skip(1).find(|w| !matches!(**w, "all" | "the"))
+        && title(qualifier)
+    {
+        return Some(qualifier.to_lowercase());
+    }
+    let mut pairs = words.get(1..)?.windows(2).filter_map(|pair| {
+        let [a, b] = pair else { return None };
+        (title(a) && title(b)).then(|| format!("{a} {b}").to_lowercase())
+    });
+    let name = pairs.next()?;
+    pairs.next().is_none().then_some(name)
+}
+
+pub(super) struct Scope {
+    open: bool,
+    anchor: Option<String>,
+}
+
+impl Scope {
+    pub(super) fn new(question: &str) -> Self {
+        let open = open_question(question);
+        Self {
+            open,
+            anchor: (open || question.contains(" which "))
+                .then(|| lookup_anchor(question))
+                .flatten(),
+        }
+    }
+
+    pub(super) fn accepts(&self, sources: &AnswerSources<'_>, claim: &ValidatedAnswer) -> bool {
+        let Some(end) = trailing_citations(&claim.text) else {
+            return true;
+        };
+        let Some(text) = claim.text.get(..end) else {
+            return false;
+        };
+        let text = text
+            .trim_start_matches("> ")
+            .trim_matches(|c: char| c.is_whitespace() || "*-.`".contains(c));
+        if self.open && binary(text) {
+            return false;
+        }
+        let Some(anchor) = &self.anchor else {
+            return true;
+        };
+        let value = text.to_lowercase();
+        // For short, copied answers require a local binding to the subject.
+        // A different sentence in the same passage may describe another row.
+        claim
+            .citations
+            .iter()
+            .filter_map(|c| sources.resolve(&c.marker))
+            .any(|p| {
+                let lower = p.text.to_lowercase();
+                let copied = lower.contains(&value) || value.split_whitespace().all(title);
+                lower.split(['.', '!', '?', '\n']).any(|line| {
+                    line.contains(anchor.as_str()) && (!copied || line.contains(&value))
+                })
+            })
+    }
+}

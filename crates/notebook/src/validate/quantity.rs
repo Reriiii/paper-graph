@@ -7,17 +7,33 @@ impl AnswerSources<'_> {
         if output.len() > 512 || question.len() > 512 || output.trim().contains('\n') {
             return None;
         }
-        let (heading, answer) = answer_label(output.trim())?;
-        if heading != "answer" {
-            return None;
-        }
+        let answer = match answer_label(output.trim()) {
+            Some((heading, answer)) if heading == "answer" => answer,
+            None => output.trim(),
+            _ => return None,
+        };
         let (prose, marker) = answer.trim().trim_end_matches('.').rsplit_once(" [")?;
         let marker = marker.strip_suffix(']')?;
         if !is_numeric_marker(marker) || prose.contains(['[', ']', '>', '<']) {
             return None;
         }
         let source = self.resolve(marker)?;
-        let quote = find_sentence(question, prose, &source.text)?;
+        let quote = if super::scope::binary(prose)
+            && question
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("what percentage ")
+            && !question.chars().any(char::is_numeric)
+            && source.text.matches('%').count() == 1
+        {
+            // A bare binary reply supplies no value. Use only a single,
+            // fully qualified percentage in the one explicitly cited passage.
+            let token = source.text.split_whitespace().find(|s| s.contains('%'))?;
+            find_sentence(question, token, &source.text)?
+        } else {
+            answer_label(output.trim())?;
+            find_sentence(question, prose, &source.text)?
+        };
         Some(format!("> {quote} [{marker}]"))
     }
 }
