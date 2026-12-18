@@ -16,13 +16,14 @@ second model request is an experiment. Correlated model errors remain a risk.
   actions. Fall back to scoped hits for oversized papers and flag incomplete
   coverage. Partition text into addressable literal excerpts within the
   existing 300-character citation size. Keep stable IDs across searches.
-- The reader selects literal grep, a postfix calculation, a concise claim
+- The reader selects literal grep, open by ID, an arithmetic expression, a concise claim
   with one or more excerpt IDs, or abstention. Search advances through matches.
   Only in-memory values are available. Calculations use checked integer
   arithmetic over operands present in cited excerpts. No dynamic executable.
 - A fresh reviewer request gets the question, proposal, cited data and visible
   context, with no reader conversation. It may approve or identify missing
-  evidence for another iteration, including for abstentions. Allow a separate
+  evidence for another iteration, including for abstentions. The reviewer
+  can also explicitly choose insufficient evidence. Allow a separate
   provider. Expose stage and timing to operators without prompt data.
 - Model calls must fit their own context. Keep cited excerpts pinned.
   Terminate on approval, cancellation, caller deadline, resource errors or a

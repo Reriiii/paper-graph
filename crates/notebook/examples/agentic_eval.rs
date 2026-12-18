@@ -1,0 +1,335 @@
+//! Public QASPER v0.3 diagnostic on loopback model servers. See specs/023-agentic-qa.
+use domain::settings::Settings;
+use domain::{
+    dto::AnswerEvent,
+    enums::{MetadataSource, Outcome, PaperStatus},
+    ids::TopicId,
+    values::TopicName,
+};
+use extract::pdf::{BlockKind, ExtractedDocument, ExtractedPage, TextBlock};
+use ingest::{
+    chunk::{ChunkConfig, chunk},
+    embed::{EmbedConfig, embed_paper_local},
+};
+use llm::local::LocalLlama;
+use notebook::{agent::AgentOptions, ask::AskService};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    error::Error,
+    fs,
+    io::Write,
+    num::NonZeroU16,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use store::{
+    db::Db,
+    papers::{NewPaper, PaperRepo},
+    passages::PassageRepo,
+    topics::TopicRepo,
+};
+use tokio::sync::mpsc;
+
+type RunError = Box<dyn Error + Send + Sync>;
+
+#[derive(Deserialize)]
+struct Article {
+    title: String,
+    #[serde(rename = "abstract")]
+    summary: String,
+    full_text: Vec<Section>,
+    qas: Vec<Question>,
+}
+#[derive(Deserialize)]
+struct Section {
+    section_name: Option<String>,
+    paragraphs: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Question {
+    question_id: String,
+    question: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Prediction {
+    question_id: String,
+    predicted_answer: String,
+    predicted_evidence: Vec<String>,
+    raw_answer: String,
+    outcome: Outcome,
+    trace: serde_json::Value,
+}
+
+fn strip_markers(mut text: &str) -> String {
+    let mut clean = String::new();
+    while let Some((before, after)) = text.split_once("[S") {
+        clean.push_str(before);
+        if let Some((number, rest)) = after.split_once(']')
+            && !number.is_empty()
+            && number.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            text = rest;
+        } else {
+            clean.push_str("[S");
+            text = after;
+        }
+    }
+    clean.push_str(text);
+    clean
+}
+
+async fn run_paper(
+    service: AskService,
+    topic: TopicId,
+    article: Article,
+    output: &mut fs::File,
+    deadline: Instant,
+) -> Result<usize, RunError> {
+    let papers = PaperRepo::new(service.db.clone());
+    let passages = PassageRepo::new(service.db.clone());
+    let id = papers
+        .insert(NewPaper::new(
+            article.title,
+            PaperStatus::Processing,
+            MetadataSource::Pdf,
+        ))
+        .await?;
+    TopicRepo::new(service.db.clone())
+        .add_paper(topic, id)
+        .await?;
+    let mut blocks = Vec::new();
+    let mut index = Vec::new();
+    let mut offset = 0;
+    let sections = std::iter::once(Section {
+        section_name: Some("Abstract".into()),
+        paragraphs: vec![article.summary],
+    })
+    .chain(article.full_text);
+    for section in sections {
+        let heading = section.section_name.as_deref().unwrap_or_default().trim();
+        if !heading.is_empty() {
+            blocks.push(TextBlock {
+                text: heading.into(),
+                kind: BlockKind::Heading { level: 1 },
+            });
+            offset += i64::try_from(heading.chars().count())? + 2;
+        }
+        for paragraph in section.paragraphs {
+            let text = paragraph.trim();
+            if !text.is_empty() {
+                blocks.push(TextBlock {
+                    text: text.into(),
+                    kind: BlockKind::Body,
+                });
+                let end = offset + i64::try_from(text.chars().count())?;
+                index.push((offset, end, paragraph));
+                offset = end + 2;
+            }
+        }
+    }
+    let doc = ExtractedDocument {
+        info: Default::default(),
+        page_count: 1,
+        pages: vec![ExtractedPage { number: 1, blocks }],
+        reference_start: None,
+    };
+    passages
+        .replace_for_paper(id, chunk(&doc, &ChunkConfig::default())?)
+        .await?;
+    embed_paper_local(
+        service.embedder.as_ref(),
+        &passages,
+        id,
+        &EmbedConfig {
+            model: service.settings.models.local_embedding_model.clone(),
+        },
+    )
+    .await?;
+    papers.set_status(id, PaperStatus::Ready, None).await?;
+
+    let mut count = 0;
+    for question in article.qas {
+        if Instant::now() >= deadline {
+            return Err("session deadline reached".into());
+        }
+        let started = Instant::now();
+        eprintln!("question {} started", question.question_id);
+        let result: Result<Prediction, RunError> = async {
+            let (tx, mut rx) = mpsc::channel(64);
+            let options = AgentOptions {
+                deadline,
+                reviewer: None,
+                progress: |stage| eprintln!("  {stage}"),
+            };
+            let (run, (raw_answer, finished)) = tokio::join!(
+                async {
+                    let result = service
+                        .run_agentic(topic, question.question.clone(), vec![id], options, &tx)
+                        .await;
+                    drop(tx);
+                    result
+                },
+                async {
+                    let mut raw = String::new();
+                    let mut finished = None;
+                    while let Some(event) = rx.recv().await {
+                        match event {
+                            AnswerEvent::Delta { text } => raw.push_str(&text),
+                            AnswerEvent::Completed {
+                                outcome, citations, ..
+                            } => finished = Some((outcome, citations)),
+                            _ => {}
+                        }
+                    }
+                    (raw, finished)
+                }
+            );
+            run?;
+            let (outcome, citations) = finished.ok_or("missing completion")?;
+            let predicted_answer = match outcome {
+                Outcome::Answered => strip_markers(&raw_answer).trim().to_owned(),
+                Outcome::NotFound => "Unanswerable".into(),
+                other => return Err(format!("unexpected answer outcome {other:?}").into()),
+            };
+            let mut evidence = BTreeSet::new();
+            for citation in &citations {
+                if let Some(passage_id) = citation.passage_id {
+                    let passage = passages.get(passage_id).await?;
+                    for (start, end, paragraph) in &index {
+                        let overlap =
+                            (*end).min(passage.char_end) - (*start).max(passage.char_start);
+                        if overlap > 0
+                            && 2 * overlap
+                                >= (end - start).min(passage.char_end - passage.char_start)
+                        {
+                            evidence.insert(paragraph.clone());
+                        }
+                    }
+                }
+            }
+            Ok(Prediction {
+                question_id: question.question_id.clone(),
+                predicted_answer,
+                predicted_evidence: evidence.into_iter().collect(),
+                raw_answer,
+                outcome,
+                trace: serde_json::json!({"elapsed_ms":started.elapsed().as_millis(), "question":question.question,"citations":citations}),
+            })
+        }
+        .await;
+        match result {
+            Ok(prediction) => {
+                writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
+                count += 1;
+                output.flush()?;
+                eprintln!(
+                    "Saved prediction {} in {:?}",
+                    prediction.question_id,
+                    started.elapsed()
+                );
+            }
+            Err(error) => eprintln!("question {} failed: {error}", question.question_id),
+        }
+    }
+    Ok(count)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), RunError> {
+    let root = PathBuf::from("data/benchmarks/qasper");
+    let mut args = std::env::args().skip(1);
+    let offset: usize = args.next().ok_or("missing paper offset")?.parse()?;
+    let limit: usize = args.next().ok_or("missing paper count")?.parse()?;
+    let seconds: u64 = args
+        .next()
+        .ok_or("missing remaining session seconds")?
+        .parse()?;
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .ok_or("invalid deadline")?;
+    let path = root.join(format!("agent-{offset}-{limit}.jsonl"));
+    let articles: BTreeMap<String, Article> = serde_json::from_reader(std::io::BufReader::new(
+        fs::File::open(root.join("qasper-test-v0.3.json"))?,
+    ))?;
+    let mut articles = articles
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .collect::<BTreeMap<_, _>>();
+    if articles.len() != limit {
+        return Err("not enough papers".into());
+    }
+    let total: usize = articles.values().map(|paper| paper.qas.len()).sum();
+    let mut prior = HashSet::new();
+    if path.exists() {
+        let ids: HashSet<_> = articles
+            .values()
+            .flat_map(|paper| paper.qas.iter().map(|q| q.question_id.as_str()))
+            .collect();
+        for line in fs::read_to_string(&path)?.lines() {
+            let row = serde_json::from_str::<Prediction>(line)?;
+            if !ids.contains(row.question_id.as_str()) || !prior.insert(row.question_id) {
+                return Err("foreign or duplicate checkpoint".into());
+            }
+        }
+    }
+    for article in articles.values_mut() {
+        article
+            .qas
+            .retain(|question| !prior.contains(&question.question_id));
+    }
+    let mut settings = Settings::default();
+    settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
+    let model_port = NonZeroU16::new(18421).ok_or("invalid model port")?;
+    settings.models.local_port = model_port;
+    let embedding_port = NonZeroU16::new(18420).ok_or("invalid benchmark embedding port")?;
+    settings.models.local_embedding_port = Some(embedding_port);
+    settings.models.local_model = "qwen2.5-7b-instruct-q4-k-m".to_owned();
+    settings.models.local_embedding_model = "qwen3-embedding-0.6b-q8".to_owned();
+    let db = Db::open_in_memory()?;
+    let settings = Arc::new(settings);
+    let topic = TopicRepo::new(db.clone())
+        .create(
+            TopicName::new(&format!(
+                "QASPER test {}",
+                time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+            ))?,
+            None,
+        )
+        .await?;
+    let model = Arc::new(LocalLlama::new(model_port)?);
+    let embedder = Arc::new(LocalLlama::new(embedding_port)?);
+    let service = AskService {
+        db,
+        settings,
+        model,
+        embedder,
+        key_configured: true,
+        image_verifier: None,
+    };
+    let mut output = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let mut complete = prior.len();
+    eprintln!("Scorable predictions: {complete}/{total}");
+    for (id, article) in articles {
+        if article.qas.is_empty() {
+            continue;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        match run_paper(service.clone(), topic, article, &mut output, deadline).await {
+            Ok(count) => complete += count,
+            Err(error) => eprintln!("paper {id} failed: {error}"),
+        }
+        eprintln!("Scorable predictions: {complete}/{total}");
+    }
+    if complete == 0 || complete != total {
+        return Err(format!("Incomplete predictions: {complete}/{total}").into());
+    }
+    Ok(())
+}
