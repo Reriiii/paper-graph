@@ -513,6 +513,13 @@ impl AskService {
                 (id, scope)
             }
         };
+        if agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none() {
+            agent = Some(crate::agent::AgentOptions {
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(300),
+                reviewer: None,
+                progress: |_| {},
+            });
+        }
         let snapshot = repo.source_snapshot(topic, &scope).await?;
         repo.append_message(
             conversation_id,
@@ -540,11 +547,12 @@ impl AskService {
         )
         .await?;
         let result = if let Some(options) = agent {
+            let query = retrieval_query(question, &history);
             tokio::select! {
                 biased;
                 () = tx.closed() => Err(ModelError::Cancelled.into()),
                 () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
-                answer = self.investigate(topic,&scope,question,&options) => answer,
+                answer = self.investigate(topic,&scope,&query,&options) => answer,
             }
         } else {
             within_deadline(

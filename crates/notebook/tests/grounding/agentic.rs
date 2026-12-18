@@ -159,6 +159,33 @@ async fn grounding_agent_rejects_unrelated_answer_before_abstention() -> Result<
 }
 
 #[tokio::test]
+async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<dyn Error>> {
+    let mut script = StubLanguageModel::new();
+    for term in ["missing table", "unseen row", "unknown heading"] {
+        script = script.with_json(json!({"action":"grep","value":term,"ids":[]}));
+    }
+    let reader = Arc::new(
+        script
+            .with_json(json!({"answer":"106","ids":[1]}))
+            .with_json(json!({"supported":true})),
+    );
+    let (service, corpus, _) = setup(reader).await?;
+    let (tx, mut rx) = mpsc::channel(10);
+    service
+        .run_agentic(
+            corpus.topic,
+            "How many templates in the first group?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await?;
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text=="106 [S1]"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Error>> {
     let invalid = json!({"action":"answer","value":"fiction","ids":[999]});
     let reader = Arc::new(
