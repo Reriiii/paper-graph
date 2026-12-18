@@ -49,8 +49,10 @@ adding those quantities makes sense. A quoted number alone proves neither
 units nor group membership. No model output runs as a shell command.
 
 The service keeps per-call provider limits and budget checks. A deadline,
-cancelled channel, repeated action without progress, malformed provider
-response or insufficient context is a service failure. Count all such
+cancelled channel, invalid final response or insufficient context is a
+service failure. A repeated action, contradictory abstention or malformed
+action or review triggers a fresh synthesis over the visible excerpts. A
+separate model request then checks the proposed answer. Count all service
 failures in evaluation. A reviewed abstention has outcome `NotFound`.
 As in regular chat, the final source check can also withhold an answer if
 source access has changed.

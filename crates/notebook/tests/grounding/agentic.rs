@@ -165,7 +165,8 @@ async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Erro
         StubLanguageModel::new()
             .with_json(invalid.clone())
             .with_json(invalid.clone())
-            .with_json(invalid),
+            .with_json(invalid)
+            .with_json(json!({"answer":"fiction","ids":[999]})),
     );
     let (service, corpus, _) = setup(reader.clone()).await?;
     for mode in ["scope", "cancel", "deadline", "repeat"] {
@@ -190,13 +191,65 @@ async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Erro
             .err()
             .ok_or("unexpected success")?;
         if mode == "repeat" {
-            assert!(err.to_string().contains("without progress"), "{err}")
+            assert!(err.to_string().contains("evidence IDs"), "{err}")
         } else {
             assert!(reader.requests().is_empty())
         }
         while let Ok(event) = rx.try_recv() {
             assert!(matches!(event, AnswerEvent::Started { .. }));
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft()
+-> Result<(), Box<dyn Error>> {
+    for (supported, malformed) in [(true, false), (false, false), (true, true)] {
+        let invalid = json!({"action":"answer","value":"fiction","ids":[999]});
+        let script = if malformed {
+            StubLanguageModel::new().with_json(json!({"action":"abstain","value":"106","ids":[]}))
+        } else {
+            StubLanguageModel::new()
+                .with_json(invalid.clone())
+                .with_json(invalid.clone())
+                .with_json(invalid)
+        };
+        let reader = Arc::new(
+            script
+                .with_json(json!({"answer":"106","ids":[1]}))
+                .with_json(json!({"supported":supported})),
+        );
+        let (service, corpus, _) = setup(reader.clone()).await?;
+        let (tx, mut rx) = mpsc::channel(10);
+        service
+            .run_agentic(
+                corpus.topic,
+                "How many Cedar templates were in the first survey?".into(),
+                vec![corpus.paper_ids["origin.md"]],
+                options(),
+                &tx,
+            )
+            .await?;
+        let calls = reader.requests();
+        let synthesis = calls
+            .iter()
+            .find(|r| r.schema.as_ref().is_some_and(|s| s.name == "synthesis"))
+            .ok_or("missing synthesis")?;
+        assert!(!format!("{:?}", synthesis.request.input).contains("fiction"));
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+        let AnswerEvent::Delta { text } = rx.try_recv()? else {
+            return Err("missing answer".into());
+        };
+        assert_eq!(text == "106 [S1]", supported);
+        let AnswerEvent::Completed {
+            citations, outcome, ..
+        } = rx.try_recv()?
+        else {
+            return Err("missing completion".into());
+        };
+        assert_eq!(outcome == Outcome::Answered, supported);
+        assert_eq!(citations.len(), usize::from(supported));
     }
     Ok(())
 }
