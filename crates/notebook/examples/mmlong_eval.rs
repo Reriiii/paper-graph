@@ -19,7 +19,7 @@ use llm::{
     local::LocalLlama,
     traits::LanguageModel,
 };
-use notebook::ask::AskService;
+use notebook::ask::{AskService, BenchmarkAttempt};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -61,6 +61,8 @@ struct Prediction {
     latency_ms: u128,
     #[serde(default)]
     source_batches: usize,
+    #[serde(default)]
+    attempts: Option<Vec<BenchmarkAttempt>>,
 }
 
 fn record_failure(writer: &mut fs::File, index: usize, stage: &str) -> Result<(), RunError> {
@@ -161,7 +163,7 @@ async fn run_questions(
             let (run, (answer, sources, terminal, source_batches)) = tokio::join!(
                 async {
                     let result = service
-                        .run(topic, None, question.question, vec![id], None, &tx)
+                        .run_benchmark(topic, question.question, id, &tx)
                         .await;
                     drop(tx);
                     result
@@ -187,7 +189,7 @@ async fn run_questions(
                     (answer, retrieved, terminal, source_batches)
                 }
             );
-            run?;
+            let attempts = run?;
             let (outcome, citations) = terminal.ok_or("missing completion")?;
             if !matches!(outcome, Outcome::Answered | Outcome::NotFound) {
                 return Err(format!("unexpected answer outcome {outcome:?}").into());
@@ -209,6 +211,7 @@ async fn run_questions(
                 index,
                 latency_ms: started.elapsed().as_millis(),
                 source_batches,
+                attempts: Some(attempts),
                 outcome,
                 answer,
                 retrieved_pages: retrieved_pages.into_iter().collect(),
@@ -291,9 +294,18 @@ fn diagnostics(
     let (mut eligible, mut any, mut all, mut cited, mut refused, mut false_abstentions) =
         (0, 0, 0, 0, 0, 0);
     let (mut answered, mut failed, mut cited_all, mut answers_on_unanswerable) = (0, 0, 0, 0);
+    let mut reasons = BTreeMap::new();
+    let mut ranked = 0;
+    let mut exact_hits = [0usize; 3];
     for &index in cohort {
         let question = questions.get(index).ok_or("invalid cohort index")?;
         let prediction = by_index.get(&index);
+        let attempts = prediction
+            .and_then(|p| p.attempts.as_deref())
+            .unwrap_or_default();
+        for attempt in attempts {
+            *reasons.entry(&attempt.reason).or_insert(0usize) += 1;
+        }
         match prediction.map(|p| p.outcome) {
             Some(Outcome::NotFound) => {
                 refused += 1;
@@ -322,6 +334,20 @@ fn diagnostics(
         {
             any += usize::from(pages.iter().any(|page| p.retrieved_pages.contains(page)));
             all += usize::from(pages.iter().all(|page| p.retrieved_pages.contains(page)));
+            // Compare fixed ranks in the first attempt only. Recovery must
+            // not retroactively improve initial retrieval measurements.
+            if let Some(first) = attempts.first() {
+                ranked += 1;
+                for (total, k) in exact_hits.iter_mut().zip([1, 3, 5]) {
+                    *total += usize::from(
+                        first
+                            .page_ranges
+                            .iter()
+                            .take(k)
+                            .any(|(start, end)| start == end && pages.contains(start)),
+                    );
+                }
+            }
             if p.outcome == Outcome::Answered {
                 cited += usize::from(pages.iter().any(|page| p.cited_pages.contains(page)));
                 cited_all += usize::from(pages.iter().all(|page| p.cited_pages.contains(page)));
@@ -329,6 +355,11 @@ fn diagnostics(
         }
     }
     Ok(serde_json::json!({
+        "attempts": reasons,
+        "first_text_batch": {
+            "eligible": ranked, "single_page_hit_at_1": exact_hits[0],
+            "single_page_hit_at_3": exact_hits[1], "single_page_hit_at_5": exact_hits[2],
+        },
         "selected": cohort.len(), "predictions": answered + refused,
         "answered": answered, "failed": failed, "cited_all_pages": cited_all,
         "answers_on_unanswerable": answers_on_unanswerable,
@@ -590,6 +621,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn separate_broad_ranges_from_ranked_exact_locations() -> Result<(), RunError> {
+        let q = Question {
+            doc_id: "doc.pdf".into(),
+            question: "Which?".into(),
+            evidence_pages: "[5]".into(),
+            answer_format: "Str".into(),
+        };
+        let rows = serde_json::from_value(serde_json::json!([
+            {"index":0,"outcome":"answered","answer":"demo","retrieved_pages":[4,5,6],"cited_pages":[5],
+             "attempts":[{"reason":"model_refusal","draft":"NOT_FOUND","passages":[1,2],"page_ranges":[[4,6],[7,7]]},
+             {"reason":"accepted","draft":"demo [S1]","passages":[3],"page_ranges":[[5,5]]}]},
+            {"index":1,"outcome":"not_found","answer":"","retrieved_pages":[5],"cited_pages":[],
+             "attempts":[{"reason":"rejected_draft","draft":"No [S1]","passages":[1,2],"page_ranges":[[1,7],[5,5]]}]}
+        ]))?;
+        let report = diagnostics(&BTreeSet::from([0, 1]), &[q.clone(), q], rows)?;
+        assert_eq!(report["retrieved_any_page"], 2);
+        assert_eq!(report["first_text_batch"]["eligible"], 2);
+        assert_eq!(report["first_text_batch"]["single_page_hit_at_1"], 0);
+        assert_eq!(report["first_text_batch"]["single_page_hit_at_3"], 1);
+        assert_eq!(report["attempts"]["model_refusal"], 1);
+        assert_eq!(report["attempts"]["rejected_draft"], 1);
+        Ok(())
+    }
+
+    #[test]
     fn errors_are_neither_predictions_nor_abstentions() -> Result<(), RunError> {
         let q = Question {
             doc_id: "test.pdf".into(),
@@ -627,6 +683,7 @@ mod tests {
             cited_pages: vec![],
             latency_ms: 0,
             source_batches: 0,
+            attempts: None,
         };
         let report = diagnostics(&BTreeSet::from([0, 1]), &[q.clone(), q], vec![row])?;
         assert_eq!(report["answerable_with_annotated_pages"], 2);

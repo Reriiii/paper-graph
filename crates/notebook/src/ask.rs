@@ -52,6 +52,52 @@ enum TurnScope {
     GraphPair([PaperId; 2]),
 }
 
+/// Outcome before the final answer is committed to the conversation.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptReason {
+    NoEvidence,
+    ModelRefusal,
+    RejectedDraft,
+    Accepted,
+}
+
+/// Public benchmark data only. Never transported in AnswerEvent or application logs.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct BenchmarkAttempt {
+    pub reason: AttemptReason,
+    pub draft: Option<String>,
+    pub passages: Vec<PassageId>,
+    pub page_ranges: Vec<(i64, i64)>,
+}
+
+struct TurnOutput<'a> {
+    tx: &'a Sender<AnswerEvent>,
+    trace: Option<&'a mut Vec<BenchmarkAttempt>>,
+}
+
+impl TurnOutput<'_> {
+    fn record(
+        &mut self,
+        sources: &AnswerSources<'_>,
+        reason: AttemptReason,
+        draft: Option<String>,
+    ) {
+        if let Some(trace) = &mut self.trace {
+            trace.push(BenchmarkAttempt {
+                reason,
+                draft,
+                passages: sources.passages.iter().map(|p| p.passage_id).collect(),
+                page_ranges: sources
+                    .passages
+                    .iter()
+                    .map(|p| (p.page_start, p.page_end))
+                    .collect(),
+            });
+        }
+    }
+}
+
 struct AnswerChecks<'a> {
     question: &'a str,
     buffered: bool,
@@ -288,9 +334,37 @@ impl AskService {
             question,
             TurnScope::Regular(scope),
             purpose,
-            tx,
+            TurnOutput { tx, trace: None },
         )
         .await
+    }
+
+    /// Replay one public benchmark question with private, per-call draft capture.
+    /// Deterministic answers and visual routes do not generate a text attempt.
+    ///
+    /// # Errors
+    /// Returns the same errors as a fresh scoped chat turn.
+    pub async fn run_benchmark(
+        &self,
+        topic: TopicId,
+        question: String,
+        paper: PaperId,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<Vec<BenchmarkAttempt>, AppError> {
+        let mut attempts = Vec::new();
+        self.run_turn(
+            topic,
+            None,
+            question,
+            TurnScope::Regular(vec![paper]),
+            None,
+            TurnOutput {
+                tx,
+                trace: Some(&mut attempts),
+            },
+        )
+        .await?;
+        Ok(attempts)
     }
 
     /// Start a new chat with the exact ready paper pair selected in the topic graph.
@@ -313,8 +387,15 @@ impl AskService {
                 format!("Paper {unavailable} is unavailable or has no ready text in this topic."),
             ));
         }
-        self.run_turn(topic, None, question, TurnScope::GraphPair(pair), None, tx)
-            .await
+        self.run_turn(
+            topic,
+            None,
+            question,
+            TurnScope::GraphPair(pair),
+            None,
+            TurnOutput { tx, trace: None },
+        )
+        .await
     }
 
     async fn run_turn(
@@ -324,8 +405,9 @@ impl AskService {
         question: String,
         turn_scope: TurnScope,
         purpose: Option<&'static str>,
-        tx: &Sender<AnswerEvent>,
+        mut output: TurnOutput<'_>,
     ) -> Result<(), AppError> {
+        let tx = output.tx;
         let question = question.trim();
         if question.is_empty() || question.chars().count() > 8000 {
             return Err(AppError::validation(
@@ -397,7 +479,7 @@ impl AskService {
         )
         .await?;
         let result = self
-            .answer(topic, &scope, question, history, purpose, tx)
+            .answer(topic, &scope, question, history, purpose, &mut output)
             .await;
         match result {
             Ok((mut answer, buffered)) => {
@@ -469,8 +551,9 @@ impl AskService {
         question: &str,
         history: Vec<Message>,
         purpose: Option<&'static str>,
-        tx: &Sender<AnswerEvent>,
+        output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool), AppError> {
+        let tx = output.tx;
         let retriever = Retriever::new(
             self.db.clone(),
             self.embedder.clone(),
@@ -665,6 +748,7 @@ impl AskService {
             let sources = AnswerSources::new(hits);
             let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
             let attempt = if sources.passages.is_empty() {
+                output.record(&sources, AttemptReason::NoEvidence, None);
                 Ok((ValidatedAnswer::not_found(), true, Vec::new()))
             } else {
                 emit(
@@ -754,7 +838,7 @@ impl AskService {
                 });
                 match self.check_budget().await {
                     Ok(()) => {
-                        self.generate_answer(&sources, request, &checks, recovery.as_ref(), tx)
+                        self.generate_answer(&sources, request, &checks, recovery.as_ref(), output)
                             .await
                     }
                     Err(error) => Err(error),
@@ -870,8 +954,9 @@ impl AskService {
         request: GenerationRequest,
         checks: &AnswerChecks<'_>,
         recovery: Option<&RecoveryClaims<'_>>,
-        tx: &Sender<AnswerEvent>,
+        output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
+        let tx = output.tx;
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         let mut published = false;
@@ -932,6 +1017,15 @@ impl AskService {
                     let retry = !published && is_model_refusal(&text);
                     if !published && !checks.buffered && answer.outcome == Outcome::Answered {
                         emit(tx, AnswerEvent::Delta { text }).await?;
+                    } else if output.trace.is_some() {
+                        let reason = if retry {
+                            AttemptReason::ModelRefusal
+                        } else if answer.outcome == Outcome::Answered {
+                            AttemptReason::Accepted
+                        } else {
+                            AttemptReason::RejectedDraft
+                        };
+                        output.record(sources, reason, Some(text));
                     }
                     return Ok((answer, retry, missing));
                 }

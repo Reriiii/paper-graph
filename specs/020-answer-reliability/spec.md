@@ -12,6 +12,7 @@ As an evaluator I need to separate empty evidence, explicit refusal, rejected dr
 As an evaluator I need source ranges and ranks retained separately per attempt. Export numeric and multipart answers without silently dropping later supported items. Report broad page overlap separately from precise localization. Keep the previous scoring protocol usable.
 
 ## Requirements and edge cases
+Researchers must not be pointed to intervening pages without text. New passages must stay within two consecutive physical pages, while preserving two-page continuations and Unicode source offsets. Existing indexed documents remain untouched.
 Keep existing budgets, scope checks, citations and explicit abstentions. Do not generate a number from an unrelated passage. Never use gold answers for prediction. Missing documents, empty context, invalid citations, mixed-language text, ambiguous bindings and multiple items need explicit handling. Avoid logging user content.
 
 ## Success criteria

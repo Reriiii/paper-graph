@@ -573,9 +573,21 @@ async fn grounding_recovers_only_the_requested_quantity_in_scoped_chat()
             image_verifier: None,
         };
         let (tx, mut rx) = mpsc::channel(16);
-        service
-            .run(corpus.topic, None, case.question, vec![paper], None, &tx)
+        let attempts = service
+            .run_benchmark(corpus.topic, case.question, paper, &tx)
             .await?;
+        let [attempt] = attempts.as_slice() else {
+            return Err("expected one scoped chat attempt".into());
+        };
+        assert_eq!(attempt.page_ranges, [(3, 3)]);
+        assert_eq!(
+            attempt.reason,
+            if case.must_refuse {
+                notebook::ask::AttemptReason::RejectedDraft
+            } else {
+                notebook::ask::AttemptReason::Accepted
+            }
+        );
         let mut text = String::new();
         let mut completed = None;
         while let Ok(event) = rx.try_recv() {
@@ -1790,16 +1802,16 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
         return Err("expected recovery, compound, and refusal fixtures".into());
     };
     let (tx, mut rx) = mpsc::channel(16);
-    service
-        .run(
-            corpus.topic,
-            None,
-            answer.question.clone(),
-            vec![paper],
-            None,
-            &tx,
-        )
+    let attempts = service
+        .run_benchmark(corpus.topic, answer.question.clone(), paper, &tx)
         .await?;
+    let [initial, recovered] = attempts.as_slice() else {
+        return Err("expected two distinct diagnostic records".into());
+    };
+    assert_eq!(initial.reason, notebook::ask::AttemptReason::ModelRefusal);
+    assert_eq!(initial.draft.as_deref(), Some("NOT_FOUND [S1]"));
+    assert_eq!(recovered.reason, notebook::ask::AttemptReason::Accepted);
+    assert_ne!(initial.passages, recovered.passages);
     let calls = model.requests();
     let [first, second] = calls.as_slice() else {
         return Err("expected one initial attempt and one recovery".into());

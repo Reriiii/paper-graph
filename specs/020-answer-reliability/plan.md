@@ -10,3 +10,4 @@ I Rust only with no dependency changes. II Verify current citation bindings and 
 1. Gate incompatible claims and preserve supported claims. Retain bounded evidence recovery.
 2. Capture benchmark attempt status and ordered page ranges separately from aggregate coverage.
 3. Retain legacy scores alongside new normalized diagnostics. Verify with locally saved public data before merging.
+4. Bound each new prose passage in ingest to adjacent physical pages, splitting at empty gaps. Keep the global offset table, section titles and existing resource limits. No schema or dependency change.
