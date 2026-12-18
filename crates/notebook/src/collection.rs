@@ -7,6 +7,7 @@ mod table;
 
 pub(crate) enum Plan {
     Table(table::TablePlan),
+    Procedure(Vec<String>),
     Chapters(Selection),
 }
 
@@ -27,6 +28,9 @@ impl Plan {
     pub fn parse(question: &str) -> Option<Self> {
         if question.len() > 512 {
             return None;
+        }
+        if let Some(action) = crate::procedure::requested_action(question) {
+            return Some(Self::Procedure(action));
         }
         let lower = question
             .trim()
@@ -92,6 +96,7 @@ impl Plan {
             return Ok(None);
         };
         let mut matches = segments.iter().filter(|s| match self {
+            Self::Procedure(action) => crate::procedure::matches(&s.text, action),
             Self::Table(plan) => s.text.lines().any(|line| plan.matches(line)),
             Self::Chapters(_) => s
                 .text
@@ -105,6 +110,12 @@ impl Plan {
             return Ok(None);
         }
         let result = match self {
+            Self::Procedure(action) => {
+                crate::procedure::read(&segment.text, action).map(|(count, proof)| ResultSet {
+                    value: count.to_string(),
+                    proof,
+                })
+            }
             Self::Table(plan) => plan.read(&segment.text),
             Self::Chapters(selection) => chapters(&segment.text, selection),
         };

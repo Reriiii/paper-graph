@@ -115,3 +115,13 @@ reader, resolve a direct visual question against its original page without
 guessing among pages. Keep the OCR guidance for ambiguous requests. For
 side-by-side comparisons, withhold measurements whose cited paper lacks
 the full statement. Keep independent verified cells and recheck their sources.
+
+### US12 — Keep adjacent instructions distinct (P1)
+
+For an action with a numbered procedure, answer a direct step-count question
+only when the requested action and complete sequence can be established.
+Do not substitute adjacent instructions or count incidental digits. An
+answer-format instruction cannot change which action is being counted.
+
+A standalone request for a count cannot be satisfied by a prose fragment
+naming an example after the proposed number has failed validation.

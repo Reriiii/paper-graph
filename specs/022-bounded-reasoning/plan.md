@@ -78,3 +78,13 @@ Reuse the existing two observations, original image worker and publication
 checks. Apply the generation deadline, prompt check and source identities to
 the structured comparison reader. Require complete literal statements for
 numeric cells. No new external calls or storage changes. I–V still pass.
+
+US12 uses the ordered scan from US7. Match an exact action heading, read the
+numbered sequence across continuous source blocks, require a distinct closing
+boundary and cite both heading and steps. Retain the existing verifier for
+standalone titled procedures. Refuse incomplete step-count queries before
+model prose. Exercise missing, duplicated and conflicting records. No new
+services or dependencies, I–V still pass.
+
+For direct single-part count requests, require numeric evidence to survive
+validation before publishing prose. Exercise this on the answer-scope fixture.

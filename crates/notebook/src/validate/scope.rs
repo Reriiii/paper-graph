@@ -160,6 +160,7 @@ pub(super) struct Scope {
     role: Option<Role>,
     bound: Option<super::quantity::Bound>,
     open: bool,
+    count: bool,
     anchor: Option<String>,
 }
 
@@ -170,6 +171,10 @@ impl Scope {
             role: Role::lookup(question, sources),
             bound: super::quantity::percentage_bound(question),
             open,
+            count: question
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("how many "),
             anchor: (open || question.contains(" which "))
                 .then(|| lookup_anchor(question))
                 .flatten(),
@@ -178,7 +183,7 @@ impl Scope {
 
     pub(super) fn accepts(&self, sources: &AnswerSources<'_>, claim: &mut ValidatedAnswer) -> bool {
         let Some(end) = trailing_citations(&claim.text) else {
-            return self.role.is_none();
+            return self.role.is_none() && !self.count;
         };
         let Some(text) = claim.text.get(..end) else {
             return false;
@@ -186,7 +191,7 @@ impl Scope {
         let text = text
             .trim_start_matches("> ")
             .trim_matches(|c: char| c.is_whitespace() || "*-.`".contains(c));
-        if self.open && binary(text) {
+        if (self.open && binary(text)) || (self.count && !super::has_number(text)) {
             return false;
         }
         if self

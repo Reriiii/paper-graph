@@ -126,3 +126,24 @@ must_refuse = true
 id = "table-native-count"
 question = "How many rows are in Table 4?"
 must_refuse = true
+
+[[case]]
+id = "manual-count"
+question = "How many steps are required to replace the cover? Write the answer in integer format."
+expected_result = "3"
+expect_cited = [{source="manual.md",contains="To replace the cover:"},{source="manual.md",contains="3. Close the lid."}]
+
+[[case]]
+id = "manual-gap"
+question = "How many steps are needed to replace the cover?"
+must_refuse = true
+
+[[case]]
+id = "manual-open"
+question = "How many steps are required to replace the cover?"
+must_refuse = true
+
+[[case]]
+id = "manual-repeat"
+question = "How many steps does it take to replace the cover?"
+must_refuse = true

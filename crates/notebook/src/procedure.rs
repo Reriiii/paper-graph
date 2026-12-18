@@ -1,7 +1,5 @@
 //! Verify counts for completed, explicitly numbered procedures in the retrieved text.
 
-use crate::{prompt::AnswerSources, validate::ValidatedAnswer};
-
 fn action_words(text: &str) -> Vec<String> {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -9,11 +7,14 @@ fn action_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn requested_action(question: &str) -> Option<Vec<String>> {
+pub(crate) fn requested_action(question: &str) -> Option<Vec<String>> {
     if question.len() > 240 {
         return None;
     }
-    let question = question.trim().trim_end_matches('?').to_lowercase();
+    let lower = question.trim().to_lowercase();
+    let question = lower
+        .strip_suffix("? write the answer in integer format.")
+        .unwrap_or_else(|| lower.trim_end_matches('?'));
     let action = [
         "how many steps are needed to ",
         "how many steps are required to ",
@@ -98,7 +99,6 @@ fn numbered_block(line: &str, expected: u8) -> Option<(u8, usize)> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Procedure<'a> {
-    offset: usize,
     count: u8,
     quote: &'a str,
 }
@@ -149,13 +149,8 @@ fn complete_procedure<'a>(
         {
             // The next titled list establishes a boundary independent of the chunk end.
             let quote = text.get(start..end)?;
-            return ((2..=24).contains(&count) && quote.chars().count() <= 300).then_some(
-                Procedure {
-                    offset: start,
-                    count,
-                    quote,
-                },
-            );
+            return ((2..=24).contains(&count) && quote.chars().count() <= 300)
+                .then_some(Procedure { count, quote });
         } else {
             return None;
         }
@@ -163,44 +158,77 @@ fn complete_procedure<'a>(
     None
 }
 
-impl AnswerSources<'_> {
-    pub(crate) fn procedure_step_count(
-        &self,
-        question: &str,
-    ) -> Result<Option<ValidatedAnswer>, domain::error::AppError> {
-        let Some(action) = requested_action(question) else {
-            return Ok(None);
-        };
-        let mut candidates = self
-            .passages
-            .iter()
-            .enumerate()
-            .filter_map(|(index, passage)| {
-                let procedure = complete_procedure(&passage.text, &action, |header| {
-                    self.passages.iter().any(|other| {
-                        other.paper_id == passage.paper_id
-                            && other.text.lines().any(|line| line.trim() == header)
-                    })
-                })?;
-                let chars = passage.text.get(..procedure.offset)?.chars().count();
-                let origin = passage.char_start.checked_add(i64::try_from(chars).ok()?)?;
-                Some((index + 1, passage.paper_id, origin, procedure))
-            });
-        let Some((marker, paper, origin, procedure)) = candidates.next() else {
-            return Ok(None);
-        };
-        if candidates.any(|(_, other_paper, other_origin, other)| {
-            other_paper != paper || other_origin != origin || other.count != procedure.count
-        }) {
-            return Ok(None);
+fn headings<'a>(text: &'a str, action: &[String]) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let label = format!("to {}:", action.join(" "));
+    let inline = text.char_indices().filter_map(move |(i, c)| {
+        if !matches!(c, 'T' | 't') {
+            return None;
         }
-        let mut answer = self.validate(&format!("**{} steps** [S{marker}].", procedure.count))?;
-        let [citation] = answer.citations.as_mut_slice() else {
-            return Ok(None);
-        };
-        citation.quote = procedure.quote.to_owned();
-        Ok(Some(answer))
+        let (before, rest) = text.split_at(i);
+        let (title, body) = rest.split_at_checked(label.len())?;
+        if !title.eq_ignore_ascii_case(&label) {
+            return None;
+        }
+        let prefix = before.trim_end_matches([' ', '\t']);
+        (prefix.is_empty() || prefix.ends_with(['.', '!', '?', '\n'])).then_some((title, body))
+    });
+    let standalone = text.split("\n\n").filter_map(|block| {
+        let (title, body) = title_and_steps(block.trim())?;
+        same_action(title, action).then_some((title, body))
+    });
+    inline.chain(standalone)
+}
+
+pub(crate) fn matches(text: &str, action: &[String]) -> bool {
+    headings(text, action).next().is_some()
+}
+
+pub(crate) fn read<'a>(text: &'a str, action: &[String]) -> Option<(u8, Vec<&'a str>)> {
+    let mut candidates = headings(text, action);
+    let (title, body) = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
     }
+    if !title.ends_with(':') || !title.get(..3)?.eq_ignore_ascii_case("to ") {
+        let found = complete_procedure(text, action, |header| {
+            text.lines().any(|line| line.trim() == header)
+        })?;
+        return Some((found.count, vec![found.quote]));
+    }
+    // A final cross-reference followed by a section heading closes the list.
+    // An inline "See ..." alone could precede another step.
+    let (steps, reference) = body.trim_start().split_once(" See ")?;
+    let steps = steps.trim();
+    let (link, after) = reference.split_once('.')?;
+    let (_, page) = link.rsplit_once(" on page ")?;
+    let (heading, next) = after.split_once("\n\n")?;
+    let heading = if heading.trim().is_empty() {
+        next.trim_start().lines().next()?
+    } else {
+        heading.trim()
+    };
+    if page.parse::<u32>().ok()? == 0
+        || !heading.starts_with(char::is_uppercase)
+        || heading.contains(['.', '!', '?'])
+        || heading.len() > 120
+    {
+        return None;
+    }
+    let (count, _) = numbered_block(steps, 1)?;
+    let labels = steps
+        .split_whitespace()
+        .filter(|word| {
+            word.strip_suffix(['.', ')'])
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .count();
+    if !(2..=24).contains(&count) || labels != usize::from(count) {
+        return None;
+    }
+    let mut proof = vec![title];
+    proof.extend(steps.split("\n\n").filter(|s| !s.trim().is_empty()));
+    proof.push(reference.get(..=link.len())?);
+    Some((count, proof))
 }
 
 #[cfg(test)]
@@ -225,10 +253,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_continuations_and_incomplete_ordinals_after_an_apparent_end() {
+        let action =
+            requested_action("How many steps are required to fit the lens?").unwrap_or_default();
+        let text = "To fit the lens: 1. Align. 2. Rotate. See the diagram on page 8.\n\nLens care";
+        assert_eq!(read(text, &action).map(|(n, _)| n), Some(2));
+        for broken in [
+            text.replace("Lens care", "3. Lock."),
+            text.replace("2. Rotate.", "2. Rotate. 3. lock."),
+            text.replace("2. Rotate.", "2. Rotate. 2. Lock."),
+            text.replace("2. Rotate.", "3. Rotate."),
+            text.replace("page 8", "page unknown"),
+        ] {
+            assert!(read(&broken, &action).is_none());
+        }
+    }
+
+    #[test]
     fn distinguishes_inline_steps_from_measurements_and_ambiguous_lists() {
         let question = "How many steps are required to connect the dock?";
         let action = requested_action(question).unwrap_or_default();
         let source = "Connecting the dock 1 Obtain a 5 V adapter. 2 Connect the dock.\n\nDisconnecting 1 Unplug the dock.";
+        assert_eq!(read(source, &action).map(|(n, _)| n), Some(2));
         assert_eq!(
             complete_procedure(source, &action, |_| false).map(|result| result.count),
             Some(2)

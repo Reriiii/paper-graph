@@ -86,6 +86,9 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
                 return None;
             }
             if visual == PdfVisual::Page {
+                if page == 2 && property == VisualProperty::Count && question.contains("Table 3") {
+                    return Some("7".into());
+                }
                 return ((page == 2 || page == 1)
                     && property == VisualProperty::Fact
                     && question.contains("label"))
@@ -238,7 +241,9 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
     };
     let rows = PassageRepo::new(corpus.db.clone());
     for case in cases.case {
-        let filename = if case.id.starts_with("table-native") {
+        let filename = if case.id.starts_with("manual-") {
+            "sources/manual.md"
+        } else if case.id.starts_with("table-native") {
             "sources/native.md"
         } else if case.id.starts_with("table-") {
             "sources/scores.md"
@@ -247,6 +252,9 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
         };
         let raw = fs::read_to_string(dir.join(filename))?;
         let text = match case.id.as_str() {
+            "manual-gap" => raw.replace("2. Push", "4. Push"),
+            "manual-open" => raw.split_once(" See ").ok_or("missing close")?.0.into(),
+            "manual-repeat" => raw.repeat(2),
             "table-native-conflict" => raw.replace("Maple", "Cedar"),
             "table-missingrow" => raw.replace("80.7%    |", ""),
             "table-tie" => raw.replace("80.7%", "93.2%"),
@@ -559,7 +567,7 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     let passages = PassageRepo::new(corpus.db.clone());
     let chart = "Chart: Survey by country\nSeries: Local parks are important\nNorthland: 60% | Eastland: 57%";
     let image = format!("{}0.", domain::dto::IMAGE_REGION_PREFIX);
-    let first_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7\nchart 2");
+    let first_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7\nchart 2\ntable 3");
     let second_snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nchart 2");
     let boxed_url = "URL in orange box:\nhttps://example.org/Sample6gb";
     let ambiguous_url = "URL in green box:\nhttps://example.org/green";
@@ -699,6 +707,9 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
             vec![paper],
             None,
         ),
+        ("How many rows are in Table 3?", vec![paper], None),
+        ("How many rows are in Table 3?", vec![paper, other], None),
+        ("How many rows are in Table 3?", vec![], None),
         (photo, vec![paper, other], None),
         (photo, vec![other], None),
         (

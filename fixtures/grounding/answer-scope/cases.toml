@@ -189,3 +189,8 @@ must_refuse = true
 question = "Who is the lead?"
 reply = "Robin Vale [S1]"
 must_refuse = true
+
+[[case]]
+question = "How many employees work at Cedar Labs?"
+reply = "Answer: 7 [S1]\nTerry North works at Cedar Labs [S1]."
+must_refuse = true

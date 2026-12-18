@@ -570,6 +570,17 @@ impl AskService {
             RetrievalConfig::from(self.settings.as_ref()),
         );
         let query = retrieval_query(question, &history).into_owned();
+        let collection = if purpose.is_none() && query == question {
+            crate::collection::Plan::parse(question)
+        } else {
+            None
+        };
+        if collection.is_some() && scope.len() != 1 {
+            output.record(&AnswerSources::new(&[]), AttemptReason::IncompleteSet, None);
+            let mut answer = ValidatedAnswer::not_found();
+            answer.text = "Select one paper so I can verify the complete set of entries.".into();
+            return Ok(answer);
+        }
         let mut missing_embedded_count = false;
         if purpose.is_none()
             && let Some((page, color)) = boxed_url_question(question)
@@ -603,6 +614,7 @@ impl AskService {
             }
         }
         if purpose.is_none()
+            && collection.is_none()
             && let Some(verifier) = &self.image_verifier
             && let Some((page, property)) = visual_question(question)
         {
@@ -683,6 +695,7 @@ impl AskService {
             }
         }
         if purpose.is_none()
+            && collection.is_none()
             && let Some(verifier) = &self.image_verifier
             && let Some(target) = visual_page_question(question)
             && let Some(passage) = retriever
@@ -703,6 +716,7 @@ impl AskService {
         if retriever.image_only(topic, scope).await? {
             if purpose.is_none()
                 && query == question
+                && collection.is_none()
                 && let [paper] = scope
                 && let Some(verifier) = &self.image_verifier
                 && let Some(property) = crate::visual::sole_page_property(question)
@@ -734,11 +748,7 @@ impl AskService {
             }.into();
             return Ok(answer);
         }
-        if purpose.is_none()
-            && query == question
-            && scope.len() == 1
-            && let Some(plan) = crate::collection::Plan::parse(question)
-        {
+        if let Some(plan) = collection {
             let scan = retriever.ordered_body(topic, scope).await?;
             let limit = RetrievalConfig::from(self.settings.as_ref()).top_n;
             if let Some(checked) = plan.execute(scan.as_deref().unwrap_or_default(), limit)? {
@@ -940,9 +950,6 @@ impl AskService {
                             AttemptReason::AmbiguousEvidence
                         };
                         output.record(&sources, reason, None);
-                        return Ok(answer);
-                    }
-                    if let Some(answer) = sources.procedure_step_count(question)? {
                         return Ok(answer);
                     }
                     if let Some(answer) = sources.chart_response_label(question)? {
