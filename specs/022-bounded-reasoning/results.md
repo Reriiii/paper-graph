@@ -80,6 +80,61 @@ The local Colab notebook, predictions and logs are under the ignored
 `predictions.jsonl` is
 `19e1bc972c59ad95d2bbba9d7bbcbf473e7fd489819be8f130725e81d97eee84`.
 
+### Validator audit against the pre-022 revision
+
+On Colab CPU I replayed all 165 saved drafts twice per revision through
+`AnswerSources::validate_chat`. The baseline was `3ae616b`, before 022,
+and the candidate was `99c1985`. Each row had a single draft for a single
+question. I held the question, draft, passage IDs and ordering fixed.
+This isolates publication rules. It cannot measure effects on retrieval,
+generation, or the specialized operations that can bypass generation.
+
+| Input to the validator | Before 022 | Candidate |
+|---|---:|---:|
+| Published with original passages | 96/165 | 96/165 |
+| Published after replacing every passage with unrelated text | 94/165 | 94/165 |
+| Published with unchanged answer text after replacement | 92/165 | 92/165 |
+
+With the original sources all 165 outcomes and answer texts matched
+across revisions. The control replaced each passage text with “The
+pottery kiln was cleaned on a rainy evening.” before rerunning validation,
+preserving the marker slots. Of 96 originally published answers, two
+were blocked, two lost content and 92 kept identical text. All 69 original
+refusals persisted. This measures sensitivity to source content in the
+validator alone. It does not estimate the frequency of incorrect answers
+in normal use. Source access controls and exact snapshot checks serve
+different purposes and should stay in place.
+
+For the 37 declined, unanimously answerable evaluation questions, a
+test-only probe applied the production label parser, claim splitter,
+citation suffix check, number detector and claim checks to each draft.
+The following categories are exclusive, with the numeric rule taking
+precedence for drafts that contain multiple failed claims.
+
+| Observed draft pattern | Count |
+|---|---:|
+| Missing label only | 16 |
+| At least one cited numeric claim failed the quote check | 13 |
+| Other drafts with a missing trailing marker or unusable marker-only fragment | 8 |
+
+Four of the 13 numeric drafts also had claims missing trailing markers.
+In `9489b0e` (CoNLL 2012), `9c529bd` (word2vec) and `065623c` (J48),
+the cited passages support the named entities. In `452e2d7` the marker
+precedes the claim about pretrained GloVe embeddings. None of the 165
+drafts triggered the exact refusal sentinel used for single-question
+retrieval recovery. No retry occurred within those saved turns.
+
+The diagnostic question `1e11e744` illustrates a different risk. The
+draft cites 106 Freebase templates in S2. S4 adds 163 templates for the
+in-house knowledge base. Both references give 269. The numeric quote
+check blocked the partial answer without identifying the missing operand.
+Simply allowing numeric paraphrases would expose this error.
+
+Prioritize a claim-level test that fails when evidence is removed or
+contradicts a claim, alongside positive cases for names containing digits.
+Keep a separate check for complete sets and operands. Record validation
+failures separately from missing evidence before expanding recovery.
+
 ## Extension evaluation
 
 **Decision** Keep the architecture and retain the release gate. The changes
