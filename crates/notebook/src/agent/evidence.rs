@@ -1,0 +1,265 @@
+//! Local, read-only operations on the authorized turn snapshot.
+use super::Decision;
+use crate::{prompt::preview, validate::ValidatedAnswer};
+use domain::{dto::CitationView, enums::Outcome};
+use search::hybrid::RetrievedPassage;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+pub(super) struct Excerpt<'a> {
+    pub id: usize,
+    row: &'a RetrievedPassage,
+    text: &'a str,
+}
+
+impl Excerpt<'_> {
+    pub fn data(&self) -> Value {
+        json!({"id":self.id,"paper":self.row.paper_id.get(),
+            "title":preview(self.row,String::new()).paper_title,
+            "section":self.row.section.as_deref().unwrap_or_default().chars().take(100).collect::<String>(),
+            "quote":self.text})
+    }
+
+    fn citation(&self, position: usize) -> CitationView {
+        let source = preview(self.row, format!("S{position}"));
+        CitationView {
+            marker: source.marker,
+            paper_id: Some(source.paper_id),
+            passage_id: Some(self.row.passage_id),
+            paper_title: source.paper_title,
+            page: source.page,
+            quote: self.text.to_owned(),
+        }
+    }
+}
+
+pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
+    let mut all = Vec::new();
+    for row in rows {
+        let mut rest = row.text.trim();
+        while !rest.is_empty() {
+            let end = rest.char_indices().nth(300).map_or(rest.len(), |(i, _)| i);
+            let Some(prefix) = rest.get(..end) else { break };
+            let cut = if end == rest.len() {
+                end
+            } else {
+                prefix
+                    .rfind(". ")
+                    .map(|i| i + 1)
+                    .filter(|i| *i >= end / 2)
+                    .or_else(|| prefix.rfind(char::is_whitespace).filter(|i| *i > 0))
+                    .unwrap_or(end)
+            };
+            let Some((text, tail)) = rest.split_at_checked(cut) else {
+                break;
+            };
+            all.push(Excerpt {
+                id: all.len() + 1,
+                row,
+                text,
+            });
+            rest = tail.trim_start();
+        }
+    }
+    all
+}
+
+pub(super) fn initial<'a>(
+    all: &'a [Excerpt<'a>],
+    hits: &[RetrievedPassage],
+) -> Vec<&'a Excerpt<'a>> {
+    let mut rows = Vec::new();
+    for hit in hits {
+        rows.extend(all.iter().filter(|s| s.row.passage_id == hit.passage_id));
+    }
+    if rows.is_empty() {
+        rows.extend(all.iter());
+    }
+    rows
+}
+
+pub(super) fn grep<'a>(
+    all: &'a [Excerpt<'a>],
+    seen: &HashSet<usize>,
+    query: &str,
+) -> Vec<&'a Excerpt<'a>> {
+    let term = query.trim().to_lowercase();
+    if term.is_empty() {
+        return Vec::new();
+    }
+    all.iter()
+        .filter(|s| {
+            !seen.contains(&s.id)
+                && (s.text.to_lowercase().contains(&term)
+                    || s.row
+                        .section
+                        .as_ref()
+                        .is_some_and(|label| label.to_lowercase().contains(&term)))
+        })
+        .collect()
+}
+
+pub(super) struct Proposal {
+    pub answer: ValidatedAnswer,
+    pub claim: String,
+    pub proof: Vec<usize>,
+}
+
+pub(super) fn propose(
+    action: &Decision,
+    visible: &[&Excerpt<'_>],
+) -> Result<Proposal, &'static str> {
+    let mut proof = action.ids.clone();
+    let text = match action.action.as_str() {
+        "abstain" => {
+            return Ok(Proposal {
+                answer: ValidatedAnswer::not_found(),
+                claim: String::new(),
+                proof: vec![],
+            });
+        }
+        "calculate" => {
+            proof.clear();
+            calculate(&action.value, visible, &action.ids, &mut proof)
+                .ok_or(
+                    "Use an integer expression such as 12 + 14. Each number must appear in one cited excerpt.",
+                )?
+                .to_string()
+        }
+        "answer" if !action.value.trim().is_empty() && !action.value.contains("[S") => {
+            action.value.trim().to_owned()
+        }
+        _ => {
+            return Err(
+                "Supply a plain answer without citation markers, or choose another action.",
+            );
+        }
+    };
+    if proof.is_empty() || proof.len() > 10 {
+        return Err("Provide 1 to 10 evidence IDs for this answer.");
+    }
+    let mut answer = ValidatedAnswer {
+        text: text.clone(),
+        outcome: Outcome::Answered,
+        flags: vec![],
+        citations: vec![],
+    };
+    for id in &proof {
+        let row = visible
+            .iter()
+            .find(|s| s.id == *id)
+            .ok_or("Use only evidence IDs shown in this request.")?;
+        let citation = row.citation(answer.citations.len() + 1);
+        answer.text.push_str(&format!(" [{}]", citation.marker));
+        answer.citations.push(citation);
+    }
+    Ok(Proposal {
+        answer,
+        claim: text,
+        proof,
+    })
+}
+
+// Evaluate an integer expression with normal precedence. No host calls, free
+// constants, loops or truncating division. Resolve provenance before use.
+fn calculate(
+    program: &str,
+    visible: &[&Excerpt<'_>],
+    ids: &[usize],
+    proof: &mut Vec<usize>,
+) -> Option<i64> {
+    let mut rest = program.trim();
+    let mut terms = Vec::<i64>::new();
+    let mut op = '+';
+    let mut count = 0;
+    loop {
+        let digits = rest.strip_prefix('-').unwrap_or(rest);
+        let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+        let tail = digits.get(end..)?;
+        let literal = rest.get(..rest.len().checked_sub(tail.len())?)?;
+        let value = literal.parse::<i64>().ok()?;
+        let mut matches = visible.iter().filter(|s| {
+            (ids.is_empty() || ids.contains(&s.id))
+                && s.text.split_whitespace().any(|word| {
+                    word.trim_matches(['(', ')', '[', ']', ',', ':', ';', '%'])
+                        .trim_end_matches('.')
+                        == literal
+                })
+        });
+        let id = matches.next()?.id;
+        if matches.next().is_some() {
+            return None;
+        }
+        if !proof.contains(&id) {
+            proof.push(id);
+        }
+        count += 1;
+        let term = match op {
+            '+' => value,
+            '-' => value.checked_neg()?,
+            '*' => terms.pop()?.checked_mul(value)?,
+            '/' => {
+                let numerator = terms.pop()?;
+                if numerator.checked_rem(value)? != 0 {
+                    return None;
+                }
+                numerator.checked_div(value)?
+            }
+            _ => return None,
+        };
+        terms.push(term);
+        let mut chars = tail.trim_start().chars();
+        let Some(next) = chars.next() else { break };
+        op = next;
+        rest = chars.as_str().trim_start();
+    }
+    if count < 2 {
+        return None;
+    }
+    terms.into_iter().try_fold(0i64, i64::checked_add)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use domain::ids::{PaperId, PassageId};
+
+    #[test]
+    fn programs_bind_whole_operands_and_fail_closed() {
+        let rows = [RetrievedPassage {
+            passage_id: PassageId::new(5),
+            paper_id: PaperId::new(3),
+            paper_title: "Test".into(),
+            year: None,
+            page_start: 1,
+            page_end: 1,
+            section: None,
+            text: "J48 1,234 3.2 0 2 7 8 9223372036854775807.".into(),
+            char_start: 0,
+            char_end: 40,
+            score: 1.,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        }];
+        let all = excerpts(&rows);
+        let visible = initial(&all, &[]);
+        let run = |program| calculate(program, &visible, &[], &mut Vec::new());
+        assert_eq!(run("8 / 2 * 7 - 2"), Some(26));
+        assert_eq!(run("2+8*7"), Some(58));
+        for bad in [
+            "234+2",
+            "3+2",
+            "48+2",
+            "8/0",
+            "7/2",
+            "7",
+            "8 2",
+            "8 +",
+            "9223372036854775807+2",
+            "8 eval",
+        ] {
+            assert_eq!(run(bad), None, "{bad}");
+        }
+    }
+}

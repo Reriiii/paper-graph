@@ -51,6 +51,7 @@ pub struct AskService {
 enum TurnScope {
     Regular(Vec<PaperId>),
     GraphPair([PaperId; 2]),
+    Agent(Vec<PaperId>, crate::agent::AgentOptions),
 }
 
 /// Outcome before the final answer is committed to the conversation.
@@ -247,7 +248,7 @@ impl AskService {
         Ok(())
     }
 
-    async fn retrieve(
+    pub(crate) async fn retrieve(
         &self,
         topic: TopicId,
         scope: &[PaperId],
@@ -349,6 +350,47 @@ impl AskService {
         .await
     }
 
+    /// Opt in to local evidence search and semantic review for a new conversation.
+    ///
+    /// # Errors
+    /// Returns a scope, budget, storage, cancellation or generation error.
+    pub async fn run_agentic(
+        &self,
+        topic: TopicId,
+        question: String,
+        scope: Vec<PaperId>,
+        options: crate::agent::AgentOptions,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(), AppError> {
+        if options.deadline <= std::time::Instant::now() {
+            return Err(ModelError::Timeout.into());
+        }
+        if tx.is_closed() {
+            return Err(ModelError::Cancelled.into());
+        }
+        if scope.is_empty()
+            || scope.len() != scope.iter().collect::<HashSet<_>>().len()
+            || PaperRepo::new(self.db.clone())
+                .ready_body_ids(topic, &scope)
+                .await?
+                != scope
+        {
+            return Err(AppError::validation(
+                "scope",
+                "Select ready text sources in this topic.",
+            ));
+        }
+        self.run_turn(
+            topic,
+            None,
+            question,
+            TurnScope::Agent(scope, options),
+            None,
+            TurnOutput { tx, trace: None },
+        )
+        .await
+    }
+
     /// Replay one public benchmark question with private, per-call draft capture.
     /// Deterministic answers and visual routes do not generate a text attempt.
     ///
@@ -428,7 +470,15 @@ impl AskService {
         self.check_budget().await?;
         let repo = ConversationRepo::new(self.db.clone());
         let mut history = Vec::new();
+        let mut agent = None;
         let (conversation_id, scope) = match (turn_scope, conversation) {
+            (TurnScope::Agent(scope, options), _) => {
+                agent = Some(options);
+                let id = repo
+                    .create(topic, scope.clone(), question.chars().take(90).collect())
+                    .await?;
+                (id, scope)
+            }
             (TurnScope::GraphPair(pair), _) => {
                 let id = repo
                     .create_for_graph_pair(topic, pair, question.chars().take(90).collect())
@@ -489,11 +539,20 @@ impl AskService {
             },
         )
         .await?;
-        let result = within_deadline(
-            std::time::Duration::from_secs(300),
-            self.answer(topic, &scope, question, history, purpose, &mut output),
-        )
-        .await;
+        let result = if let Some(options) = agent {
+            tokio::select! {
+                biased;
+                () = tx.closed() => Err(ModelError::Cancelled.into()),
+                () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
+                answer = self.investigate(topic,&scope,question,&options) => answer,
+            }
+        } else {
+            within_deadline(
+                std::time::Duration::from_secs(300),
+                self.answer(topic, &scope, question, history, purpose, &mut output),
+            )
+            .await
+        };
         match result {
             Ok(mut answer) => {
                 // Only the validated, persisted message can leave the server.

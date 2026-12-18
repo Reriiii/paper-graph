@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent;
 pub mod analysis;
 pub mod ask;
 mod chart_answer;
