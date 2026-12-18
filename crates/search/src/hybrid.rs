@@ -109,11 +109,11 @@ pub struct RetrievedPassage {
 /// Result of the relevance check before generating an answer.
 #[derive(Debug, PartialEq)]
 pub enum Retrieval {
-    /// Passages in descending fused order.
+    /// Passages in final retrieval order.
     Hits {
         /// Eligible sources for the answer.
         passages: Vec<RetrievedPassage>,
-        /// True when query embedding failed and only keywords were used.
+        /// True when query embedding or reranking was unavailable.
         degraded: bool,
     },
     /// Decline the question without calling the answer model.
@@ -476,8 +476,13 @@ impl Retriever {
             )
             .await
         };
-        let degraded = vector.is_none() && !self.config.keyword_only;
+        let mut degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
+        let rerank = config.embedding_model == domain::settings::NVIDIA_EMBED;
+        if rerank && !use_graph {
+            config.top_n = config.top_n.max(24);
+        }
+        let original_query = query;
         let filter = CandidateFilter::new(topic, scope, None, None);
         let expression = match_expression(query);
         let query = query.to_owned();
@@ -487,7 +492,7 @@ impl Retriever {
                 .iter()
                 .any(|word| COMPARISON_DETAIL.contains(&word.as_str()));
         let scope = scope.to_vec();
-        let (ranked, assisted, comparison_papers) = self.db.call(move |conn| {
+        let (mut ranked, assisted, comparison_papers) = self.db.call(move |conn| {
             let tx = conn.transaction()?;
             let vector = vector.as_deref();
             let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
@@ -514,6 +519,18 @@ impl Retriever {
             Ok((ranked, assisted, comparison_papers))
         }).await?;
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
+        if rerank && relevant {
+            degraded |= !rerank_passages(
+                self.embedder.as_ref(),
+                topic,
+                original_query,
+                &mut ranked.passages,
+            )
+            .await;
+        }
+        if rerank {
+            ranked.passages.truncate(self.config.top_n);
+        }
         tracing::debug!(
             passages = ranked.passages.len(),
             relevant,
@@ -542,6 +559,44 @@ impl Retriever {
     }
 }
 
+/// Reorder the already authorized candidates without changing their original
+/// score metadata. Leave the fused list intact on any provider failure.
+pub(crate) async fn rerank_passages(
+    embedder: &dyn Embedder,
+    topic: TopicId,
+    query: &str,
+    passages: &mut Vec<RetrievedPassage>,
+) -> bool {
+    if passages.len() < 2 {
+        return true;
+    }
+    let ctx = CallContext {
+        model: domain::settings::NVIDIA_RERANK.into(),
+        operation: UsageOperation::Embed,
+        topic_id: Some(topic),
+    };
+    let texts: Vec<_> = passages.iter().map(|p| p.text.as_str()).collect();
+    match embedder.rerank(&ctx, query, &texts).await {
+        Ok(result)
+            if result.scores.len() == passages.len()
+                && result.scores.iter().all(|v| v.is_finite()) =>
+        {
+            let mut pairs: Vec<_> = result
+                .scores
+                .into_iter()
+                .zip(std::mem::take(passages))
+                .collect();
+            pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+            *passages = pairs.into_iter().map(|(_, p)| p).collect();
+            true
+        }
+        _ => {
+            tracing::warn!("NVIDIA reranking unavailable, preserving hybrid order");
+            false
+        }
+    }
+}
+
 pub(crate) async fn embed_query(
     embedder: &dyn Embedder,
     topic: TopicId,
@@ -557,7 +612,7 @@ pub(crate) async fn embed_query(
         dimensions: embedding::EMBEDDING_DIMS,
         inputs: vec![query.to_owned()],
     };
-    let mut response = embedder.embed(&request).await.ok()?;
+    let mut response = embedder.embed_query(&request).await.ok()?;
     check_embeddings(&request, &response).ok()?;
     response
         .embeddings
@@ -1579,6 +1634,76 @@ mod tests {
             Ok(())
         }).await?;
         Ok(Retriever::new(db, Arc::new(HashEmbedder), config))
+    }
+
+    #[tokio::test]
+    async fn grounding_nvidia_reranks_before_truncation_in_scope() -> TestResult {
+        struct Flare;
+        impl Embedder for Flare {
+            fn embed<'a>(
+                &'a self,
+                _: &'a EmbeddingRequest,
+            ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                Box::pin(async { Err(ModelError::MissingApiKey) })
+            }
+            fn embed_query<'a>(
+                &'a self,
+                r: &'a EmbeddingRequest,
+            ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                assert_eq!(r.context.model, domain::settings::NVIDIA_EMBED);
+                HashEmbedder.embed(r)
+            }
+            fn rerank<'a>(
+                &'a self,
+                ctx: &'a CallContext,
+                q: &'a str,
+                text: &'a [&'a str],
+            ) -> BoxFuture<'a, Result<llm::traits::Rankings, ModelError>> {
+                assert_eq!(ctx.model, domain::settings::NVIDIA_RERANK);
+                assert_eq!(q, "solar");
+                assert_eq!(text.len(), 2);
+                Box::pin(async move {
+                    Ok(llm::traits::Rankings {
+                        scores: text
+                            .iter()
+                            .map(|t| if t.contains("flare") { 1.0 } else { 0.0 })
+                            .collect(),
+                        usage: llm::traits::Usage {
+                            model: ctx.model.clone(),
+                            input_tokens: 10,
+                            output_tokens: 0,
+                        },
+                    })
+                })
+            }
+        }
+        let mut search = fixture().await?;
+        let mut s = Settings::default();
+        s.models.provider = domain::settings::ModelProvider::Nvidia;
+        s.retrieval.passages_per_answer = 1;
+        search.config = RetrievalConfig::from(&s);
+        search.embedder = Arc::new(Flare);
+        let Retrieval::Hits { passages, degraded } = search.retrieve(TOPIC, &[], "solar").await?
+        else {
+            return Err("missing matches".into());
+        };
+        assert!(!degraded);
+        assert_eq!(passages.len(), 1);
+        assert_eq!(passages.first().map(|p| p.paper_id), Some(PaperId::new(2)));
+        let mut fallback = passages.clone();
+        let mut second = passages.first().ok_or("missing first passage")?.clone();
+        second.text = "another result".into();
+        fallback.push(second);
+        let expected = fallback.clone();
+        assert!(!rerank_passages(&HashEmbedder, TOPIC, "solar", &mut fallback).await);
+        assert_eq!(fallback, expected);
+        let Retrieval::Hits { passages, .. } =
+            search.retrieve(TOPIC, &[PaperId::new(1)], "solar").await?
+        else {
+            return Err("missing scoped result".into());
+        };
+        assert_eq!(passages.first().map(|p| p.paper_id), Some(PaperId::new(1)));
+        Ok(())
     }
 
     #[tokio::test]
