@@ -36,6 +36,12 @@ A reader asks about several measurements reported together. If a short answer
 copies a unique, labelled multi-value result, return its complete source
 sentence with a citation. Reject partial, negated, ambiguous or altered results.
 
+### US6 — Verify a named role (P1)
+
+For a direct question about who holds a role in this document's subject,
+require a statement assigning the role to the answer. Mentioning a name,
+listing other participants or adding unrelated citations cannot establish it.
+
 ## Requirements
 
 - FR1. Revalidate current sources before emitting answer text, including analyses.
@@ -49,6 +55,8 @@ sentence with a citation. Reject partial, negated, ambiguous or altered results.
 
 - FR7. Recover only exact numeric spans with the requested qualifiers and
   evidence markers. Never publish a reconstructed paraphrase.
+- FR8. For supported singular role lookups, cite the assignment itself.
+  Exclude image placeholders from representative text used by analyses.
 
 ## Edge cases and assumptions
 

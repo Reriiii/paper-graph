@@ -118,7 +118,7 @@ impl AnswerSources<'_> {
         let mut published = ValidatedAnswer::not_found();
         let scope = simple_question
             .filter(|_| expected_parts == 1)
-            .map(scope::Scope::new);
+            .map(|question| scope::Scope::new(question, self));
         // Do not use a repaired summary to stand in for separate rejected evidence.
         let standalone = output.len() <= 1024 && !output.trim().contains('\n');
         let mut incomplete = requested_difference;
@@ -184,7 +184,10 @@ impl AnswerSources<'_> {
                     incomplete = true;
                     continue;
                 };
-                if scope.as_ref().is_some_and(|s| !s.accepts(self, &checked)) {
+                if scope
+                    .as_ref()
+                    .is_some_and(|s| !s.accepts(self, &mut checked))
+                {
                     incomplete = true;
                     continue;
                 }
@@ -247,7 +250,7 @@ impl AnswerSources<'_> {
             && output.len() <= 512
             && let Some(quote) = self.quantity_quote(question, &chat_markers(output))
             && let Some(mut checked) = self.check_claim(&quote)?
-            && scope.as_ref().is_none_or(|s| s.accepts(self, &checked))
+            && scope.as_ref().is_none_or(|s| s.accepts(self, &mut checked))
         {
             if output.trim().contains('\n') {
                 checked.text.push_str(INCOMPLETE_NOTICE);
@@ -827,6 +830,23 @@ mod tests {
             text: include_str!("../../../fixtures/grounding/answer-scope/sources/bounds.md").into(),
             ..hits[0].clone()
         }];
+        let pair = [
+            hits[0].clone(),
+            RetrievedPassage {
+                passage_id: PassageId::new(2),
+                text: "Robin Vale attended the meeting.".into(),
+                ..hits[0].clone()
+            },
+        ];
+        let (answer, _) = AnswerSources::new(&pair).validate_chat(
+            "Answer: Robin Vale [S1, S2]",
+            false,
+            1,
+            None,
+            Some("Who is the chair?"),
+        )?;
+        assert_eq!(answer.outcome, Outcome::NotFound);
+        assert!(answer.citations.is_empty());
         for case in cases.case {
             let sources = AnswerSources::new(if case.bounds { &bounds } else { &hits });
             let (answer, _) =

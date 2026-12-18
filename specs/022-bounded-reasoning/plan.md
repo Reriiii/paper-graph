@@ -32,6 +32,15 @@ the existing citation, boundary and question scope checks. Compare all
 80 archived responses to the pre-change replay. The previous constitution
 assessment applies with the same Rust and fixture boundaries.
 
+## Direct role checks and representative passages
+
+In validate/scope.rs recognize simple English "who is/was the role" questions
+with optional "of/in/for this subject". Check literal label or copula
+assignments against the bounded batch, reject competing names and require
+each citation to show the relation. Preserve its actual source excerpt.
+In analysis_passages skip empty and image-only fallback rows. Use existing
+offline fixtures and rerun the inspected public examples as diagnostics.
+
 ## Validation
 
 Run the failure cases before each fix, then the notebook and workspace

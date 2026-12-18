@@ -75,16 +75,99 @@ fn lookup_anchor(question: &str) -> Option<String> {
     pairs.next().is_none().then_some(name)
 }
 
+// A singular "who is the ..." lookup needs a role assignment. A name
+// appearing elsewhere in a cited passage is insufficient. Collect explicit
+// assignments once per batch so conflicting names also block publication.
+struct Role {
+    label: String,
+    prefix: String,
+    suffix: String,
+    evidence: Vec<(super::PassageId, String, String)>,
+}
+
+impl Role {
+    fn lookup(question: &str, sources: &AnswerSources<'_>) -> Option<Self> {
+        let question = question.trim().trim_end_matches('?').to_lowercase();
+        let (verb, subject) = ["is", "was"].into_iter().find_map(|verb| {
+            question
+                .strip_prefix(&format!("who {verb} the "))
+                .map(|s| (verb, s))
+        })?;
+        let words: Vec<_> = subject.split_whitespace().collect();
+        let role = match words.as_slice() {
+            [role] | [role, "of" | "for" | "in", "this", _] => *role,
+            _ => return None,
+        };
+        let mut lookup = Self {
+            label: format!("{role}:"),
+            prefix: format!("the {subject} {verb} "),
+            suffix: format!(" {verb} the {subject}"),
+            evidence: Vec::new(),
+        };
+        for passage in sources.passages {
+            for line in passage.text.lines().map(str::trim) {
+                if line.chars().take(301).count() > 300 {
+                    continue;
+                }
+                let lower = line.trim_end_matches('.').to_lowercase();
+                if let Some(name) = lookup.assigned_name(&lower) {
+                    lookup
+                        .evidence
+                        .push((passage.passage_id, name.to_owned(), line.to_owned()));
+                }
+            }
+        }
+        Some(lookup)
+    }
+
+    fn assigned_name<'a>(&self, text: &'a str) -> Option<&'a str> {
+        text.strip_prefix(&self.label)
+            .or_else(|| text.strip_prefix(&self.prefix))
+            .or_else(|| text.strip_suffix(&self.suffix))
+            .map(str::trim)
+    }
+
+    fn verify(&self, text: &str, citations: &mut [super::CitationView]) -> bool {
+        let lower = text.to_lowercase();
+        let name = self.assigned_name(&lower).unwrap_or(&lower);
+        if name.is_empty()
+            || name
+                .split_whitespace()
+                .any(|w| matches!(w, "is" | "was" | "not" | "never" | "no" | "or" | "and"))
+            || !name
+                .chars()
+                .all(|c| c.is_alphabetic() || " -'’".contains(c))
+            || self.evidence.iter().any(|(_, other, _)| other != name)
+        {
+            return false;
+        }
+        !citations.is_empty()
+            && citations.iter_mut().all(|citation| {
+                let Some((_, _, quote)) = self
+                    .evidence
+                    .iter()
+                    .find(|(id, _, _)| Some(*id) == citation.passage_id)
+                else {
+                    return false;
+                };
+                citation.quote.clone_from(quote);
+                true
+            })
+    }
+}
+
 pub(super) struct Scope {
+    role: Option<Role>,
     bound: Option<super::quantity::Bound>,
     open: bool,
     anchor: Option<String>,
 }
 
 impl Scope {
-    pub(super) fn new(question: &str) -> Self {
+    pub(super) fn new(question: &str, sources: &AnswerSources<'_>) -> Self {
         let open = open_question(question);
         Self {
+            role: Role::lookup(question, sources),
             bound: super::quantity::percentage_bound(question),
             open,
             anchor: (open || question.contains(" which "))
@@ -93,9 +176,9 @@ impl Scope {
         }
     }
 
-    pub(super) fn accepts(&self, sources: &AnswerSources<'_>, claim: &ValidatedAnswer) -> bool {
+    pub(super) fn accepts(&self, sources: &AnswerSources<'_>, claim: &mut ValidatedAnswer) -> bool {
         let Some(end) = trailing_citations(&claim.text) else {
-            return true;
+            return self.role.is_none();
         };
         let Some(text) = claim.text.get(..end) else {
             return false;
@@ -110,6 +193,11 @@ impl Scope {
             .bound
             .as_ref()
             .is_some_and(|bound| !bound.matches(text))
+        {
+            return false;
+        }
+        if let Some(role) = &self.role
+            && !role.verify(text, &mut claim.citations)
         {
             return false;
         }

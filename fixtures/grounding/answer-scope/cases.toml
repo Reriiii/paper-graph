@@ -159,3 +159,33 @@ bounds = true
 question = "What percentage of employees were under 28?"
 reply = "> In March 52% of volunteers were under 28. [S1]"
 must_refuse = true
+
+[[case]]
+question = "Who is the coordinator of this project?"
+reply = "Answer: Terry North [S1]"
+must_refuse = true
+
+[[case]]
+question = "Who is the coordinator of this project?"
+reply = "Answer: Robin Vale [S1]"
+anchor = "The coordinator of this project is Robin Vale"
+
+[[case]]
+question = "Who is the coordinator of this project?"
+reply = "The coordinator of this project is Mira Vale [S1]."
+must_refuse = true
+
+[[case]]
+question = "Who is the chair?"
+reply = "The chair is Robin Vale [S1]."
+anchor = "Chair: Robin Vale"
+
+[[case]]
+question = "Who is the manager?"
+reply = "Terry North [S1]"
+must_refuse = true
+
+[[case]]
+question = "Who is the lead?"
+reply = "Robin Vale [S1]"
+must_refuse = true
