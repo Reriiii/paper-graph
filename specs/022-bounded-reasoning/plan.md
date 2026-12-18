@@ -1,0 +1,36 @@
+# Implementation plan — Bounded reasoning
+
+Branch 022-bounded-reasoning. See [spec](spec.md) and [Decision 001](../../docs/qa-architecture.md).
+
+## Summary
+
+Keep AskService as the sole coordinator. Move all publication behind the store
+transaction. Add an ordered comparison plan, literal evidence readers,
+checked fixed-point execution and a scoped fallback lookup. Reuse existing
+prose, visual and multipart readers with a common recovery allowance.
+Report image-only input separately from an unsupported claim.
+
+## Technical context and structure
+
+Stable Rust 2024 in crates/notebook and crates/search with existing SQLite
+storage. No added crates, migrations, external inference defaults or new APIs
+on the wire. Use existing title, marker and page snapshots. Preserve ten
+sources and the 192 KiB evidence ceiling. No full-document model prompts.
+
+## Constitution check
+
+Before research and after design, I–V pass. All logic stays in Rust. Claims
+require live citations. Bound untrusted input and parameterize scoped queries.
+Use offline fixtures, stub inference and negative controls. Keep the current
+dependency direction, with private reasoning types in notebook.
+
+## Validation
+
+Run the failure cases before each fix, then the notebook and workspace
+suites and SSR/WASM checks. Record the sampled evaluation separately.
+Roll out experimental comparison inference only after checking both signed
+results and refusal controls. Record limits of any measurements.
+
+## Complexity tracking
+
+No native exceptions or additional services.

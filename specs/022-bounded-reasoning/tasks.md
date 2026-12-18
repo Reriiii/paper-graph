@@ -1,0 +1,32 @@
+# Tasks
+
+## Setup
+
+- [x] T001 Record the design and transaction contract in specs/022-bounded-reasoning/plan.md.
+- [x] T002 Inspect the current issue paths in crates/notebook/src/ask.rs and crates/search/src/hybrid.rs.
+
+## US1 — Publication
+
+- [ ] T003 [US1] Reproduce draft leakage in crates/notebook/tests/analysis.rs.
+- [ ] T004 [US1] Consolidate validation and publication in crates/notebook/src/ask.rs.
+
+## US2 — Rate comparison
+
+- [ ] T005 [US2] Add signed and incompatible comparison fixtures in fixtures/grounding/rates and crates/notebook/tests/grounding.rs.
+- [ ] T006 [US2] Bind witnesses and execute checked comparisons in crates/notebook/src/reasoning.rs.
+
+## US3 — Recovery
+
+- [ ] T007 [US3] Verify missing operand recovery and isolation in crates/notebook/tests/grounding.rs.
+- [ ] T008 [US3] Enforce a shared turn allowance in crates/notebook/src/ask.rs and scoped search in crates/search/src/hybrid/adaptive.rs.
+
+## US4 — Scans
+
+- [ ] T009 [US4] Exercise scan-only and mixed selections in crates/notebook/tests/grounding.rs.
+- [ ] T010 [US4] Detect unsearchable scans in crates/search/src/hybrid.rs and surface the limitation in crates/notebook/src/ask.rs.
+
+## Acceptance
+
+- [ ] T011 Run offline and integration checks and record outcomes in specs/022-bounded-reasoning/results.md.
+
+US1 precedes general publication. US3 builds on US2. US4 can be checked independently.

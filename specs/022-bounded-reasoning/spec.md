@@ -1,0 +1,58 @@
+# Feature specification — Bounded reasoning for grounded answers
+
+**Branch** 022-bounded-reasoning · 2026-12-18
+
+## User scenarios and testing
+
+### US1 — Trust what is published (P1)
+
+A researcher asks for a summary or overview. Given a draft with invented
+citations or missing sections, no client receives the rejected text. On success
+the streamed text must equal the saved, validated content.
+
+### US2 — Verify comparisons (P1)
+
+A reader asks for the difference between two rates. Given unambiguous
+labelled values for the requested period, return the signed gap in percentage
+points and cite both inputs. Reversing the requested order reverses the
+difference. Incompatible qualifiers or conflicting observations block it.
+
+### US3 — Recover missing evidence (P1)
+
+When the initial material covers only one operand, look for the other inside
+the same selection. Preserve the witness already found. Stop if evidence
+does not improve or the shared allowance runs out. Keep supported parts of
+ordinary multi-part answers.
+
+### US4 — Distinguish unreadable sources (P2)
+
+When a selected scan has images but no searchable passage, tell the reader
+which capability is missing or how to request a supported visual check.
+Never claim that the requested fact does not exist.
+
+## Requirements
+
+- FR1. Revalidate current sources before emitting answer text, including analyses.
+- FR2. Represent each supported comparison by ordered requirements and exact witnesses.
+- FR3. Use checked arithmetic. Distinguish percentage points from relative growth.
+- FR4. Bound recovery across the turn and distinguish missing inputs, invalid
+  drafts, conflicts and successful verification in benchmark diagnostics.
+- FR5. Preserve topic, paper and citation boundaries and avoid new cloud access.
+- FR6. Preserve existing grounded prose, visual checks and count calculations.
+  Do not infer an exhaustive answer from a ranked subset.
+
+## Edge cases and assumptions
+
+Initial arithmetic support targets explicit English comparisons. A period
+mismatch, an ambiguous field, a repeated attempt without progress, revoked
+evidence and missing extraction must be covered. Unrecognized questions retain
+existing readers. The wider migration follows [Decision 001](../../docs/qa-architecture.md).
+
+## Success criteria
+
+- No rejected draft text in streamed analysis events across negative fixtures.
+- Both operands traceable on every successful comparison fixture, zero
+  unsupported comparisons on conflicting or incompatible fixtures.
+- At most one additional search round by default and no widening of source scope.
+- Record offline regression results and keep previously inspected examples
+  distinct from independent quality evidence.
