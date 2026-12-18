@@ -1,5 +1,25 @@
 # Bounded QA evaluation · 18 December 2026
 
+## Direct answer citations
+
+Kaggle CPU, Paper Graph Citation Checks v1, reproduced the missing
+vocabulary excerpt in `grounding_answer_scope` on `48d2576` with the
+new fixtures. After both changes the same test passed. All five Git
+blob IDs for the validator and fixtures matched the reviewed checkout.
+The run took 18 minutes 14 seconds including the regression check.
+
+| Check | Passed | Failed | Ignored |
+|---|---:|---:|---:|
+| Workspace tests | 506 | 0 | 4 |
+| SSR tests | 143 | 0 | 3 |
+
+Formatting and Clippy with warnings denied passed for the workspace,
+with additional Clippy runs for SSR and WASM. The suites overlap.
+The fixtures cover late evidence, ambiguous matches, invalid citations
+and contradictory quantities. These checks do not estimate the change
+in answer accuracy or citation quality on new papers. Keep the release
+gate closed pending the paired evaluation in the [plan](plan.md).
+
 ## Extension evaluation
 
 **Decision** Keep the architecture and retain the release gate. The changes

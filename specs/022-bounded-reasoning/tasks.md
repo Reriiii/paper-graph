@@ -56,5 +56,5 @@ US1 precedes general publication. US3 builds on US2. US4 can be checked independ
 - [x] T026 [US12] Verify separate headings and compact ordinals in crates/notebook/src/procedure.rs.
 - [x] T027 [US13] Exercise concurrent chat renders on one runtime in crates/web/tests/ask.rs.
 - [ ] T028 [US14] Capture a paired scientific paper sample and define citation checks.
-- [ ] T029 [US14] Test and improve claim evidence selection in crates/notebook/src/validate.
+- [x] T029 [US14] Test and improve claim evidence selection in crates/notebook/src/validate.
 - [ ] T030 [US14] Compare frozen outputs, run engineering checks and record limitations.

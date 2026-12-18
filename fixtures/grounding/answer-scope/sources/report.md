@@ -15,3 +15,7 @@ Chair: Robin Vale
 The extraction stage uses a sparse vocabulary. The validation stage uses a dense vocabulary.
 The auditors measured semantic similarity with the Riverstone encoder.
 Café Ánh Dương hosts the annual language workshop.
+The training corpus contains 3,400 annotated sentences.
+The summary describes the training corpus but provides no evaluation scores.
+The east laboratory enrolled 67 junior assistants.
+The east laboratory enrolled 69 junior assistants.

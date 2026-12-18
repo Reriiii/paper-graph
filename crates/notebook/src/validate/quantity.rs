@@ -9,16 +9,9 @@ impl AnswerSources<'_> {
         }
         let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
         let first = lines.next()?;
-        if let Some(extra) = lines.next() {
-            let (label, note) = answer_label(extra)?;
-            if label != "missing"
-                || lines.next().is_some()
-                || note.contains(['[', ']', '%'])
-                || note.chars().any(char::is_numeric)
-                || note.contains(super::REFUSAL)
-            {
-                return None;
-            }
+        let extra = lines.next();
+        if lines.next().is_some() {
+            return None;
         }
         let answer = match answer_label(first) {
             Some((heading, answer)) if heading == "answer" => answer,
@@ -54,7 +47,75 @@ impl AnswerSources<'_> {
             find_sentence(question, prose, &source.text)
                 .or_else(|| result_sentence(question, prose, &source.text))?
         };
+        if let Some(extra) = extra {
+            match answer_label(extra) {
+                Some((label, note)) if label == "missing" => {
+                    if note.contains(['[', ']', '%'])
+                        || note.chars().any(char::is_numeric)
+                        || note.contains(super::REFUSAL)
+                    {
+                        return None;
+                    }
+                }
+                _ => {
+                    // An explanation may corroborate a short value. Both lines must
+                    // independently select the same complete sentence in one passage.
+                    let explanation = match answer_label(extra) {
+                        Some((label, text)) if label == "evidence" => text.trim(),
+                        None => extra,
+                        _ => return None,
+                    };
+                    let detail = explanation
+                        .trim_end_matches('.')
+                        .strip_suffix(&format!(" [{marker}]"))?
+                        .trim_end_matches('.');
+                    let query = question.trim().to_ascii_lowercase();
+                    if detail.contains(['[', ']', '>', '<', '!', '?'])
+                        || detail.contains(". ")
+                        || quantity(prose).is_none()
+                        || !(query.starts_with("how many ") || query.starts_with("what "))
+                        || !detail.chars().any(char::is_alphabetic)
+                        || find_sentence(question, detail, &source.text)? != quote
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
         Some(format!("> {quote} [{marker}]"))
+    }
+
+    // Reject conflicting direct lookups even when the model happened to
+    // quote one of them verbatim. Overlap can repeat the same value.
+    pub(super) fn conflicting_values(&self, question: &str) -> bool {
+        if question.len() > 512 {
+            return false;
+        }
+        let query = question.trim().to_ascii_lowercase();
+        if !query.starts_with("how many ") && !query.starts_with("what percentage ") {
+            return false;
+        }
+        let mut value = None;
+        for passage in self.passages {
+            for sentence in super::excerpt::sentences(&passage.text) {
+                let Some(word) = sentence
+                    .split_whitespace()
+                    .find(|s| s.chars().any(char::is_numeric))
+                else {
+                    continue;
+                };
+                let Some(amount) = quantity(word) else {
+                    continue;
+                };
+                if find_sentence(question, word, sentence).is_some() {
+                    if value.as_ref().is_some_and(|old| old != &amount) {
+                        return true;
+                    }
+                    value = Some(amount);
+                }
+            }
+        }
+        false
     }
 }
 

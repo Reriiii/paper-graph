@@ -117,6 +117,13 @@ impl AnswerSources<'_> {
         simple_question: Option<&str>,
     ) -> Result<(ValidatedAnswer, Vec<usize>), domain::error::AppError> {
         let mut published = ValidatedAnswer::not_found();
+        if expected_parts == 1
+            && !requested_difference
+            && recovery.is_none()
+            && simple_question.is_some_and(|question| self.conflicting_values(question))
+        {
+            return Ok((published, Vec::new()));
+        }
         let scope = simple_question
             .filter(|_| expected_parts == 1)
             .map(|question| scope::Scope::new(question, self));

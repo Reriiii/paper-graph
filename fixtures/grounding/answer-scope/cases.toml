@@ -214,3 +214,28 @@ anchor = "Café Ánh Dương hosts the annual language workshop."
 question = "Which vocabulary does the validation stage use?"
 reply = "Answer: A dense vocabulary [S99]."
 must_refuse = true
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\n\nEvidence: The training corpus has 3,400 annotated sentences [S1]."
+anchor = "The training corpus contains 3,400 annotated sentences."
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\nEvidence: The training corpus has 3,500 annotated sentences [S1]."
+must_refuse = true
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\nEvidence: The training corpus has 3,400 annotated sentences [S9]."
+must_refuse = true
+
+[[case]]
+question = "How many annotated sentences does the training corpus contain?"
+reply = "Answer: 3400 [S1]\nEvidence: The training corpus has 3,400 annotated sentences [S1].\nAnswer: 5000 [S1]"
+must_refuse = true
+
+[[case]]
+question = "How many junior assistants did the east laboratory enroll?"
+reply = "Answer: 67 [S1]\nEvidence: The east laboratory enrolled 67 junior assistants [S1]."
+must_refuse = true
