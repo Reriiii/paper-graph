@@ -1,0 +1,15 @@
+[[case]]
+question = "Who led this program?"
+first = "Lead Coordinator Iris Lane"
+
+[[case]]
+question = "What percentage of volunteers were under 28?"
+first = "61% of volunteers"
+
+[[case]]
+question = "By what percentage has gross sales increased in Q2 of 2022 compared to Q2 of 2021?"
+first = "Gross sales"
+
+[[case]]
+question = "Which lake borders the observatory?"
+must_refuse = true

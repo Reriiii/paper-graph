@@ -10,6 +10,7 @@ pub mod ask;
 mod chart_answer;
 pub mod compare;
 mod count_difference;
+mod evidence;
 pub mod link_description;
 mod procedure;
 pub mod prompt;

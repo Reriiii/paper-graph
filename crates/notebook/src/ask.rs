@@ -723,6 +723,14 @@ impl AskService {
                 .augment_evidence(topic, scope, &query, result, false)
                 .await
                 .map_err(retrieval_error)?;
+            if checks.expected_parts == 1
+                && checks.compared.is_none()
+                && !checks.requested_difference
+                && query == question
+                && let Retrieval::Hits { passages, .. } = &mut result.retrieval
+            {
+                crate::evidence::rerank(question, passages);
+            }
         }
 
         let turns: Vec<_> = history
