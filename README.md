@@ -10,7 +10,7 @@
 [![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-b45309?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![MIT license](https://img.shields.io/badge/license-MIT-0f766e)](LICENSE)
 
-[Run locally](#run-locally) · [Guides](#guides) · [Model setup](#model-setup) · [How it works](#how-it-works) · [Evaluation](#evaluation)
+[Run locally](#run-locally) · [Core diagram](#how-it-works) · [Guides](#guides) · [Model setup](#model-setup) · [Evaluation](#evaluation)
 
 </div>
 
@@ -88,27 +88,15 @@ Local Qwen mode keeps inference on your machine. DOI and arXiv imports still con
 
 ## How it works
 
-The [Rust web app](crates/web) runs on Axum and Leptos. A local [SQLite database](crates/store) keeps the search indexes, graph, conversations and notes together.
+[![Paper Graph indexes PDF passages in SQLite, combines keyword and vector search, and reranks the results. A Nemotron reader drafts an answer. A reviewer can request revisions, approve a cited answer, or decline.](docs/paper-graph-core.png)](docs/paper-graph-core.png)
 
-```mermaid
-flowchart LR
-    PDF[Paper] --> Extract[Extract text and optional OCR]
-    Extract --> Index[(Passages, FTS5 and optional vectors)]
-    Index --> Graph[Topic graph and evidence]
-    Ask[Question and selected papers] --> Rank[Rank passages]
-    Index --> Rank
-    Rank --> Rerank[NVIDIA reranker]
-    Rerank --> Reader[Reader]
-    Reader --> Review[Review claims and citations]
-    Review -->|Missing evidence| Reader
-    Review --> Answer[Answer with sources or decline]
-```
+*Default NVIDIA workflow · [View full-size diagram](docs/paper-graph-core.png)*
 
-**At import time**, [ingestion](crates/ingest) runs [PDF extraction](crates/extract) in a child process. It indexes passages with their page locations and optionally computes [embeddings](crates/llm). The [graph](crates/graph) connects papers through references and similarity.
+1. **Index papers.** [Ingestion](crates/ingest) runs [PDF extraction](crates/extract) in a child process. It stores passages with page locations in [SQLite](crates/store) and adds [embeddings](crates/llm) when enabled. The [graph](crates/graph) connects papers through references and similarity.
+2. **Retrieve evidence.** [Hybrid search](crates/search/src/hybrid.rs) combines keyword and vector rankings within the selected papers. The NVIDIA reranker places the most relevant passages first.
+3. **Read and review.** The [reader](crates/notebook/src/agent.rs) can search for more evidence, open excerpts, or calculate a value. A separate request to the same model reviews the draft. The reader can revise it before Chat returns a cited answer or declines.
 
-**At question time**, the default NVIDIA flow combines keyword and vector rankings in [hybrid search](crates/search/src/hybrid.rs), then reranks candidates. The [reader](crates/notebook/src/agent.rs) can search within the selected papers, open more excerpts, or calculate a value. A separate request to the same model reviews the draft. Chat can revise the answer or decline when support is missing.
-
-**When browsing**, [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) links datasets, metrics and results to indexed passages without a model call.
+The [Rust web app](crates/web) runs on Axum and Leptos. You can also browse [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) to trace datasets, metrics, and results to indexed passages without a model call.
 
 <details>
 <summary>Architecture diagram and interactive report</summary>
