@@ -279,7 +279,7 @@ impl<'a> Growth<'a> {
     }
 }
 
-fn is_quarter(label: &str) -> bool {
+pub(crate) fn is_quarter(label: &str) -> bool {
     matches!(
         label.as_bytes(),
         [b'0'..=b'9', b'0'..=b'9', b'q', b'1'..=b'4']

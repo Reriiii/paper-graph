@@ -14,6 +14,7 @@ mod evidence;
 pub mod link_description;
 mod procedure;
 pub mod prompt;
+mod reasoning;
 pub mod validate;
 mod verified;
 pub mod visual;

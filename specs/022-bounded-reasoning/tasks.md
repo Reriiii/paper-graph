@@ -12,8 +12,8 @@
 
 ## US2 — Rate comparison
 
-- [ ] T005 [US2] Add signed and incompatible comparison fixtures in fixtures/grounding/rates and crates/notebook/tests/grounding.rs.
-- [ ] T006 [US2] Bind witnesses and execute checked comparisons in crates/notebook/src/reasoning.rs.
+- [x] T005 [US2] Add signed and incompatible comparison fixtures in fixtures/grounding/rates and crates/notebook/tests/grounding.rs.
+- [x] T006 [US2] Bind witnesses and execute checked comparisons in crates/notebook/src/reasoning.rs.
 
 ## US3 — Recovery
 

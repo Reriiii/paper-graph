@@ -3,6 +3,7 @@ use crate::{
     chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
+    reasoning::{Decision, RatePlan},
     validate::{RecoveryClaims, ValidatedAnswer, is_model_refusal, scope as answer_scope},
     visual::{
         ImageVerifier, VisualProperty, boxed_url_question, visual_page_question, visual_question,
@@ -61,6 +62,7 @@ pub enum AttemptReason {
     RejectedDraft,
     VerifiedEvidence,
     AmbiguousEvidence,
+    MissingOperand,
     Accepted,
 }
 
@@ -759,6 +761,14 @@ impl AskService {
                 _ => None,
             })
             .collect();
+        let normalized = question.to_ascii_lowercase();
+        let rates = (purpose.is_none()
+            && scope.len() == 1
+            && query == question
+            && checks.expected_parts == 1
+            && checks.compared.is_none())
+        .then(|| RatePlan::parse(&normalized))
+        .flatten();
         let mut recovered = false;
         let mut first_partial: Option<PartialAnswer> = None;
         loop {
@@ -780,6 +790,20 @@ impl AskService {
                     },
                 )
                 .await?;
+                if let Some(plan) = &rates {
+                    let (answer, reason) = match plan.evaluate(&sources)? {
+                        Decision::Answer(answer) => (answer, AttemptReason::VerifiedEvidence),
+                        Decision::Conflict => (
+                            ValidatedAnswer::not_found(),
+                            AttemptReason::AmbiguousEvidence,
+                        ),
+                        Decision::Missing => {
+                            (ValidatedAnswer::not_found(), AttemptReason::MissingOperand)
+                        }
+                    };
+                    output.record(&sources, reason, None);
+                    return Ok(answer);
+                }
                 if checks.requested_difference
                     && let Some(answer) = sources.verify_count_difference(question)
                 {

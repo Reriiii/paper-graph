@@ -77,6 +77,74 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
 }
 
 #[tokio::test]
+async fn grounding_binds_both_rates_before_subtraction() -> Result<(), Box<dyn Error>> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/rates");
+    let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let text = fs::read_to_string(dir.join("sources/trial.md"))?;
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: i64::try_from(text.chars().count())?,
+                section: Some("Trial".into()),
+                text,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    let model = Arc::new(StubLanguageModel::new().with_stream(["Answer: 80% [S1]."]));
+    let service = AskService {
+        db: corpus.db,
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    for case in cases.case {
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(corpus.topic, case.question, paper, &tx)
+            .await?;
+        let mut answer = String::new();
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => result = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, citations) = result.ok_or("missing completion")?;
+        if case.must_refuse {
+            assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
+            assert!(citations.is_empty());
+        } else {
+            assert_eq!(outcome, Outcome::Answered, "{} {answer}", case.id);
+            assert!(
+                answer.starts_with(&case.expected_result.ok_or("missing gap")?),
+                "{answer}"
+            );
+            assert_eq!(citations.len(), 2);
+            for (anchor, citation) in case.expect_cited.iter().zip(citations) {
+                assert_eq!(citation.paper_id, Some(paper));
+                assert_eq!(citation.quote, anchor.contains, "{}", case.id);
+            }
+        }
+        assert!(model.requests().is_empty(), "{}", case.id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
 -> Result<(), Box<dyn Error>> {
     let corpus = graph_corpus().await?;
