@@ -1,4 +1,4 @@
-//! Public QASPER v0.3 diagnostic on loopback model servers. See specs/023-agentic-qa.
+//! Public QASPER diagnostic. Only explicit NVIDIA modes send inputs off machine.
 use domain::settings::Settings;
 use domain::{
     dto::AnswerEvent,
@@ -11,7 +11,11 @@ use ingest::{
     chunk::{ChunkConfig, chunk},
     embed::{EmbedConfig, embed_paper_local},
 };
-use llm::local::LocalLlama;
+use llm::{
+    local::LocalLlama,
+    nvidia::Nvidia,
+    traits::{Embedder, LanguageModel},
+};
 use notebook::{agent::AgentOptions, ask::AskService};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -40,8 +44,59 @@ struct Article {
     #[serde(rename = "abstract")]
     summary: String,
     full_text: Vec<Section>,
+    #[serde(default)]
+    figures_and_tables: Vec<Figure>,
     qas: Vec<Question>,
 }
+#[derive(Deserialize)]
+struct Figure {
+    file: String,
+    caption: String,
+}
+
+// Public evaluation only. Accept reviewed transcripts from a trusted
+// directory keyed by the paper and original QASPER table image.
+fn add_tables(paper: &str, article: &mut Article) -> Result<(), RunError> {
+    if !paper.bytes().all(|c| c.is_ascii_digit() || c == b'.') || paper.starts_with('.') {
+        return Err("invalid paper id".into());
+    }
+    let root = PathBuf::from("data/benchmarks/024-eval/test_figures_and_tables").join(paper);
+    let before = article.full_text.len();
+    for figure in &article.figures_and_tables {
+        if !figure.file.contains("-Table")
+            || !figure.file.ends_with(".png")
+            || !figure
+                .file
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+        {
+            continue;
+        }
+        let path = root.join(format!("{}.txt", figure.file));
+        if !path.try_exists()? {
+            continue;
+        }
+        if fs::symlink_metadata(&path)?.file_type().is_symlink()
+            || fs::metadata(&path)?.len() > 64 * 1024
+        {
+            return Err("invalid table transcript".into());
+        }
+        let transcript = fs::read_to_string(path)?;
+        if transcript.trim().is_empty() {
+            return Err("empty table transcript".into());
+        }
+        eprintln!("Adding table {}", figure.file);
+        article.full_text.push(Section {
+            section_name: Some(figure.caption.clone()),
+            paragraphs: vec![format!("{}\n{}", figure.caption, transcript.trim())],
+        });
+    }
+    if article.full_text.len() == before {
+        return Err("no reviewed table transcripts for this paper".into());
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Section {
     section_name: Option<String>,
@@ -124,7 +179,12 @@ async fn run_paper(
                     kind: BlockKind::Body,
                 });
                 let end = offset + i64::try_from(text.chars().count())?;
-                index.push((offset, end, paragraph));
+                let label = article
+                    .figures_and_tables
+                    .iter()
+                    .find(|fig| fig.caption == heading && text.starts_with(&format!("{heading}\n")))
+                    .map_or(paragraph, |fig| format!("FLOAT SELECTED: {}", fig.caption));
+                index.push((offset, end, label));
                 offset = end + 2;
             }
         }
@@ -143,7 +203,12 @@ async fn run_paper(
         &passages,
         id,
         &EmbedConfig {
-            model: service.settings.models.local_embedding_model.clone(),
+            model: service
+                .settings
+                .models
+                .local_vector_model()
+                .ok_or("missing vector model")?
+                .to_owned(),
         },
     )
     .await?;
@@ -249,7 +314,32 @@ async fn main() -> Result<(), RunError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(seconds))
         .ok_or("invalid deadline")?;
-    let path = root.join(format!("agent-{offset}-{limit}.jsonl"));
+    let mode = args.next();
+    let (nvidia, tables) = match mode.as_deref() {
+        Some("nvidia") => (true, false),
+        Some("nvidia-tables") => (true, true),
+        None => (false, false),
+        _ => return Err("expected nvidia or nvidia-tables".into()),
+    };
+    let selected = args.next();
+    if selected
+        .as_ref()
+        .is_some_and(|id| !tables || id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        || args.next().is_some()
+    {
+        return Err("only table probes accept one full question ID".into());
+    }
+    let path = if nvidia {
+        let dir = PathBuf::from("data/benchmarks/024-eval");
+        fs::create_dir_all(&dir)?;
+        let prefix = if tables { "tables" } else { "ultra" };
+        let suffix = selected
+            .as_ref()
+            .map_or_else(String::new, |id| format!("-{id}"));
+        dir.join(format!("{prefix}-{offset}-{limit}{suffix}.jsonl"))
+    } else {
+        root.join(format!("agent-{offset}-{limit}.jsonl"))
+    };
     let articles: BTreeMap<String, Article> = serde_json::from_reader(std::io::BufReader::new(
         fs::File::open(root.join("qasper-test-v0.3.json"))?,
     ))?;
@@ -260,6 +350,14 @@ async fn main() -> Result<(), RunError> {
         .collect::<BTreeMap<_, _>>();
     if articles.len() != limit {
         return Err("not enough papers".into());
+    }
+    if let Some(id) = selected {
+        for article in articles.values_mut() {
+            article.qas.retain(|q| q.question_id == id);
+        }
+        if articles.values().filter(|a| !a.qas.is_empty()).count() != 1 {
+            return Err("unknown table probe".into());
+        }
     }
     let total: usize = articles.values().map(|paper| paper.qas.len()).sum();
     let mut prior = HashSet::new();
@@ -281,7 +379,11 @@ async fn main() -> Result<(), RunError> {
             .retain(|question| !prior.contains(&question.question_id));
     }
     let mut settings = Settings::default();
-    settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
+    settings.models.provider = if nvidia {
+        domain::settings::ModelProvider::Nvidia
+    } else {
+        domain::settings::ModelProvider::LlamaCpp
+    };
     let model_port = NonZeroU16::new(18421).ok_or("invalid model port")?;
     settings.models.local_port = model_port;
     let embedding_port = NonZeroU16::new(18420).ok_or("invalid benchmark embedding port")?;
@@ -299,8 +401,15 @@ async fn main() -> Result<(), RunError> {
             None,
         )
         .await?;
-    let model = Arc::new(LocalLlama::new(model_port)?);
-    let embedder = Arc::new(LocalLlama::new(embedding_port)?);
+    let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) = if nvidia {
+        let client = Arc::new(Nvidia::new(Some(&std::env::var("NVIDIA_API_KEY")?))?);
+        (client.clone(), client)
+    } else {
+        (
+            Arc::new(LocalLlama::new(model_port)?),
+            Arc::new(LocalLlama::new(embedding_port)?),
+        )
+    };
     let service = AskService {
         db,
         settings,
@@ -315,13 +424,17 @@ async fn main() -> Result<(), RunError> {
         .open(path)?;
     let mut complete = prior.len();
     eprintln!("Scorable predictions: {complete}/{total}");
-    for (id, article) in articles {
+    for (id, mut article) in articles {
         if article.qas.is_empty() {
             continue;
         }
         if Instant::now() >= deadline {
             break;
         }
+        if tables {
+            add_tables(&id, &mut article)?;
+        }
+        eprintln!("Indexing {id}");
         match run_paper(service.clone(), topic, article, &mut output, deadline).await {
             Ok(count) => complete += count,
             Err(error) => eprintln!("paper {id} failed: {error}"),
