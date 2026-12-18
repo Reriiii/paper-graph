@@ -58,6 +58,7 @@ enum TurnScope {
 #[serde(rename_all = "snake_case")]
 pub enum AttemptReason {
     NoEvidence,
+    ImageOnly,
     ModelRefusal,
     RejectedDraft,
     VerifiedEvidence,
@@ -685,6 +686,23 @@ impl AskService {
             let mut refusal = ValidatedAnswer::not_found();
             refusal.text = "I couldn’t verify a count from the original PDF. Select one paper and specify its PDF page.".into();
             return Ok(refusal);
+        }
+        if retriever.image_only(topic, scope).await? {
+            output.record(&AnswerSources::new(&[]), AttemptReason::ImageOnly, None);
+            emit(
+                tx,
+                AnswerEvent::Sources {
+                    sources: Vec::new(),
+                },
+            )
+            .await?;
+            let mut answer = ValidatedAnswer::not_found();
+            answer.text = if self.image_verifier.is_some() && purpose.is_none() {
+                "This paper has images but no searchable text. Specify a PDF page number for a visual question, or import an OCR copy."
+            } else {
+                "This paper has images but no searchable text. Import a copy with OCR so I can search it."
+            }.into();
+            return Ok(answer);
         }
         let mut retrieval = if purpose.is_none() {
             Some(

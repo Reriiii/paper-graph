@@ -234,6 +234,86 @@ async fn grounding_binds_both_rates_before_subtraction() -> Result<(), Box<dyn E
 }
 
 #[tokio::test]
+async fn grounding_explains_unsearchable_scans_before_generation() -> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let scan = ExtractedDocument {
+        page_count: 1,
+        pages: vec![ExtractedPage {
+            number: 1,
+            blocks: vec![TextBlock {
+                kind: BlockKind::ImageRegion,
+                text: PAGE_SNAPSHOT_LABEL.into(),
+            }],
+        }],
+        ..Default::default()
+    };
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(paper, chunk(&scan, &ChunkConfig::default())?)
+        .await?;
+    let model = Arc::new(StubLanguageModel::new());
+    let mut service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let retriever = Retriever::new(
+        corpus.db.clone(),
+        Arc::new(HashEmbedder),
+        RetrievalConfig::default(),
+    );
+    assert!(retriever.image_only(corpus.topic, &[paper]).await?);
+    let foreign = TopicRepo::new(corpus.db.clone())
+        .create(TopicName::new("Foreign")?, None)
+        .await?;
+    assert!(!retriever.image_only(foreign, &[paper]).await?);
+    assert!(
+        !retriever
+            .image_only(corpus.topic, &[paper, corpus.paper_ids["follow-up.md"]])
+            .await?
+    );
+    for vision in [false, true] {
+        if vision {
+            service.image_verifier = Some(Arc::new(FixtureImageVerifier(paper)));
+        }
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run_benchmark(
+                corpus.topic,
+                "Who conducted the expedition?".into(),
+                paper,
+                &tx,
+            )
+            .await?;
+        let mut text = String::new();
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text: value } => text.push_str(&value),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome, Outcome::NotFound);
+                    assert!(citations.is_empty());
+                    completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(completed && text.contains("searchable text"), "{text}");
+        assert!(
+            text.contains(if vision { "page number" } else { "OCR" }),
+            "{text}"
+        );
+    }
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
 -> Result<(), Box<dyn Error>> {
     let corpus = graph_corpus().await?;
@@ -316,6 +396,7 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         Arc::new(HashEmbedder),
         RetrievalConfig::from(service.settings.as_ref()),
     );
+    assert!(!retriever.image_only(corpus.topic, &[paper]).await?);
     for (scope, page, color) in [
         (vec![other], 2, "orange"),
         (vec![paper, other], 2, "orange"),

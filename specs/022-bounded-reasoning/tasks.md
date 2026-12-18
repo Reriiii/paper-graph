@@ -22,8 +22,8 @@
 
 ## US4 — Scans
 
-- [ ] T009 [US4] Exercise scan-only and mixed selections in crates/notebook/tests/grounding.rs.
-- [ ] T010 [US4] Detect unsearchable scans in crates/search/src/hybrid.rs and surface the limitation in crates/notebook/src/ask.rs.
+- [x] T009 [US4] Exercise scan-only and mixed selections in crates/notebook/tests/grounding.rs.
+- [x] T010 [US4] Detect unsearchable scans in crates/search/src/hybrid.rs and surface the limitation in crates/notebook/src/ask.rs.
 
 ## Acceptance
 

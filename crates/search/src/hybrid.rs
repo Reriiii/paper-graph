@@ -201,6 +201,34 @@ impl Retriever {
         .await
     }
 
+    /// True only when the sole selected ready paper has original images and
+    /// no indexed body text. References alone are not usable for answers.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped check cannot complete.
+    pub async fn image_only(&self, topic: TopicId, scope: &[PaperId]) -> Result<bool, StoreError> {
+        let [paper] = scope else {
+            return Ok(false);
+        };
+        let paper = paper.get();
+        self.db
+            .call(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS (
+                    SELECT 1 FROM topic_paper t JOIN paper b ON b.id=t.paper_id
+                    WHERE t.topic_id=?1 AND b.id=?2 AND b.status='ready'
+                    AND EXISTS (SELECT 1 FROM passage p WHERE p.paper_id=b.id
+                        AND p.in_references=0 AND p.section=?3)
+                    AND NOT EXISTS (SELECT 1 FROM passage p WHERE p.paper_id=b.id
+                        AND p.in_references=0 AND p.section IS NOT ?3 AND length(trim(p.text))>0)
+                )",
+                    params![topic.get(), paper, domain::dto::IMAGE_REGION_SECTION],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+    }
+
     /// Resolve the one page snapshot at an explicit location or a unique printed caption.
     pub async fn page_snapshot(
         &self,
