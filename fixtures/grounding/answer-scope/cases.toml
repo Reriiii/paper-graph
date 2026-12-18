@@ -87,3 +87,75 @@ must_refuse = true
 question = "Does the report, which includes the roster, name Terry North?"
 reply = "Yes [S1]."
 anchor = "Terry North"
+
+[[case]]
+bounds = true
+question = "What percentage of respondents were under 32?"
+reply = "> In March 61% of respondents were aged 32 and below. [S1]"
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "What percentage of respondents were under 32?"
+reply = "Answer: 61% [S1]\n\nMissing: The raw count was unavailable."
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "What percentage of volunteers were under 28?"
+reply = "Answer: 52% [S1]\n\nMissing: The raw count was unavailable."
+anchor = "52% of volunteers were under 28"
+
+[[case]]
+bounds = true
+question = "What percentage of volunteers were under 28?"
+reply = "> In March 52% of volunteers were under 28. [S1]"
+anchor = "52% of volunteers were under 28"
+
+[[case]]
+bounds = true
+question = "What percentage of volunteers were under 29?"
+reply = "> In March 52% of volunteers were under 28. [S1]"
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "What percentage of volunteers were under 28?"
+reply = "Answer: 52% [S1]\n\nAnswer: 61% [S1]"
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "What percentage of volunteers were under 28?"
+reply = "Answer: 52% [S9]\nMissing: raw count."
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "How many adult volunteers did the Cedar survey enroll?"
+reply = "Answer: [S1] 42 adult volunteers"
+anchor = "42 adult volunteers"
+
+[[case]]
+bounds = true
+question = "How many adult volunteers did the Cedar survey enroll?"
+reply = "Answer: 42 [S1]\nMissing: no demographic breakdown."
+anchor = "42 adult volunteers"
+
+[[case]]
+bounds = true
+question = "How many adult volunteers did the Cedar survey enroll?"
+reply = "Answer: 42 [S1]\nMissing: 20 volunteers [S2]."
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "How many adult volunteers did the Cedar survey enroll?"
+reply = "NOT_FOUND\nAnswer: 42 [S1]"
+must_refuse = true
+
+[[case]]
+bounds = true
+question = "What percentage of employees were under 28?"
+reply = "> In March 52% of volunteers were under 28. [S1]"
+must_refuse = true

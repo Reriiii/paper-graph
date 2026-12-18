@@ -4,16 +4,35 @@ use super::{AnswerSources, answer_label, is_numeric_marker};
 
 impl AnswerSources<'_> {
     pub(super) fn quantity_quote(&self, question: &str, output: &str) -> Option<String> {
-        if output.len() > 512 || question.len() > 512 || output.trim().contains('\n') {
+        if output.len() > 512 || question.len() > 512 {
             return None;
         }
-        let answer = match answer_label(output.trim()) {
+        let mut lines = output.lines().map(str::trim).filter(|s| !s.is_empty());
+        let first = lines.next()?;
+        if let Some(extra) = lines.next() {
+            let (label, note) = answer_label(extra)?;
+            if label != "missing"
+                || lines.next().is_some()
+                || note.contains(['[', ']', '%'])
+                || note.chars().any(char::is_numeric)
+                || note.contains(super::REFUSAL)
+            {
+                return None;
+            }
+        }
+        let answer = match answer_label(first) {
             Some((heading, answer)) if heading == "answer" => answer,
-            None => output.trim(),
+            None => first,
             _ => return None,
         };
-        let (prose, marker) = answer.trim().trim_end_matches('.').rsplit_once(" [")?;
-        let marker = marker.strip_suffix(']')?;
+        let answer = answer.trim().trim_end_matches('.');
+        let (prose, marker) = if let Some(prefix) = answer.strip_prefix('[') {
+            let (id, value) = prefix.split_once("] ")?;
+            (value.trim(), id)
+        } else {
+            let (value, id) = answer.rsplit_once(" [")?;
+            (value, id.strip_suffix(']')?)
+        };
         if !is_numeric_marker(marker) || prose.contains(['[', ']', '>', '<']) {
             return None;
         }
@@ -31,7 +50,7 @@ impl AnswerSources<'_> {
             let token = source.text.split_whitespace().find(|s| s.contains('%'))?;
             find_sentence(question, token, &source.text)?
         } else {
-            answer_label(output.trim())?;
+            answer_label(first)?;
             find_sentence(question, prose, &source.text)?
         };
         Some(format!("> {quote} [{marker}]"))
@@ -239,7 +258,18 @@ fn find_sentence<'a>(question: &str, prose: &str, source: &'a str) -> Option<&'a
         }
         // Multi-quantity sentences require an explicit noun phrase immediately
         // after the requested value. Never pluck one cell out of a row of numbers.
-        if numbers.next().is_some() {
+        if let Some(second) = numbers.next() {
+            if target.ends_with('%')
+                && numbers.next().is_none()
+                && let Some(bound) = percentage_bound(&question)
+                && bound.matches(&lower)
+                && second.trim_end_matches(['.', ',']) == bound.value
+            {
+                if found.replace(sentence).is_some() {
+                    return None;
+                }
+                continue;
+            }
             let suffix = after.trim();
             let tail = lower.split_once(value)?.1.trim_start();
             if suffix.split_whitespace().count() < 2
@@ -261,6 +291,72 @@ fn find_sentence<'a>(question: &str, prose: &str, source: &'a str) -> Option<&'a
         }
     }
     found
+}
+
+pub(super) struct Bound {
+    operator: String,
+    value: String,
+    subject: Vec<String>,
+}
+
+pub(super) fn percentage_bound(question: &str) -> Option<Bound> {
+    let lower = question.trim().trim_end_matches('?').to_ascii_lowercase();
+    if question.len() > 512 || !lower.starts_with("what percentage of ") {
+        return None;
+    }
+    let mut words = lower.split_whitespace().rev();
+    let value = words.next()?;
+    let operator = words.next()?;
+    (digits(value)
+        && matches!(operator, "under" | "over" | "below" | "above")
+        && !words.clone().any(|w| w.chars().any(char::is_numeric)))
+    .then(|| Bound {
+        operator: operator.into(),
+        value: value.into(),
+        subject: words
+            .filter(|w| {
+                !matches!(
+                    *w,
+                    "what"
+                        | "percentage"
+                        | "of"
+                        | "a"
+                        | "the"
+                        | "are"
+                        | "were"
+                        | "is"
+                        | "was"
+                        | "aged"
+                )
+            })
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+impl Bound {
+    pub(super) fn matches(&self, evidence: &str) -> bool {
+        let lower = evidence.to_ascii_lowercase();
+        let mut previous = "";
+        let mut found = false;
+        for word in lower.split_whitespace() {
+            let word = word.trim_end_matches(['.', ',', '!', '?']);
+            if matches!(word, "not" | "never" | "no" | "except" | "or" | "and") {
+                return false;
+            }
+            if previous == self.operator && word == self.value {
+                found = true;
+            }
+            previous = word;
+        }
+        found
+            && lower.matches('%').count() == 1
+            && self.subject.iter().all(|term| {
+                lower
+                    .split_whitespace()
+                    .any(|word| word.trim_matches(|c: char| !c.is_alphanumeric()) == term)
+            })
+    }
 }
 
 #[cfg(test)]

@@ -246,9 +246,12 @@ impl AnswerSources<'_> {
             && let Some(question) = simple_question
             && output.len() <= 512
             && let Some(quote) = self.quantity_quote(question, &chat_markers(output))
-            && let Some(checked) = self.check_claim(&quote)?
+            && let Some(mut checked) = self.check_claim(&quote)?
             && scope.as_ref().is_none_or(|s| s.accepts(self, &checked))
         {
+            if output.trim().contains('\n') {
+                checked.text.push_str(INCOMPLETE_NOTICE);
+            }
             return Ok((checked, Vec::new()));
         }
         incomplete |= expected_parts > 1 && covered_parts.contains(&false);
@@ -794,6 +797,8 @@ mod tests {
         struct Case {
             question: String,
             reply: String,
+            #[serde(default)]
+            bounds: bool,
             anchor: Option<String>,
             #[serde(default)]
             must_refuse: bool,
@@ -818,14 +823,14 @@ mod tests {
             vector_rank: None,
             cosine: None,
         }];
+        let bounds = [RetrievedPassage {
+            text: include_str!("../../../fixtures/grounding/answer-scope/sources/bounds.md").into(),
+            ..hits[0].clone()
+        }];
         for case in cases.case {
-            let (answer, _) = AnswerSources::new(&hits).validate_chat(
-                &case.reply,
-                false,
-                1,
-                None,
-                Some(&case.question),
-            )?;
+            let sources = AnswerSources::new(if case.bounds { &bounds } else { &hits });
+            let (answer, _) =
+                sources.validate_chat(&case.reply, false, 1, None, Some(&case.question))?;
             if case.must_refuse {
                 assert_eq!(answer.outcome, Outcome::NotFound, "{}", case.question);
                 assert!(answer.citations.is_empty());

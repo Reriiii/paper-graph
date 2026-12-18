@@ -76,6 +76,7 @@ fn lookup_anchor(question: &str) -> Option<String> {
 }
 
 pub(super) struct Scope {
+    bound: Option<super::quantity::Bound>,
     open: bool,
     anchor: Option<String>,
 }
@@ -84,6 +85,7 @@ impl Scope {
     pub(super) fn new(question: &str) -> Self {
         let open = open_question(question);
         Self {
+            bound: super::quantity::percentage_bound(question),
             open,
             anchor: (open || question.contains(" which "))
                 .then(|| lookup_anchor(question))
@@ -102,6 +104,13 @@ impl Scope {
             .trim_start_matches("> ")
             .trim_matches(|c: char| c.is_whitespace() || "*-.`".contains(c));
         if self.open && binary(text) {
+            return false;
+        }
+        if self
+            .bound
+            .as_ref()
+            .is_some_and(|bound| !bound.matches(text))
+        {
             return false;
         }
         let Some(anchor) = &self.anchor else {
