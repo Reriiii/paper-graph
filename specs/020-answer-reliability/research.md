@@ -1,0 +1,2 @@
+# Evidence
+Saved benchmark replies contain binary answers to numeric questions, mismatched names and repeated incorrect visual answers. See ../018-ocr-throughput/full-benchmark.md and ../017-grounded-numeric-recovery/results.md. A resolved citation alone cannot prove entailment. Distinguish deterministic mismatches from uncertainty. Pair offline changes on identical IDs and keep original answer text. No new library APIs required beyond existing workspace patterns.
