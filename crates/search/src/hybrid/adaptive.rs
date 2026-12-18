@@ -21,6 +21,45 @@ const QUERY_GLUE: &[&str] = &[
 ];
 
 impl Retriever {
+    /// Find the closest preceding passage overlapping a table row within
+    /// the same ready document and current topic selection.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scoped lookup fails.
+    pub async fn overlapping_header(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        row: &RetrievedPassage,
+    ) -> Result<Option<RetrievedPassage>, StoreError> {
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        let (paper, page, start) = (row.paper_id.get(), row.page_start, row.char_start);
+        self.db
+            .call(move |conn| {
+                let sql = format!(
+                    "SELECT c.* FROM ({CANDIDATES}) c WHERE c.paper_id=?6
+                AND c.page_end=?7 AND c.char_start < ?8 AND c.char_end > ?8
+                ORDER BY c.char_start DESC, c.id LIMIT 1"
+                );
+                let mut statement = conn.prepare(&sql)?;
+                let mut hits = statement.query_map(
+                    params![
+                        filter.topic,
+                        filter.paper_ids,
+                        filter.author,
+                        filter.min_year,
+                        filter.max_year,
+                        paper,
+                        page,
+                        start
+                    ],
+                    read_passage,
+                )?;
+                Ok(hits.next().transpose()?)
+            })
+            .await
+    }
+
     /// Search only the original clauses whose answers lack validated citations.
     /// Preserve the original source positions of all cited passages.
     ///

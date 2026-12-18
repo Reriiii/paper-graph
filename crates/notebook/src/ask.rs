@@ -732,6 +732,27 @@ impl AskService {
                 && let Retrieval::Hits { passages, .. } = &mut result.retrieval
             {
                 crate::evidence::rerank(question, passages);
+                let visible = AnswerSources::new(passages).passages;
+                if visible.len() >= 2
+                    && let Some(row) = visible.first()
+                    && visible.iter().all(|p| p.paper_id == row.paper_id)
+                    && crate::verified::needs_header(question, &row.text)
+                    && let Some(header) = retriever.overlapping_header(topic, scope, row).await?
+                    && !visible.iter().any(|p| p.passage_id == header.passage_id)
+                    && let Some(last) = visible.len().checked_sub(1)
+                    && let Some(slot) = passages.get_mut(last)
+                {
+                    // Restore the original batch unless the replacement
+                    // establishes a complete proof inside the prompt budget.
+                    let displaced = std::mem::replace(slot, header);
+                    if AnswerSources::new(passages)
+                        .verified_lookup(question)?
+                        .is_none()
+                        && let Some(slot) = passages.get_mut(last)
+                    {
+                        *slot = displaced;
+                    }
+                }
             }
         }
 

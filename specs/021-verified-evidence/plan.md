@@ -15,3 +15,10 @@ numeric bounds. For supported short names prefer the actual assignment over a li
 3. Allow narrowly shaped draft repairs only after failed normal validation.
 Keep the same source, unit, and subject. Reject ambiguity and refusals.
 4. Run paired local inference, frozen replies and offline gates. Record outcomes.
+
+## Extension after paired verification
+The table header was outside the original set even though the top row was correct.
+Fetch at most one scoped overlapping predecessor using the existing ready-source
+filter. Admit it within the existing budget only for a verified calculation. Require
+same-paper and same-page continuity, check shared text and cite both passages.
+Principles I–V still pass with the same dependencies and prompt limits.

@@ -1,6 +1,19 @@
-//! Direct inferences with an independently checkable witness in one passage.
+//! Direct inferences with independently checkable source evidence.
 use crate::{count_difference::parse_count, prompt::AnswerSources, validate::ValidatedAnswer};
 use domain::error::AppError;
+use search::hybrid::RetrievedPassage;
+
+pub(crate) fn needs_header(question: &str, row: &str) -> bool {
+    if question.len() > 512 {
+        return false;
+    }
+    let lower = question
+        .trim()
+        .trim_end_matches(['?', '.'])
+        .to_ascii_lowercase();
+    let text = row.to_ascii_lowercase();
+    Growth::parse(&lower).is_some_and(|g| text.contains(g.metric) && !text.contains("yoy change"))
+}
 
 impl AnswerSources<'_> {
     pub(crate) fn verified_lookup(
@@ -52,8 +65,78 @@ impl AnswerSources<'_> {
                 }
             }
         }
+        if matched.is_none()
+            && let Some(change) = growth
+        {
+            for (i, row) in self.passages.iter().enumerate() {
+                if !row.text.to_ascii_lowercase().contains(change.metric) {
+                    continue;
+                }
+                for (j, header) in self.passages.iter().enumerate() {
+                    let Some(joined) = overlap(header, row) else {
+                        continue;
+                    };
+                    let marker = format!("[S{}, S{}]", i + 1, j + 1);
+                    let Some((answer, excerpt)) = change.prove(&joined, &marker) else {
+                        continue;
+                    };
+                    if !row.text.contains(excerpt) {
+                        continue;
+                    }
+                    let Some(title) = header_excerpt(&header.text) else {
+                        continue;
+                    };
+                    if matched.is_some() {
+                        return Ok(Some(ValidatedAnswer::not_found()));
+                    }
+                    let mut verified = self.validate(&answer)?;
+                    for citation in &mut verified.citations {
+                        let quote = if citation.passage_id == Some(row.passage_id) {
+                            excerpt
+                        } else {
+                            title
+                        };
+                        citation.quote = quote.chars().take(300).collect();
+                    }
+                    matched = Some(verified);
+                }
+            }
+        }
         Ok(matched)
     }
+}
+
+fn overlap(header: &RetrievedPassage, row: &RetrievedPassage) -> Option<String> {
+    if header.paper_id != row.paper_id
+        || header.page_end != row.page_start
+        || header.char_start >= row.char_start
+        || header.char_end >= row.char_end
+        || header.section != row.section
+        || !header.text.to_ascii_lowercase().contains("yoy change")
+    {
+        return None;
+    }
+    let shared = usize::try_from(header.char_end.checked_sub(row.char_start)?).ok()?;
+    if shared < 12 {
+        return None;
+    }
+    let (cut, _) = row.text.char_indices().nth(shared)?;
+    let (prefix, tail) = row.text.split_at_checked(cut)?;
+    header
+        .text
+        .ends_with(prefix)
+        .then(|| format!("{}{tail}", header.text))
+}
+
+fn header_excerpt(text: &str) -> Option<&str> {
+    let start = text.to_ascii_lowercase().find("yoy change")?;
+    let before = text.get(..start)?;
+    let offset = before
+        .char_indices()
+        .rev()
+        .nth(100)
+        .map_or(0, |(pos, _)| pos);
+    text.get(offset..)
 }
 
 fn leadership_question(query: &str) -> Option<&str> {
@@ -269,6 +352,59 @@ mod tests {
                     .verified_lookup(GROWTH)?
                     .is_none(),
                 "{invalid}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grounding_join_only_overlapping_table_evidence() -> Result<(), Box<dyn std::error::Error>> {
+        let shared = "Fees 230 350 460 100%";
+        let mut header = hit(&format!("21Q2 22Q1 22Q2 YoY Change {shared}"));
+        header.passage_id = PassageId::new(2);
+        header.char_end = i64::try_from(header.text.chars().count())?;
+        let mut row = hit(&format!("{shared} Gross sales 800 925 1,000 25%"));
+        row.char_start = header.char_end - i64::try_from(shared.len())?;
+        row.char_end = row.char_start + i64::try_from(row.text.chars().count())?;
+        let hits = [row.clone(), header.clone()];
+        let answer = AnswerSources::new(&hits)
+            .verified_lookup(GROWTH)?
+            .ok_or("missing joint proof")?;
+        assert!(answer.text.starts_with("25% [S1, S2]"));
+        assert!(
+            answer
+                .citations
+                .iter()
+                .any(|c| c.marker == "S1" && c.quote.starts_with("Gross sales"))
+        );
+        assert!(
+            answer
+                .citations
+                .iter()
+                .any(|c| c.marker == "S2" && c.quote.contains("YoY Change"))
+        );
+        for wrong in [
+            RetrievedPassage {
+                paper_id: PaperId::new(2),
+                ..header.clone()
+            },
+            RetrievedPassage {
+                page_end: 2,
+                ..header.clone()
+            },
+            RetrievedPassage {
+                char_end: row.char_start,
+                ..header.clone()
+            },
+            RetrievedPassage {
+                text: header.text.replace("Fees", "Loss"),
+                ..header
+            },
+        ] {
+            assert!(
+                AnswerSources::new(&[row.clone(), wrong])
+                    .verified_lookup(GROWTH)?
+                    .is_none()
             );
         }
         Ok(())
