@@ -66,6 +66,7 @@ pub enum AttemptReason {
     MissingOperand,
     IncompleteSet,
     RevokedEvidence,
+    ContextLimit,
     Accepted,
 }
 
@@ -487,9 +488,11 @@ impl AskService {
             },
         )
         .await?;
-        let result = self
-            .answer(topic, &scope, question, history, purpose, &mut output)
-            .await;
+        let result = within_deadline(
+            std::time::Duration::from_secs(300),
+            self.answer(topic, &scope, question, history, purpose, &mut output),
+        )
+        .await;
         match result {
             Ok(mut answer) => {
                 // Only the validated, persisted message can leave the server.
@@ -836,8 +839,8 @@ impl AskService {
                 Some(Retrieval::NotRelevant { .. }) => &[],
                 None => &analysis_hits,
             };
-            let sources = AnswerSources::new(hits);
-            let previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
+            let mut sources = AnswerSources::new(hits);
+            let mut previous: Vec<_> = sources.passages.iter().map(|hit| hit.passage_id).collect();
             if let Some(plan) = &rates {
                 emit(
                     tx,
@@ -993,12 +996,42 @@ impl AskService {
                     parts: &partial.missing,
                     new_sources: &partial.new_sources,
                 });
-                match self.check_budget().await {
-                    Ok(()) => {
-                        self.generate_answer(&sources, request, &checks, recovery.as_ref(), output)
-                            .await
+                if !sources
+                    .fit(
+                        self.model.as_ref(),
+                        &mut request,
+                        &turns,
+                        requested,
+                        recovery.is_some(),
+                    )
+                    .await
+                {
+                    output.record(&sources, AttemptReason::ContextLimit, None);
+                    Err(AppError::ModelUnavailable{reason:"The question and required sources exceed the model context. Try a narrower selection.".into()})
+                } else {
+                    if previous.len() != sources.passages.len() {
+                        previous.truncate(sources.passages.len());
+                        emit(
+                            tx,
+                            AnswerEvent::Sources {
+                                sources: sources.previews(),
+                            },
+                        )
+                        .await?;
                     }
-                    Err(error) => Err(error),
+                    match self.check_budget().await {
+                        Ok(()) => {
+                            self.generate_answer(
+                                &sources,
+                                request,
+                                &checks,
+                                recovery.as_ref(),
+                                output,
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
             };
 
@@ -1177,5 +1210,29 @@ impl AskService {
         Err(AppError::ModelUnavailable {
             reason: "The answer stream ended without a complete response. Please retry.".into(),
         })
+    }
+}
+
+async fn within_deadline<T>(
+    limit: std::time::Duration,
+    work: impl Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    tokio::time::timeout(limit, work)
+        .await
+        .unwrap_or_else(|_| Err(ModelError::Timeout.into()))
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stalled_reader_has_a_terminal_error() {
+        let result =
+            within_deadline::<()>(std::time::Duration::from_millis(5), std::future::pending())
+                .await;
+        assert!(
+            matches!(result,Err(AppError::ModelUnavailable{reason}) if reason==ModelError::Timeout.to_string())
+        );
     }
 }

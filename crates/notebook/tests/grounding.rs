@@ -2302,3 +2302,44 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
     }));
     Ok(())
 }
+
+#[tokio::test]
+async fn grounding_oversized_prompts_do_not_reach_the_reader() -> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let text = format!("Solar radiation {}", "&".repeat(24_000));
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: i64::try_from(text.len())?,
+                section: None,
+                text,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    let model = Arc::new(StubLanguageModel::new().with_stream(["Solar radiation [S1]."]));
+    let service = AskService {
+        db: corpus.db,
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    let result = service
+        .run_benchmark(corpus.topic, "What is solar radiation?".into(), paper, &tx)
+        .await;
+    assert!(result.is_err());
+    assert!(model.requests().is_empty());
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, AnswerEvent::Delta { .. }));
+    }
+    Ok(())
+}

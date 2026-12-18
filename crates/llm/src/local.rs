@@ -17,6 +17,8 @@ use crate::traits::{
 };
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const OUTPUT_TOKENS: usize = 1024;
+const TEMPLATE_RESERVE: usize = 256;
 
 /// Connects to a user-operated local inference process without provider credentials.
 #[derive(Clone)]
@@ -152,7 +154,7 @@ fn body(request: GenerationRequest, stream: bool, schema: Option<JsonSchema>) ->
         "store": false,
         "stream": stream,
         "temperature": 0,
-        "max_output_tokens": 1024
+        "max_output_tokens": OUTPUT_TOKENS
     });
     if let Some(schema) = schema {
         body["text"] = json!({
@@ -356,7 +358,72 @@ impl LocalStream {
     }
 }
 
+impl LocalLlama {
+    // The /props and /tokenize endpoints belong to the same loopback server.
+    // A byte bound avoids a second request for small inputs. Cap metadata
+    // requests separately from the model's generation deadline.
+    async fn prompt_fits(&self, request: &GenerationRequest) -> bool {
+        let base = self.base.trim_end_matches("/v1");
+        let bytes = request.input_bytes();
+        if bytes > 192 * 1024 {
+            return false;
+        }
+        let context = async {
+            let response = self
+                .client
+                .get(format!("{base}/props"))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+                .ok()?;
+            let props: Value = read_json(checked(response).ok()?).await.ok()?;
+            usize::try_from(
+                props
+                    .pointer("/default_generation_settings/n_ctx")?
+                    .as_u64()?,
+            )
+            .ok()
+        }
+        .await
+        .unwrap_or(8192);
+        let capacity = context.saturating_sub(OUTPUT_TOKENS + TEMPLATE_RESERVE);
+        if bytes <= capacity {
+            return true;
+        }
+        let mut content = request.instructions.clone();
+        for message in &request.input {
+            let (InputMessage::User(text) | InputMessage::Assistant(text)) = message;
+            content.push('\n');
+            content.push_str(text);
+        }
+        let Ok(response) = self
+            .client
+            .post(format!("{base}/tokenize"))
+            .timeout(Duration::from_secs(5))
+            .json(&json!({"content":content,"add_special":false}))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let Ok(response) = checked(response) else {
+            return false;
+        };
+        #[derive(Deserialize)]
+        struct Tokens {
+            tokens: Vec<u32>,
+        }
+        read_json::<Tokens>(response)
+            .await
+            .is_ok_and(|batch| !batch.tokens.is_empty() && batch.tokens.len() <= capacity)
+    }
+}
+
 impl LanguageModel for LocalLlama {
+    fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {
+        Box::pin(self.prompt_fits(request))
+    }
+
     fn stream_text(
         &self,
         request: GenerationRequest,

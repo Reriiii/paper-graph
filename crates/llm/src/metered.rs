@@ -165,6 +165,10 @@ impl<M> Metered<M> {
 }
 
 impl<M: LanguageModel> LanguageModel for Metered<M> {
+    fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {
+        self.inner.fits_prompt(request)
+    }
+
     fn stream_text(
         &self,
         request: GenerationRequest,
