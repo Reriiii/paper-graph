@@ -315,11 +315,15 @@ async fn main() -> Result<(), RunError> {
         .checked_add(Duration::from_secs(seconds))
         .ok_or("invalid deadline")?;
     let mode = args.next();
+    let super_model = matches!(
+        mode.as_deref(),
+        Some("nvidia-super" | "nvidia-super-tables")
+    );
     let (nvidia, tables) = match mode.as_deref() {
-        Some("nvidia") => (true, false),
-        Some("nvidia-tables") => (true, true),
+        Some("nvidia" | "nvidia-super") => (true, false),
+        Some("nvidia-tables" | "nvidia-super-tables") => (true, true),
         None => (false, false),
-        _ => return Err("expected nvidia or nvidia-tables".into()),
+        _ => return Err("expected nvidia or nvidia-super with optional -tables suffix".into()),
     };
     let selected = args.next();
     if selected
@@ -332,7 +336,12 @@ async fn main() -> Result<(), RunError> {
     let path = if nvidia {
         let dir = PathBuf::from("data/benchmarks/024-eval");
         fs::create_dir_all(&dir)?;
-        let prefix = if tables { "tables" } else { "ultra" };
+        let prefix = match (super_model, tables) {
+            (true, true) => "super-tables",
+            (true, false) => "super",
+            (false, true) => "tables",
+            (false, false) => "ultra",
+        };
         let suffix = selected
             .as_ref()
             .map_or_else(String::new, |id| format!("-{id}"));
@@ -379,6 +388,9 @@ async fn main() -> Result<(), RunError> {
             .retain(|question| !prior.contains(&question.question_id));
     }
     let mut settings = Settings::default();
+    if super_model {
+        settings.models.nvidia_model = domain::settings::NvidiaModel::Super;
+    }
     settings.models.provider = if nvidia {
         domain::settings::ModelProvider::Nvidia
     } else {

@@ -65,8 +65,8 @@ impl From<&Settings> for Pricing {
         let mut prices = settings.prices.clone();
         // Catalog trials have no invoice data. Explicit per-model prices take precedence.
         if settings.models.is_nvidia() {
-            use domain::settings::{NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK};
-            for id in [NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK] {
+            use domain::settings::{NVIDIA_EMBED, NVIDIA_RERANK};
+            for id in [settings.models.answer(), NVIDIA_EMBED, NVIDIA_RERANK] {
                 prices.entry(id.into()).or_insert(Price {
                     input: 0.0,
                     output: 0.0,

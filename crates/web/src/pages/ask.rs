@@ -833,7 +833,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         }
                     >
                         <span class="local-model" title="Configured model">
-                            {move || paid.get().and_then(|status| if status.nvidia_key_configured.is_some(){Some("NVIDIA Nemotron 3 Ultra".to_owned())}else{status.local_model})}
+                            {move || paid.get().and_then(|status| status.nvidia_model.map(|m|m.id().to_owned()).or(status.local_model))}
                         </span>
                     </Show>
                 </div>

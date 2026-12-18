@@ -4,7 +4,7 @@ use crate::traits::{
     JsonResponse, JsonSchema, LanguageModel, ModelError, ModelInfo, Rankings, TextEvent, Usage,
     check_embeddings,
 };
-use domain::settings::{NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK};
+use domain::settings::{NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK, NVIDIA_SUPER};
 use futures::{
     StreamExt,
     future::BoxFuture,
@@ -136,18 +136,20 @@ impl Nvidia {
         request: GenerationRequest,
         format: Option<JsonSchema>,
     ) -> Result<(String, Usage), ModelError> {
-        require(&request.context.model, NVIDIA_CHAT)?;
+        let model = request.context.model;
+        if !matches!(model.as_str(), NVIDIA_CHAT | NVIDIA_SUPER) {
+            return Err(ModelError::UnknownModel { model });
+        }
         let mut messages = vec![json!({"role":"system","content":request.instructions})];
         messages.extend(request.input.into_iter().map(|m| match m {
             InputMessage::User(t) => json!({"role":"user","content":t}),
             InputMessage::Assistant(t) => json!({"role":"assistant","content":t}),
         }));
-        let mut body =
-            json!({"model":NVIDIA_CHAT,"messages":messages,"temperature":0,"max_tokens":8192});
+        let mut body = json!({"model":model,"messages":messages,"temperature":0,"max_tokens":8192});
         if let Some(s) = format {
             body["response_format"] = json!({"type":"json_schema","json_schema":{"name":s.name,"strict":s.strict,"schema":s.schema}});
         }
-        decode_chat(&self.post(CHAT, &body).await?)
+        decode_chat(&self.post(CHAT, &body).await?, &model)
     }
 
     async fn vectors(
@@ -230,7 +232,7 @@ fn ordered<T>(count: usize, rows: impl Iterator<Item = (usize, T)>) -> Result<Ve
         .map(|item| item.ok_or_else(invalid))
         .collect()
 }
-fn decode_chat(bytes: &[u8]) -> Result<(String, Usage), ModelError> {
+fn decode_chat(bytes: &[u8], model: &str) -> Result<(String, Usage), ModelError> {
     #[derive(Deserialize)]
     struct Response {
         choices: Vec<Choice>,
@@ -250,7 +252,7 @@ fn decode_chat(bytes: &[u8]) -> Result<(String, Usage), ModelError> {
     if choice.finish_reason != "stop" || choice.message.content.trim().is_empty() {
         return Err(invalid());
     }
-    Ok((choice.message.content, r.usage.usage(NVIDIA_CHAT)))
+    Ok((choice.message.content, r.usage.usage(model)))
 }
 
 impl LanguageModel for Nvidia {
@@ -300,7 +302,7 @@ impl LanguageModel for Nvidia {
             Ok(catalog
                 .data
                 .into_iter()
-                .filter(|v| matches!(v.id.as_str(), NVIDIA_CHAT | NVIDIA_EMBED))
+                .filter(|v| matches!(v.id.as_str(), NVIDIA_CHAT | NVIDIA_SUPER | NVIDIA_EMBED))
                 .map(|v| ModelInfo { id: v.id })
                 .collect())
         })
@@ -361,9 +363,12 @@ mod tests {
     #[test]
     fn ignores_reasoning_and_rejects_incomplete_chat() -> Result<(), ModelError> {
         let mut r = json!({"choices":[{"finish_reason":"stop","message":{"content":"result","reasoning":"private"}}],"usage":{"prompt_tokens":4,"completion_tokens":2}});
-        assert_eq!(decode_chat(r.to_string().as_bytes())?.0, "result");
+        assert_eq!(
+            decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT)?.0,
+            "result"
+        );
         r["choices"][0]["finish_reason"] = json!("length");
-        assert!(decode_chat(r.to_string().as_bytes()).is_err());
+        assert!(decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT).is_err());
         Ok(())
     }
     #[tokio::test]

@@ -111,7 +111,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                 </p>
             })}
             {if nvidia {
-                view!{<p>"Reader and reviewer · Nemotron 3 Ultra"</p><p>"Nemotron 3.5 Embed 8B (512 dimensions) · Rerank 8B"</p>
+                view!{<p>"Reader and reviewer · "{initial.models.nvidia_model.id()}</p><p>"Nemotron 3.5 Embed 8B (512 dimensions) · Rerank 8B"</p>
                 <p>"NVIDIA receives text for indexing and answering. Configure prices in paper-graph.toml for spending estimates."</p>}.into_any()
             }else if local_port.is_some() {
                 let retrieval = local_embedding.map_or_else(

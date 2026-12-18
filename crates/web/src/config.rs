@@ -28,7 +28,7 @@ port = 7878 # The HTTP server listens on 127.0.0.1.
 
 [models]
 provider = "nvidia" # NVIDIA_API_KEY. Use "llama_cpp" to keep documents local.
-# NVIDIA uses Nemotron 3 Ultra and Nemotron 3.5 Embed and Rerank 8B.
+nvidia_model = "super" # Or "ultra" for Nemotron 3 Ultra. Both use Nemotron 3.5 Embed and Rerank 8B.
 # The answer, utility and embedding aliases below apply only to "openai".
 local_port = 8080
 local_model = "qwen2.5-7b-instruct-q4-k-m"
@@ -243,25 +243,19 @@ fn read_or_create_config(path: &Path) -> Result<String, ConfigError> {
         result => return result.map_err(|source| io_error(path, source)),
     }
 
-    let mut file = match File::create_new(path) {
-        Ok(file) => file,
-        // Another startup already created the file.
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            return read_config(path).map_err(|source| io_error(path, source));
+    // An empty document selects the legacy provider. Publish only the complete
+    // template, without replacing a file created by another startup.
+    let parent = path.parent().ok_or(ConfigError::NoDataDir)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| io_error(path, e))?;
+    file.write_all(DEFAULT_CONFIG.as_bytes())
+        .map_err(|e| io_error(path, e))?;
+    match file.persist_noclobber(path) {
+        Ok(_) => Ok(DEFAULT_CONFIG.to_owned()),
+        Err(e) if e.error.kind() == ErrorKind::AlreadyExists => {
+            read_config(path).map_err(|source| io_error(path, source))
         }
-        Err(source) => return Err(io_error(path, source)),
-    };
-
-    // A concurrent reader either sees the complete file or an empty document (also defaults)
-    // if it acquires the lock before the creator starts writing.
-    if let Err(source) = file
-        .lock()
-        .and_then(|()| file.write_all(DEFAULT_CONFIG.as_bytes()))
-    {
-        let _ = fs::remove_file(path);
-        return Err(io_error(path, source));
+        Err(e) => Err(io_error(path, e.error)),
     }
-    Ok(DEFAULT_CONFIG.to_owned())
 }
 
 fn read_config(path: &Path) -> io::Result<String> {
@@ -437,7 +431,24 @@ mod tests {
     fn fresh_settings() -> Settings {
         let mut s = Settings::default();
         s.models.provider = domain::settings::ModelProvider::Nvidia;
+        s.models.nvidia_model = domain::settings::NvidiaModel::Super;
         s
+    }
+
+    #[test]
+    fn nvidia_super_drives_every_language_role() -> Result<(), Box<dyn std::error::Error>> {
+        let s: Settings = toml::from_str("[models]\nprovider='nvidia'\nnvidia_model='super'")?;
+        assert_eq!(s.models.answer(), domain::settings::NVIDIA_SUPER);
+        assert_eq!(s.models.utility(), s.models.answer());
+        assert_eq!(
+            s.models.local_vector_model(),
+            Some(domain::settings::NVIDIA_EMBED)
+        );
+        assert!(
+            toml::from_str::<Settings>("[models]\nprovider='nvidia'\nnvidia_model='invalid'")
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

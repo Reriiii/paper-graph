@@ -13,6 +13,10 @@ pub(crate) fn paid_status(version: RwSignal<usize>) -> Resource<BannerStatus> {
             let settings = settings.ok();
             let usage = usage.ok();
             BannerStatus {
+                nvidia_model: settings
+                    .as_ref()
+                    .filter(|s| s.models.is_nvidia())
+                    .map(|s| s.models.nvidia_model),
                 nvidia_key_configured: settings
                     .as_ref()
                     .filter(|s| s.models.is_nvidia())
@@ -44,6 +48,7 @@ pub(crate) fn PaidStatus(version: RwSignal<usize>) -> impl IntoView {
 /// The known state of paid features, with an unknown status by default.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct BannerStatus {
+    pub nvidia_model: Option<domain::settings::NvidiaModel>,
     pub nvidia_key_configured: Option<bool>,
     /// Model displayed in Ask when this workspace generates locally.
     pub local_model: Option<String>,

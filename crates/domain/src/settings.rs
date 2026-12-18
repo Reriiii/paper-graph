@@ -286,6 +286,7 @@ impl Default for ServerSettings {
 
 /// Hosted models used together by the NVIDIA provider.
 pub const NVIDIA_CHAT: &str = "nvidia/nemotron-3-ultra-550b-a55b";
+pub const NVIDIA_SUPER: &str = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 pub const NVIDIA_EMBED: &str = "nvidia/nemotron-3.5-embed-8b";
 pub const NVIDIA_RERANK: &str = "nvidia/nemotron-3.5-rerank-8b";
 
@@ -303,12 +304,30 @@ pub enum ModelProvider {
     LlamaCpp,
 }
 
+/// Shared by answer generation, review and utility calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NvidiaModel {
+    #[default]
+    Ultra,
+    Super,
+}
+impl NvidiaModel {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Ultra => NVIDIA_CHAT,
+            Self::Super => NVIDIA_SUPER,
+        }
+    }
+}
+
 /// Model names and embedding dimensions.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ModelSettings {
     /// Active backend. All providers retain their own configuration.
     pub provider: ModelProvider,
+    pub nvidia_model: NvidiaModel,
     /// Loopback port for llama.cpp.
     pub local_port: NonZeroU16,
     /// llama.cpp alias used for both answer and utility generation.
@@ -337,6 +356,7 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             provider: ModelProvider::default(),
+            nvidia_model: NvidiaModel::default(),
             local_port: NonZeroU16::MIN.saturating_add(8079),
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             local_embedding_port: None,
@@ -373,7 +393,7 @@ impl ModelSettings {
     /// Model sent for the next answer.
     pub fn answer(&self) -> &str {
         if self.is_nvidia() {
-            NVIDIA_CHAT
+            self.nvidia_model.id()
         } else if self.is_local() {
             &self.local_model
         } else {
@@ -384,7 +404,7 @@ impl ModelSettings {
     /// Model sent for the next utility request.
     pub fn utility(&self) -> &str {
         if self.is_nvidia() {
-            NVIDIA_CHAT
+            self.nvidia_model.id()
         } else if self.is_local() {
             &self.local_model
         } else {
@@ -529,6 +549,7 @@ mod tests {
             "server": {"port": 7878},
             "models": {
                 "provider": "openai",
+                "nvidia_model": "ultra",
                 "local_port": 8080,
                 "local_model": "qwen2.5-7b-instruct-q4-k-m",
                 "local_embedding_model": "qwen3-embedding-0.6b-q8",
