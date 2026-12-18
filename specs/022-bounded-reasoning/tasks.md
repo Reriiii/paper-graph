@@ -30,6 +30,11 @@
 - [x] T011 [US5] Cover altered and truncated fragments in crates/notebook/src/validate.rs.
 - [x] T012 [US5] Verify complete spans in crates/notebook/src/validate/quantity.rs.
 
+## US6 — Direct role checks and analysis evidence
+
+- [x] T014 [US6] Exercise unrelated names and exact role quotes in fixtures/grounding/answer-scope and validate them in crates/notebook/src/validate/scope.rs.
+- [x] T015 [US4] Exclude image placeholders from broad analysis in crates/notebook/src/ask.rs and test mixed selections.
+
 ## Acceptance
 
 - [ ] T013 Run offline and integration checks and record outcomes in specs/022-bounded-reasoning/results.md.

@@ -294,6 +294,11 @@ async fn grounding_explains_unsearchable_scans_before_generation() -> Result<(),
         RetrievalConfig::default(),
     );
     assert!(retriever.image_only(corpus.topic, &[paper]).await?);
+    let overview = service
+        .analysis_passages(corpus.topic, &[], "general overview")
+        .await?;
+    assert!(!overview.is_empty());
+    assert!(overview.iter().all(|hit| hit.paper_id != paper));
     let foreign = TopicRepo::new(corpus.db.clone())
         .create(TopicName::new("Foreign")?, None)
         .await?;

@@ -293,12 +293,11 @@ impl AskService {
             if paper.status != PaperStatus::Ready {
                 continue;
             }
-            let Some(p) = passages
-                .for_paper(id)
-                .await?
-                .into_iter()
-                .find(|p| !p.is_reference)
-            else {
+            let Some(p) = passages.for_paper(id).await?.into_iter().find(|p| {
+                !p.is_reference
+                    && p.section.as_deref() != Some(domain::dto::IMAGE_REGION_SECTION)
+                    && !p.text.trim().is_empty()
+            }) else {
                 continue;
             };
             chosen.push(RetrievedPassage {
