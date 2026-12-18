@@ -128,3 +128,9 @@ naming an example after the proposed number has failed validation.
 
 A separately titled action can end at a sibling heading for the same
 object. Missing spaces after ordinals must not cause silent undercounts.
+
+### US13 — Concurrent chat page requests (P1)
+
+Concurrent page loads for the same topic on one local server must
+finish and include the composer. Check completion independently of
+parallel test runtimes.

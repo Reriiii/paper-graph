@@ -54,3 +54,4 @@ US1 precedes general publication. US3 builds on US2. US4 can be checked independ
 - [x] T024 [US11] Require numerical evidence and bounded generation in crates/notebook/src/compare.rs.
 - [x] T025 [US12] Verify numbered procedures across adjacent passages in crates/notebook/src/collection.rs and crates/notebook/src/procedure.rs.
 - [x] T026 [US12] Verify separate headings and compact ordinals in crates/notebook/src/procedure.rs.
+- [x] T027 [US13] Exercise concurrent chat renders on one runtime in crates/web/tests/ask.rs.

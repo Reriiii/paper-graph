@@ -93,3 +93,14 @@ Extend US12 for headings on their own line. Recognize gerund requests
 and sibling headings with an identical object. Check every ordinal,
 including adjacent punctuation, and cite a literal excerpt for each.
 Refuse malformed steps, gaps and unknown boundaries. No new dependencies.
+
+For US13 send concurrent GETs through one guarded in-process router
+on a shared multithread Tokio runtime. Bound the offline check, verify all
+response bodies and repeat the test in isolation and with the chat suite.
+Keep model and storage dependencies unchanged.
+
+The parallel chat suite reproduced stalls while independent Tokio runtimes
+rendered pages in one process. Isolate page rendering between those test
+apps with a test-only async lock. Include router construction by other tests
+in the shared side of the lock. Keep concurrency within a single app
+and all stream-only tests. Repeat both modes. Do not change server locking.
