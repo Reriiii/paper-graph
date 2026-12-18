@@ -24,6 +24,14 @@ require live citations. Bound untrusted input and parameterize scoped queries.
 Use offline fixtures, stub inference and negative controls. Keep the current
 dependency direction, with private reasoning types in notebook.
 
+## Result spans
+
+In crates/notebook/src/validate/quantity.rs allow a literal multi-value
+fragment as a selection hint. Verify its unique enclosing sentence with
+the existing citation, boundary and question scope checks. Compare all
+80 archived responses to the pre-change replay. The previous constitution
+assessment applies with the same Rust and fixture boundaries.
+
 ## Validation
 
 Run the failure cases before each fix, then the notebook and workspace

@@ -30,6 +30,12 @@ When a selected scan has images but no searchable passage, tell the reader
 which capability is missing or how to request a supported visual check.
 Never claim that the requested fact does not exist.
 
+### US5 — Recover a fully quoted result (P2)
+
+A reader asks about several measurements reported together. If a short answer
+copies a unique, labelled multi-value result, return its complete source
+sentence with a citation. Reject partial, negated, ambiguous or altered results.
+
 ## Requirements
 
 - FR1. Revalidate current sources before emitting answer text, including analyses.
@@ -40,6 +46,9 @@ Never claim that the requested fact does not exist.
 - FR5. Preserve topic, paper and citation boundaries and avoid new cloud access.
 - FR6. Preserve existing grounded prose, visual checks and count calculations.
   Do not infer an exhaustive answer from a ranked subset.
+
+- FR7. Recover only exact numeric spans with the requested qualifiers and
+  evidence markers. Never publish a reconstructed paraphrase.
 
 ## Edge cases and assumptions
 

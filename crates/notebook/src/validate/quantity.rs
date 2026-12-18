@@ -51,7 +51,8 @@ impl AnswerSources<'_> {
             find_sentence(question, token, &source.text)?
         } else {
             answer_label(first)?;
-            find_sentence(question, prose, &source.text)?
+            find_sentence(question, prose, &source.text)
+                .or_else(|| result_sentence(question, prose, &source.text))?
         };
         Some(format!("> {quote} [{marker}]"))
     }
@@ -134,6 +135,100 @@ fn anchors(text: &str) -> impl Iterator<Item = &str> {
                     | "percent"
             )
     })
+}
+
+// A reader may copy the right-hand side of a result verbatim, including
+// several labelled values. Restore the subject and relation from the source.
+// This path cannot infer a calculation, reorder fields or splice two clauses.
+fn result_sentence<'a>(question: &str, fragment: &str, source: &'a str) -> Option<&'a str> {
+    let question = question.trim().to_ascii_lowercase();
+    if !question.starts_with("what ")
+        || question.contains(['<', '>', '=', '+', '/'])
+        || question.contains("percent") && !fragment.contains('%')
+        || fragment.contains(". ")
+        || fragment.contains(['!', '?', ';'])
+        || source.len() > 32_768
+        || fragment.len() > 280
+        || !fragment.starts_with(|c: char| c.is_ascii_digit())
+        || !fragment.chars().any(char::is_alphabetic)
+        || fragment
+            .split_whitespace()
+            .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+            .count()
+            < 2
+    {
+        return None;
+    }
+    let (prefix, after) = source.split_once(fragment)?;
+    if after.contains(fragment) || !after.starts_with('.') {
+        return None;
+    }
+    let (period, tail) = after.split_at_checked(1)?;
+    if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let subject = prefix
+        .rsplit_once(['.', '!', '?', '\n'])
+        .map_or(prefix, |(_, part)| part)
+        .trim_start();
+    if ![" is ", " was ", " are ", " were "]
+        .iter()
+        .any(|verb| subject.ends_with(verb))
+        || !subject.starts_with(char::is_uppercase)
+        || subject.contains([':', ';', '|'])
+    {
+        return None;
+    }
+    let start = prefix.len().checked_sub(subject.len())?;
+    let end = prefix
+        .len()
+        .checked_add(fragment.len())?
+        .checked_add(period.len())?;
+    let sentence = source.get(start..end)?;
+    if sentence.len() > 300 || sentence.contains(['[', ']', '<', '>', '`', '|', '\n']) {
+        return None;
+    }
+    let lower = sentence.to_ascii_lowercase();
+    let words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .collect::<Vec<_>>();
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "not"
+                | "no"
+                | "neither"
+                | "never"
+                | "except"
+                | "without"
+                | "incorrect"
+                | "hypothetical"
+        )
+    }) {
+        return None;
+    }
+    // Require the requested measure in the subject itself. A coincidental
+    // match in a dataset label or the numeric part is insufficient.
+    let heading = subject.to_ascii_lowercase();
+    let measure = anchors(&question).next()?;
+    if !heading
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == measure)
+    {
+        return None;
+    }
+    for word in anchors(&question) {
+        if matches!(
+            word,
+            "and" | "between" | "system" | "previous" | "ones" | "outperformed"
+        ) {
+            continue;
+        }
+        if !words.contains(&word) {
+            return None;
+        }
+    }
+    Some(sentence)
 }
 
 fn find_sentence<'a>(question: &str, prose: &str, source: &'a str) -> Option<&'a str> {

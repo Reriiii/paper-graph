@@ -849,6 +849,79 @@ mod tests {
     }
 
     #[test]
+    fn grounding_restores_the_complete_sentence_for_a_unique_result_span()
+    -> Result<(), domain::error::AppError> {
+        let result = "7.5/6.1 (accuracy/recall) on Forest and 4.2/5.4 on Lake";
+        let sentence = format!("The margin between Cedar and Maple was {result}.");
+        let reply = format!("Answer: {result} [S1]");
+        let check = |text: &str, question: &str, draft: &str| {
+            let hits = [RetrievedPassage {
+                passage_id: PassageId::new(4),
+                paper_id: PaperId::new(1),
+                paper_title: "Results".into(),
+                year: None,
+                page_start: 3,
+                page_end: 3,
+                section: None,
+                text: text.into(),
+                char_start: 0,
+                char_end: 300,
+                score: 1.0,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            }];
+            AnswerSources::new(&hits).validate_chat(draft, false, 1, None, Some(question))
+        };
+        let question = "What was the margin between Cedar and Maple?";
+        let (answer, _) = check(
+            &format!("Study results. {sentence} Further notes."),
+            question,
+            &reply,
+        )?;
+        assert_eq!(answer.text, format!("> {sentence} [S1]"));
+        assert_eq!(answer.citations.first().map(|c| &c.quote), Some(&sentence));
+        for (text, q, draft) in [
+            (
+                sentence.clone(),
+                "What was the margin between Cedar and Pine?",
+                reply.clone(),
+            ),
+            (format!("{sentence} {sentence}"), question, reply.clone()),
+            (
+                sentence.replace("was ", "was not "),
+                question,
+                reply.clone(),
+            ),
+            (sentence.replace("was ", "was 1"), question, reply.clone()),
+            (
+                sentence.clone(),
+                "What percentage margin between Cedar and Maple?",
+                reply.clone(),
+            ),
+            (sentence.clone(), question, reply.replace("4.2", "2.4")),
+            (sentence.clone(), question, reply.replace("S1", "S3")),
+            (
+                sentence.clone(),
+                question,
+                reply.replace(" on Forest and 4.2/5.4 on Lake", ""),
+            ),
+            (
+                sentence.clone(),
+                question,
+                reply.replace("7.5/6.1 (accuracy/recall) on Forest and ", ""),
+            ),
+        ] {
+            assert_eq!(
+                check(&text, q, &draft)?.0.outcome,
+                Outcome::NotFound,
+                "{q} {draft}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn grounding_quantity_recovery() -> Result<(), domain::error::AppError> {
         let text = include_str!("../../../fixtures/grounding/quantity/sources/survey.md");
         let hits = [RetrievedPassage {

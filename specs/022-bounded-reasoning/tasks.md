@@ -25,8 +25,13 @@
 - [x] T009 [US4] Exercise scan-only and mixed selections in crates/notebook/tests/grounding.rs.
 - [x] T010 [US4] Detect unsearchable scans in crates/search/src/hybrid.rs and surface the limitation in crates/notebook/src/ask.rs.
 
+## US5 — Literal results
+
+- [x] T011 [US5] Cover altered and truncated fragments in crates/notebook/src/validate.rs.
+- [x] T012 [US5] Verify complete spans in crates/notebook/src/validate/quantity.rs.
+
 ## Acceptance
 
-- [ ] T011 Run offline and integration checks and record outcomes in specs/022-bounded-reasoning/results.md.
+- [ ] T013 Run offline and integration checks and record outcomes in specs/022-bounded-reasoning/results.md.
 
 US1 precedes general publication. US3 builds on US2. US4 can be checked independently.
