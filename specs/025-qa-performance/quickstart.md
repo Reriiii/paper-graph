@@ -54,6 +54,7 @@ $mode = 'profile'
 | `both` | Direct reader and verdict |
 | `adaptive` | One direct synthesis and support check on an explicit, complete scope. On abstention, malformed output or insufficient support, start a fresh standard investigation. |
 | `adaptive2` | Check responsiveness, completeness, support and contradictions separately. On rejection, pass a bounded gap and the cited excerpt IDs to the full reader. |
+| `adaptive2-repair` | Isolated variant of v2. Permit one additional synthesis if a final draft fails citation validation. Keep its checkpoint separate. |
 
 Direct roles request `enable_thinking=false`. Standard roles keep
 provider defaults. Each attempt has up to 300 seconds within the session

@@ -121,4 +121,4 @@ the non-SSR binary occupied the shared path. SSR Clippy, WASM hydration
 checks and cargo audit also passed. Run gates sequentially in a shared
 target directory.
 
-[Reproduction and timing definitions](quickstart.md)
+[Reproduction and timing definitions](quickstart.md) · [Adaptive v2 on both cohorts](adaptive2.md)
