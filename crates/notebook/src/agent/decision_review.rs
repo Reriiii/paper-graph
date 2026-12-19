@@ -65,6 +65,10 @@ pub(super) async fn assess(
     proposal: &Proposal,
     quick: bool,
 ) -> Route {
+    // A legacy benchmark scorer must never bypass a witness or routed review.
+    if options.adaptive == super::AdaptiveMode::Witness || options.lookup.is_some() {
+        return Route::DeepReview;
+    }
     let Some(model) = &options.decision_reviewer else {
         return Route::DeepReview;
     };

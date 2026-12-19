@@ -81,6 +81,15 @@ impl Cache {
             Ok(_) | Err(ModelError::InvalidResponse { .. }) => {
                 json!({"unavailable":"invalid_witness"})
             }
+            // This second reading is optional. The normal generative audit
+            // still has to succeed, even when the provider throttles this call.
+            Err(
+                ModelError::RateLimited { .. }
+                | ModelError::Unavailable { .. }
+                | ModelError::Timeout,
+            ) => {
+                json!({"unavailable":"provider_error"})
+            }
             Err(error) => return Err(error),
         };
         diagnostics::replay(|| json!({"stage":"blind_read","reading":value}));

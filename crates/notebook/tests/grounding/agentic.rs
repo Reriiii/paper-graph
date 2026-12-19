@@ -195,10 +195,15 @@ async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(),
 #[tokio::test]
 async fn grounding_witness_never_sees_the_draft_or_trusts_foreign_ids() -> Result<(), Box<dyn Error>>
 {
-    for foreign in [false, true] {
-        let script=StubLanguageModel::new()
-            .with_json(json!({"answer":"unsupported draft","ids":[1],"needs_check":true}))
-            .with_json(json!({"subject":"Cedar","relation":"first survey","finding":"untrusted alternative","ids":[if foreign{999}else{1}],"gap":""}))
+    for (foreign, throttled) in [(false, false), (true, false), (false, true)] {
+        let script = StubLanguageModel::new()
+            .with_json(json!({"answer":"unsupported draft","ids":[1],"needs_check":true}));
+        let script = if throttled {
+            script.with_error(llm::traits::ModelError::RateLimited { retry_after: None })
+        } else {
+            script.with_json(json!({"subject":"Cedar","relation":"first survey","finding":"untrusted alternative","ids":[if foreign{999}else{1}],"gap":""}))
+        };
+        let script = script
             .with_json(json!({"responsive":false,"supported":false,"complete":false,"contradicted":true,"gap":"verify subject"}))
             .with_json(json!({"action":"answer","value":"106","ids":[1]}))
             .with_json(json!({"verdict":"publish","gap":""}));
@@ -214,6 +219,7 @@ async fn grounding_witness_never_sees_the_draft_or_trusts_foreign_ids() -> Resul
             vec![corpus.paper_ids["origin.md"]],
             AgentOptions {
                 adaptive: notebook::agent::AdaptiveMode::Witness,
+                decision_reviewer: Some(Arc::new(FixtureScorer("approve"))),
                 ..options()
             },
             &tx,
@@ -237,7 +243,11 @@ async fn grounding_witness_never_sees_the_draft_or_trusts_foreign_ids() -> Resul
                     }
                 }
                 Some("quick_support") => {
-                    assert_eq!(data.contains("untrusted alternative"), !foreign);
+                    assert_eq!(
+                        data.contains("untrusted alternative"),
+                        !foreign && !throttled
+                    );
+                    assert_eq!(data.contains("provider_error"), throttled);
                     assert_eq!(data.contains("invalid_witness"), foreign);
                 }
                 _ => {}

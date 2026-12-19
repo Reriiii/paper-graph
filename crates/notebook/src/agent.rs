@@ -340,13 +340,23 @@ impl AskService {
         if independent {
             check.push_str(witness::CHECK);
         }
-        let req = request(topic, review_name, &check, &data);
-        if !reviewer.fits_prompt(&req).await {
+        let req = loop {
+            let req = request(topic, review_name, &check, &data);
+            if reviewer.fits_prompt(&req).await {
+                break req;
+            }
+            if data
+                .as_object_mut()
+                .and_then(|fields| fields.remove("independent_read"))
+                .is_some()
+            {
+                continue;
+            }
             if quick {
                 return Ok(None);
             }
             return Err(failed("Final review cannot fit the evidence."));
-        }
+        };
         match decision_review::assess(options, question, visible, &proposal, audited).await {
             decision_review::Route::Approve => {
                 (options.progress)("decision approved");
@@ -904,6 +914,13 @@ impl AskService {
                 if reviewer.fits_prompt(&review).await {
                     break review;
                 }
+                if data
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove("independent_read"))
+                    .is_some()
+                {
+                    continue;
+                }
                 let Some(items) = data.get_mut("evidence").and_then(Value::as_array_mut) else {
                     return Err(failed("Invalid review request."));
                 };
@@ -921,9 +938,6 @@ impl AskService {
                     return Err(failed("Reviewer context cannot fit the original evidence."));
                 }
                 items.remove(index);
-                if let Some(fields) = data.as_object_mut() {
-                    fields.remove("independent_read");
-                }
             };
             let verdict = match generate_typed::<Verdict>(reviewer, review, schema(true)).await {
                 Ok(response) => response.value,
