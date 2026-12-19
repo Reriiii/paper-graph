@@ -65,9 +65,122 @@ fn options() -> AgentOptions {
     AgentOptions {
         deadline: Instant::now() + Duration::from_secs(10),
         reviewer: None,
+        decision_reviewer: None,
         adaptive: notebook::agent::AdaptiveMode::Off,
         progress: |_| {},
     }
+}
+
+struct FixtureScorer(&'static str);
+
+impl llm::nvidia::decision::DecisionScorer for FixtureScorer {
+    fn score(
+        &self,
+        state: String,
+        rubric: llm::nvidia::decision::Rubric,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<llm::nvidia::decision::Probabilities, llm::traits::ModelError>,
+    > {
+        Box::pin(async move {
+            assert_eq!(rubric.len(), 4);
+            assert!(state.contains("Cedar"));
+            assert!(state.contains("cited_evidence"));
+            assert!(!state.contains("invalid citation"));
+            if self.0 == "offline" {
+                return Err(llm::traits::ModelError::Timeout);
+            }
+            let conflict = state.contains("wrong answer");
+            let support = if self.0 == "uncertain" { 0.72 } else { 0.99 };
+            Ok([
+                ("responsive".into(), 0.99),
+                ("complete".into(), 0.99),
+                ("supported".into(), support),
+                ("contradicted".into(), if conflict { 0.98 } else { 0.01 }),
+            ]
+            .into())
+        })
+    }
+}
+
+#[tokio::test]
+async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(), Box<dyn Error>> {
+    for case in [
+        "approve",
+        "conflict",
+        "uncertain",
+        "offline",
+        "invalid",
+        "abstain",
+        "partial",
+    ] {
+        let mut expected = vec!["quick_synthesis"];
+        let draft = match case {
+            "conflict" => json!({"answer":"wrong answer","ids":[1]}),
+            "invalid" => json!({"answer":"invalid citation","ids":[999]}),
+            "abstain" | "partial" => json!({"answer":"","ids":[]}),
+            _ => json!({"answer":"106","ids":[1]}),
+        };
+        let mut script = StubLanguageModel::new().with_json(draft);
+        match case {
+            "uncertain" | "offline" => {
+                expected.push("quick_support");
+                script = script.with_json(json!({"responsive":true,"complete":true,
+                    "supported":true,"contradicted":false,"gap":""}));
+            }
+            "abstain" | "partial" => {
+                expected.extend(["decision", "review", "decision"]);
+                script = script
+                    .with_json(if case == "abstain" {
+                        json!({"action":case,"value":"","ids":[]})
+                    } else {
+                        json!({"action":case,"value":"106","ids":[1]})
+                    })
+                    .with_json(json!({"verdict":"revise","gap":"Check totals"}))
+                    .with_json(json!({"action":"answer","value":"106","ids":[1]}));
+            }
+            "conflict" | "invalid" => {
+                expected.push("decision");
+                script = script.with_json(json!({"action":"answer","value":"106","ids":[1]}));
+            }
+            _ => {}
+        }
+        let reader = Arc::new(script);
+        let (mut service, corpus, _) = setup(reader.clone()).await?;
+        let models = &mut Arc::make_mut(&mut service.settings).models;
+        models.provider = domain::settings::ModelProvider::Nvidia;
+        models.nvidia_model = domain::settings::NvidiaModel::Super;
+        let (tx, mut rx) = mpsc::channel(10);
+        service
+            .run_agentic(
+                corpus.topic,
+                "How many Cedar templates were in the first survey?".into(),
+                vec![corpus.paper_ids["origin.md"]],
+                AgentOptions {
+                    adaptive: notebook::agent::AdaptiveMode::Audited,
+                    decision_reviewer: Some(Arc::new(FixtureScorer(case))),
+                    ..options()
+                },
+                &tx,
+            )
+            .await
+            .map_err(|error| format!("{case}: {error:?}"))?;
+        assert_eq!(
+            reader
+                .requests()
+                .iter()
+                .filter_map(|c| c.schema.as_ref().map(|s| s.name.as_str()))
+                .collect::<Vec<_>>(),
+            expected,
+            "{case}"
+        );
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Delta {text} if text=="106 [S1]"));
+        assert!(
+            matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::Answered, citations,..} if citations.len()==1)
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

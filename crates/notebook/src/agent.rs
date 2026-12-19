@@ -1,4 +1,5 @@
 //! Opt-in, single-turn evidence search with model review.
+mod decision_review;
 pub mod diagnostics;
 mod evidence;
 mod recovery;
@@ -44,6 +45,8 @@ pub struct AgentOptions {
     /// Optional independently configured reviewer and its model name.
     /// Use the same billing and privacy boundary as the reader.
     pub reviewer: Option<(Arc<dyn LanguageModel>, String)>,
+    /// Explicit public benchmark only. Keep the normal generative reviewer for escalation.
+    pub decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
     /// Receives stage names only, for notebook progress reporting.
     pub progress: fn(&'static str),
 }
@@ -314,6 +317,21 @@ impl AskService {
                 return Ok(None);
             }
             return Err(failed("Final review cannot fit the evidence."));
+        }
+        match decision_review::assess(options, question, visible, &proposal, audited).await {
+            decision_review::Route::Approve => {
+                (options.progress)("decision approved");
+                return Ok(Some(proposal.answer));
+            }
+            decision_review::Route::Investigate => {
+                (options.progress)("decision requested investigation");
+                if let Some(feedback) = handoff {
+                    *feedback = json!({"recheck_ids":proposal.proof,
+                        "unverified_gap":"Recheck completeness, citation support and conflicting evidence independently."}).to_string();
+                }
+                return Ok(None);
+            }
+            decision_review::Route::DeepReview => {}
         }
         if let Some(feedback) = handoff.filter(|_| audited) {
             let verdict = match generate_typed::<Audit>(reviewer, req, audit_schema()).await {
@@ -785,6 +803,13 @@ impl AskService {
                 "cited_ids":proposal.proof,"program":if step.action=="calculate"{step.value.as_str()}else{""}});
             self.check_budget().await?;
             progress("review");
+            if matches!(step.action.as_str(), "answer" | "calculate")
+                && decision_review::assess(options, question, &visible, &proposal, false).await
+                    == decision_review::Route::Approve
+            {
+                progress("decision approved");
+                return Ok(proposal.answer);
+            }
             let review = loop {
                 let review = request(topic, review_name, REVIEW, &data);
                 if reviewer.fits_prompt(&review).await {

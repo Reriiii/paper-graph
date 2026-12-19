@@ -43,6 +43,11 @@ use tokio::sync::mpsc;
 
 type RunError = Box<dyn Error + Send + Sync>;
 
+struct Experiment {
+    adaptive: AdaptiveMode,
+    decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
+}
+
 #[derive(Deserialize)]
 struct Article {
     title: String,
@@ -147,7 +152,7 @@ async fn run_paper(
     article: Article,
     output: &mut fs::File,
     deadline: Instant,
-    experiment: Option<AdaptiveMode>,
+    experiment: Option<Experiment>,
 ) -> Result<usize, RunError> {
     let papers = PaperRepo::new(service.db.clone());
     let passages = PassageRepo::new(service.db.clone());
@@ -243,7 +248,10 @@ async fn run_paper(
                     deadline
                 },
                 reviewer: None,
-                adaptive: experiment.unwrap_or_default(),
+                decision_reviewer: experiment
+                    .as_ref()
+                    .and_then(|e| e.decision_reviewer.clone()),
+                adaptive: experiment.as_ref().map(|e| e.adaptive).unwrap_or_default(),
                 progress: |stage| eprintln!("  {stage}"),
             };
             let (run, (raw_answer, finished, first_visible_ms)) = tokio::join!(
@@ -375,6 +383,7 @@ async fn main() -> Result<(), RunError> {
         .ok_or("invalid deadline")?;
     let mut mode = args.next();
     let variant = match mode.as_deref() {
+        Some("decision-review") => Some(("decision-review", SuperMode::Audited)),
         Some("recovery") => Some(("recovery", SuperMode::Audited)),
         Some("recovery-vision") => Some(("recovery-vision", SuperMode::Audited)),
         Some("profile") => Some(("profile", SuperMode::Standard)),
@@ -399,7 +408,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery or recovery-vision".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision or decision-review".into(),
             );
         }
     };
@@ -418,7 +427,11 @@ async fn main() -> Result<(), RunError> {
         .as_ref()
         .map_or_else(String::new, |id| format!("-{id}"));
     let path = if let Some((label, _)) = variant {
-        let dir = PathBuf::from("data/benchmarks/026-eval");
+        let dir = PathBuf::from(if label == "decision-review" {
+            "data/benchmarks/027-eval"
+        } else {
+            "data/benchmarks/026-eval"
+        });
         fs::create_dir_all(&dir)?;
         dir.join(format!("{label}-{offset}-{limit}{suffix}.jsonl"))
     } else if nvidia {
@@ -498,11 +511,15 @@ async fn main() -> Result<(), RunError> {
             None,
         )
         .await?;
+    let mut decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>> = None;
     let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) = if nvidia {
         let client = Arc::new(
             Nvidia::new(Some(&std::env::var("NVIDIA_API_KEY")?))?
                 .with_super_mode(variant.map(|(_, mode)| mode).unwrap_or_default()),
         );
+        if variant.is_some_and(|(label, _)| label == "decision-review") {
+            decision_reviewer = Some(client.clone());
+        }
         (client.clone(), client)
     } else {
         (
@@ -542,11 +559,14 @@ async fn main() -> Result<(), RunError> {
             article,
             &mut output,
             deadline,
-            variant.map(|(label, mode)| match mode {
-                SuperMode::Adaptive => AdaptiveMode::Original,
-                SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
-                SuperMode::Audited => AdaptiveMode::Audited,
-                _ => AdaptiveMode::Off,
+            variant.map(|(label, mode)| Experiment {
+                decision_reviewer: decision_reviewer.clone(),
+                adaptive: match mode {
+                    SuperMode::Adaptive => AdaptiveMode::Original,
+                    SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
+                    SuperMode::Audited => AdaptiveMode::Audited,
+                    _ => AdaptiveMode::Off,
+                },
             }),
         )
         .await
