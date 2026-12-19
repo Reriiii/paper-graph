@@ -205,6 +205,7 @@ impl Nvidia {
         let mut body = json!({"model":model,"messages":messages,"temperature":0,"max_tokens":8192});
         let stage = match format.as_ref().map(|s| s.name.as_str()) {
             Some("review") => "review",
+            Some("recovery") => "recovery",
             Some("decision") => "decision",
             Some("synthesis") => "synthesis",
             Some("support") => "support",

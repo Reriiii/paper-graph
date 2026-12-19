@@ -345,7 +345,8 @@ async fn grounding_agent_rejects_unrelated_answer_before_abstention() -> Result<
             .with_json(json!({"action":"answer","value":"A wood kiln","ids":[1]}))
             .with_json(json!({"verdict":"revise","gap":"No pottery evidence."}))
             .with_json(json!({"action":"abstain","value":"","ids":[]}))
-            .with_json(json!({"verdict":"abstain","gap":""})),
+            .with_json(json!({"verdict":"abstain","gap":"No kiln evidence."}))
+            .with_json(json!({"action":"exhausted","value":"missing_fact","ids":[]})),
     );
     let (service, corpus, cases) = setup(reader).await?;
     let case = cases
@@ -368,6 +369,95 @@ async fn grounding_agent_rejects_unrelated_answer_before_abstention() -> Result<
     assert!(
         matches!(rx.try_recv()?,AnswerEvent::Completed{outcome:Outcome::NotFound,citations,..} if citations.is_empty())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_recovery_rewrites_before_abstaining() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"abstain","value":"","ids":[]}))
+            .with_json(json!({"verdict":"abstain","gap":"Missing comparison population"}))
+            .with_json(
+                json!({"action":"reset","value":"Maple contributed additional templates","ids":[]}),
+            )
+            .with_json(json!({"action":"answer","value":"163","ids":[2]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (service, corpus, _) = setup(reader.clone()).await?;
+    let (tx, mut rx) = mpsc::channel(10);
+    service
+        .run_agentic(
+            corpus.topic,
+            "How many additional templates beyond Cedar?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await?;
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 5);
+    assert!(format!("{:?}", calls[2].request.input).contains("Missing comparison population"));
+    assert!(format!("{:?}", calls[3].request.input).contains("163 additional"));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Delta {text} if text=="163 [S1]"));
+    assert!(
+        matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::Answered,citations,..}
+        if citations.len()==1 && citations[0].quote.contains("Maple contributed"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_partial_requires_specific_review_and_survives_reload()
+-> Result<(), Box<dyn Error>> {
+    use domain::enums::AnswerFlag;
+    for accept in [true, false] {
+        let mut script = StubLanguageModel::new()
+            .with_json(json!({"action":"partial","value":"Cedar had 106 templates.","ids":[1]}));
+        if accept {
+            script = script.with_json(json!({"verdict":"partial","gap":"No Birch count"}));
+        } else {
+            script = script
+                .with_json(json!({"verdict":"publish","gap":""}))
+                .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                .with_json(json!({"verdict":"abstain","gap":"Missing counts"}))
+                .with_json(json!({"action":"exhausted","value":"missing_fact","ids":[]}));
+        }
+        let (service, corpus, _) = setup(Arc::new(script)).await?;
+        let (tx, mut rx) = mpsc::channel(10);
+        service
+            .run_agentic(
+                corpus.topic,
+                "How many Cedar and Birch templates?".into(),
+                vec![corpus.paper_ids["origin.md"]],
+                options(),
+                &tx,
+            )
+            .await?;
+        let AnswerEvent::Started {
+            conversation_id, ..
+        } = rx.try_recv()?
+        else {
+            return Err("missing start".into());
+        };
+        assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text.contains("106")==accept));
+        let AnswerEvent::Completed {
+            outcome,
+            flags,
+            citations,
+        } = rx.try_recv()?
+        else {
+            return Err("missing completion".into());
+        };
+        assert_eq!(outcome == Outcome::Answered, accept);
+        assert_eq!(flags.contains(&AnswerFlag::PartialAnswer), accept);
+        assert_eq!(citations.len(), usize::from(accept));
+        let saved = store::conversations::ConversationRepo::new(service.db)
+            .get(conversation_id)
+            .await?;
+        assert_eq!(saved.messages.last().ok_or("missing message")?.flags, flags);
+    }
     Ok(())
 }
 

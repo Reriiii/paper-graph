@@ -1099,6 +1099,7 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
             <p class="chat-speaker"><BrandMark/>"Paper Graph"</p>
             <CitedText text citations=message.citations/>
             {message.flags.into_iter().map(|flag|view!{<p class="answer-warning">{match flag{
+                AnswerFlag::PartialAnswer=>"Partial answer. Only the cited part could be verified.",
                 AnswerFlag::InvalidCitationsRemoved=>"Invalid citations were removed.",
                 AnswerFlag::HasUncitedParagraphs=>"Some paragraphs have no supporting citation."
             }}</p>}).collect_view()}

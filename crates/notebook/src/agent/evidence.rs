@@ -6,22 +6,23 @@ use search::hybrid::RetrievedPassage;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-pub(super) struct Excerpt<'a> {
+#[derive(Clone)]
+pub(super) struct Excerpt {
     pub id: usize,
-    row: &'a RetrievedPassage,
-    text: &'a str,
+    pub(super) row: std::sync::Arc<RetrievedPassage>,
+    text: String,
 }
 
-impl Excerpt<'_> {
+impl Excerpt {
     pub fn data(&self) -> Value {
         json!({"id":self.id,"paper":self.row.paper_id.get(),
-            "title":preview(self.row,String::new()).paper_title,
+            "title":preview(&self.row,String::new()).paper_title,
             "section":self.row.section.as_deref().unwrap_or_default().chars().take(100).collect::<String>(),
             "quote":self.text})
     }
 
     fn citation(&self, position: usize) -> CitationView {
-        let source = preview(self.row, format!("S{position}"));
+        let source = preview(&self.row, format!("S{position}"));
         CitationView {
             marker: source.marker,
             paper_id: Some(source.paper_id),
@@ -33,9 +34,10 @@ impl Excerpt<'_> {
     }
 }
 
-pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
+pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt> {
     let mut all = Vec::new();
     for row in rows {
+        let row = std::sync::Arc::new(row.clone());
         let mut rest = row.text.trim();
         while !rest.is_empty() {
             let end = rest.char_indices().nth(300).map_or(rest.len(), |(i, _)| i);
@@ -55,8 +57,8 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
             };
             all.push(Excerpt {
                 id: all.len() + 1,
-                row,
-                text,
+                row: row.clone(),
+                text: text.into(),
             });
             rest = tail.trim_start();
         }
@@ -64,25 +66,22 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
     all
 }
 
-pub(super) fn initial<'a>(
-    all: &'a [Excerpt<'a>],
-    hits: &[RetrievedPassage],
-) -> Vec<&'a Excerpt<'a>> {
+pub(super) fn initial(all: &[Excerpt], hits: &[RetrievedPassage]) -> Vec<Excerpt> {
     let mut rows = Vec::new();
     for hit in hits {
-        rows.extend(all.iter().filter(|s| s.row.passage_id == hit.passage_id));
+        rows.extend(
+            all.iter()
+                .filter(|s| s.row.passage_id == hit.passage_id)
+                .cloned(),
+        );
     }
     if rows.is_empty() {
-        rows.extend(all.iter());
+        rows.extend(all.iter().cloned());
     }
     rows
 }
 
-pub(super) fn grep<'a>(
-    all: &'a [Excerpt<'a>],
-    seen: &HashSet<usize>,
-    query: &str,
-) -> Vec<&'a Excerpt<'a>> {
+pub(super) fn grep(all: &[Excerpt], seen: &HashSet<usize>, query: &str) -> Vec<Excerpt> {
     let term = query.trim().to_lowercase();
     if term.is_empty() {
         return Vec::new();
@@ -96,6 +95,7 @@ pub(super) fn grep<'a>(
                         .as_ref()
                         .is_some_and(|label| label.to_lowercase().contains(&term)))
         })
+        .cloned()
         .collect()
 }
 
@@ -105,10 +105,7 @@ pub(super) struct Proposal {
     pub proof: Vec<usize>,
 }
 
-pub(super) fn propose(
-    action: &Decision,
-    visible: &[&Excerpt<'_>],
-) -> Result<Proposal, &'static str> {
+pub(super) fn propose(action: &Decision, visible: &[Excerpt]) -> Result<Proposal, &'static str> {
     let mut proof = action.ids.clone();
     let text = match action.action.as_str() {
         "abstain" => {
@@ -126,7 +123,9 @@ pub(super) fn propose(
                 )?
                 .to_string()
         }
-        "answer" if !action.value.trim().is_empty() && !action.value.contains("[S") => {
+        "answer" | "partial"
+            if action.value.chars().any(char::is_alphanumeric) && !action.value.contains("[S") =>
+        {
             action.value.trim().to_owned()
         }
         _ => {
@@ -164,7 +163,7 @@ pub(super) fn propose(
 // constants, loops or truncating division. Resolve provenance before use.
 fn calculate(
     program: &str,
-    visible: &[&Excerpt<'_>],
+    visible: &[Excerpt],
     ids: &[usize],
     proof: &mut Vec<usize>,
 ) -> Option<i64> {
