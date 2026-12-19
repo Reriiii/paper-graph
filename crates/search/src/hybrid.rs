@@ -576,7 +576,18 @@ pub(crate) async fn rerank_passages(
         topic_id: Some(topic),
     };
     let texts: Vec<_> = passages.iter().map(|p| p.text.as_str()).collect();
-    match embedder.rerank(&ctx, query, &texts).await {
+    // Reranking is optional. Drop slow requests while the fused candidates
+    // are still untouched, leaving the turn available to the reader.
+    let Ok(result) = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        embedder.rerank(&ctx, query, &texts),
+    )
+    .await
+    else {
+        tracing::warn!("NVIDIA rerank timed out, preserving hybrid order");
+        return false;
+    };
+    match result {
         Ok(result)
             if result.scores.len() == passages.len()
                 && result.scores.iter().all(|v| v.is_finite()) =>
@@ -612,7 +623,15 @@ pub(crate) async fn embed_query(
         dimensions: embedding::EMBEDDING_DIMS,
         inputs: vec![query.to_owned()],
     };
-    let mut response = embedder.embed_query(&request).await.ok()?;
+    let work = embedder.embed_query(&request);
+    let mut response = if model == domain::settings::NVIDIA_EMBED {
+        tokio::time::timeout(std::time::Duration::from_secs(8), work)
+            .await
+            .ok()?
+            .ok()?
+    } else {
+        work.await.ok()?
+    };
     check_embeddings(&request, &response).ok()?;
     response
         .embeddings
@@ -1634,6 +1653,58 @@ mod tests {
             Ok(())
         }).await?;
         Ok(Retriever::new(db, Arc::new(HashEmbedder), config))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn grounding_stalled_nvidia_preserves_keyword_hits_and_scope() -> TestResult {
+        struct Stalled;
+        impl Embedder for Stalled {
+            fn embed<'a>(
+                &'a self,
+                _: &'a EmbeddingRequest,
+            ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Err(ModelError::Timeout)
+                })
+            }
+            fn rerank<'a>(
+                &'a self,
+                _: &'a CallContext,
+                _: &'a str,
+                _: &'a [&'a str],
+            ) -> BoxFuture<'a, Result<llm::traits::Rankings, ModelError>> {
+                Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Err(ModelError::Timeout)
+                })
+            }
+        }
+        let mut search = fixture().await?;
+        let mut settings = Settings::default();
+        settings.models.provider = domain::settings::ModelProvider::Nvidia;
+        search.config = RetrievalConfig::from(&settings);
+        search.embedder = Arc::new(Stalled);
+        let started = tokio::time::Instant::now();
+        let Retrieval::Hits {
+            mut passages,
+            degraded: true,
+        } = search.retrieve(TOPIC, &[PaperId::new(1)], "solar").await?
+        else {
+            return Err("missing scoped fallback".into());
+        };
+        assert!(!passages.is_empty());
+        assert!(passages.iter().all(|p| p.paper_id == PaperId::new(1)));
+        let mut extra = passages.first().ok_or("missing hit")?.clone();
+        extra.text = "additional candidate".into();
+        passages.push(extra);
+        let fused = passages.clone();
+        assert!(started.elapsed() <= std::time::Duration::from_secs(20));
+        let started = tokio::time::Instant::now();
+        assert!(!rerank_passages(&Stalled, TOPIC, "solar", &mut passages).await);
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(12));
+        assert_eq!(passages, fused);
+        Ok(())
     }
 
     #[tokio::test]
