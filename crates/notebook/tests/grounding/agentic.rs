@@ -90,6 +90,9 @@ impl llm::nvidia::decision::DecisionScorer for FixtureScorer {
             if self.0 == "offline" {
                 return Err(llm::traits::ModelError::Timeout);
             }
+            if self.0 == "stalled" {
+                return std::future::pending().await;
+            }
             let conflict = state.contains("wrong answer");
             let support = if self.0 == "uncertain" { 0.72 } else { 0.99 };
             Ok([
@@ -110,6 +113,7 @@ async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(),
         "conflict",
         "uncertain",
         "offline",
+        "stalled",
         "invalid",
         "abstain",
         "partial",
@@ -123,7 +127,7 @@ async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(),
         };
         let mut script = StubLanguageModel::new().with_json(draft);
         match case {
-            "uncertain" | "offline" => {
+            "uncertain" | "offline" | "stalled" => {
                 expected.push("quick_support");
                 script = script.with_json(json!({"responsive":true,"complete":true,
                     "supported":true,"contradicted":false,"gap":""}));
@@ -151,6 +155,10 @@ async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(),
         models.provider = domain::settings::ModelProvider::Nvidia;
         models.nvidia_model = domain::settings::NvidiaModel::Super;
         let (tx, mut rx) = mpsc::channel(10);
+        let mut policy = options();
+        if case == "stalled" {
+            policy.deadline = Instant::now() + Duration::from_secs(2);
+        }
         service
             .run_agentic(
                 corpus.topic,
@@ -159,7 +167,7 @@ async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(),
                 AgentOptions {
                     adaptive: notebook::agent::AdaptiveMode::Audited,
                     decision_reviewer: Some(Arc::new(FixtureScorer(case))),
-                    ..options()
+                    ..policy
                 },
                 &tx,
             )

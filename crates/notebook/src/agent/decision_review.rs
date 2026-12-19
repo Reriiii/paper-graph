@@ -5,6 +5,7 @@ use super::{
 };
 use llm::nvidia::decision::{Probabilities, Rubric};
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 const RUBRIC: Rubric = &[
     (
@@ -76,9 +77,18 @@ pub(super) async fn assess(
         "cited_evidence":cited.into_iter().map(Excerpt::data).collect::<Vec<_>>(),
         "other_evidence":other.into_iter().map(Excerpt::data).collect::<Vec<_>>()});
     (options.progress)("decision review");
-    let Ok(scores) = model.score(state.to_string(), RUBRIC).await else {
+    // A stalled optional check must leave time for generative review.
+    let remaining = options.deadline.saturating_duration_since(Instant::now());
+    let limit = (remaining / 4).min(Duration::from_secs(15));
+    let result = tokio::time::timeout(limit, model.score(state.to_string(), RUBRIC)).await;
+    let Ok(Ok(scores)) = result else {
+        let reason = if result.is_err() {
+            "review_deadline"
+        } else {
+            "provider_error"
+        };
         diagnostics::record(
-            || json!({"stage":"decision_review","quick":quick,"route":"provider_fallback"}),
+            || json!({"stage":"decision_review","quick":quick,"route":"provider_fallback","reason":reason}),
         );
         (options.progress)("decision unavailable, deep review");
         return Route::DeepReview;
