@@ -1,0 +1,300 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1560" height="1626" viewBox="0 0 1560 1626" role="img" aria-labelledby="title desc" font-family="Segoe UI, Arial, sans-serif" stroke-linecap="round" stroke-linejoin="round">
+<title id="title">Paper Graph · Core architecture</title>
+<desc id="desc">The Rust application extracts passages and stores page references and embeddings in SQLite. A topic graph links citations, shared references, and similar papers. A question searches the selected papers with BM25 and cosine similarity. Reciprocal rank fusion and NVIDIA reranking supply passages to a Nemotron reader. A separate reviewer can ask for a revision. Stalled turns go through synthesis and a final support check. The outcome is a cited answer or an abstention.</desc>
+<!-- Monochrome brand marks from https://github.com/simple-icons/simple-icons/tree/develop/icons . Trademarks belong to their owners. -->
+<defs>
+<path id="rust" d="M23.8346 11.7033l-1.0073-.6236a13.7268 13.7268 0 00-.0283-.2936l.8656-.8069a.3483.3483 0 00-.1154-.578l-1.1066-.414a8.4958 8.4958 0 00-.087-.2856l.6904-.9587a.3462.3462 0 00-.2257-.5446l-1.1663-.1894a9.3574 9.3574 0 00-.1407-.2622l.49-1.0761a.3437.3437 0 00-.0274-.3361.3486.3486 0 00-.3006-.154l-1.1845.0416a6.7444 6.7444 0 00-.1873-.2268l.2723-1.153a.3472.3472 0 00-.417-.4172l-1.1532.2724a14.0183 14.0183 0 00-.2278-.1873l.0415-1.1845a.3442.3442 0 00-.49-.328l-1.076.491c-.0872-.0476-.1742-.0952-.2623-.1407l-.1903-1.1673A.3483.3483 0 0016.256.955l-.9597.6905a8.4867 8.4867 0 00-.2855-.086l-.414-1.1066a.3483.3483 0 00-.5781-.1154l-.8069.8666a9.2936 9.2936 0 00-.2936-.0284L12.2946.1683a.3462.3462 0 00-.5892 0l-.6236 1.0073a13.7383 13.7383 0 00-.2936.0284L9.9803.3374a.3462.3462 0 00-.578.1154l-.4141 1.1065c-.0962.0274-.1903.0567-.2855.086L7.744.955a.3483.3483 0 00-.5447.2258L7.009 2.348a9.3574 9.3574 0 00-.2622.1407l-1.0762-.491a.3462.3462 0 00-.49.328l.0416 1.1845a7.9826 7.9826 0 00-.2278.1873L3.8413 3.425a.3472.3472 0 00-.4171.4171l.2713 1.1531c-.0628.075-.1255.1509-.1863.2268l-1.1845-.0415a.3462.3462 0 00-.328.49l.491 1.0761a9.167 9.167 0 00-.1407.2622l-1.1662.1894a.3483.3483 0 00-.2258.5446l.6904.9587a13.303 13.303 0 00-.087.2855l-1.1065.414a.3483.3483 0 00-.1155.5781l.8656.807a9.2936 9.2936 0 00-.0283.2935l-1.0073.6236a.3442.3442 0 000 .5892l1.0073.6236c.008.0982.0182.1964.0283.2936l-.8656.8079a.3462.3462 0 00.1155.578l1.1065.4141c.0273.0962.0567.1914.087.2855l-.6904.9587a.3452.3452 0 00.2268.5447l1.1662.1893c.0456.088.0922.1751.1408.2622l-.491 1.0762a.3462.3462 0 00.328.49l1.1834-.0415c.0618.0769.1235.1528.1873.2277l-.2713 1.1541a.3462.3462 0 00.4171.4161l1.153-.2713c.075.0638.151.1255.2279.1863l-.0415 1.1845a.3442.3442 0 00.49.327l1.0761-.49c.087.0486.1741.0951.2622.1407l.1903 1.1662a.3483.3483 0 00.5447.2268l.9587-.6904a9.299 9.299 0 00.2855.087l.414 1.1066a.3452.3452 0 00.5781.1154l.8079-.8656c.0972.0111.1954.0203.2936.0294l.6236 1.0073a.3472.3472 0 00.5892 0l.6236-1.0073c.0982-.0091.1964-.0183.2936-.0294l.8069.8656a.3483.3483 0 00.578-.1154l.4141-1.1066a8.4626 8.4626 0 00.2855-.087l.9587.6904a.3452.3452 0 00.5447-.2268l.1903-1.1662c.088-.0456.1751-.0931.2622-.1407l1.0762.49a.3472.3472 0 00.49-.327l-.0415-1.1845a6.7267 6.7267 0 00.2267-.1863l1.1531.2713a.3472.3472 0 00.4171-.416l-.2713-1.1542c.0628-.0749.1255-.1508.1863-.2278l1.1845.0415a.3442.3442 0 00.328-.49l-.49-1.076c.0475-.0872.0951-.1742.1407-.2623l1.1662-.1893a.3483.3483 0 00.2258-.5447l-.6904-.9587.087-.2855 1.1066-.414a.3462.3462 0 00.1154-.5781l-.8656-.8079c.0101-.0972.0202-.1954.0283-.2936l1.0073-.6236a.3442.3442 0 000-.5892zm-6.7413 8.3551a.7138.7138 0 01.2986-1.396.714.714 0 11-.2997 1.396zm-.3422-2.3142a.649.649 0 00-.7715.5l-.3573 1.6685c-1.1035.501-2.3285.7795-3.6193.7795a8.7368 8.7368 0 01-3.6951-.814l-.3574-1.6684a.648.648 0 00-.7714-.499l-1.473.3158a8.7216 8.7216 0 01-.7613-.898h7.1676c.081 0 .1356-.0141.1356-.088v-2.536c0-.074-.0536-.0881-.1356-.0881h-2.0966v-1.6077h2.2677c.2065 0 1.1065.0587 1.394 1.2088.0901.3533.2875 1.5044.4232 1.8729.1346.413.6833 1.2381 1.2685 1.2381h3.5716a.7492.7492 0 00.1296-.0131 8.7874 8.7874 0 01-.8119.9526zM6.8369 20.024a.714.714 0 11-.2997-1.396.714.714 0 01.2997 1.396zM4.1177 8.9972a.7137.7137 0 11-1.304.5791.7137.7137 0 011.304-.579zm-.8352 1.9813l1.5347-.6824a.65.65 0 00.33-.8585l-.3158-.7147h1.2432v5.6025H3.5669a8.7753 8.7753 0 01-.2834-3.348zm6.7343-.5437V8.7836h2.9601c.153 0 1.0792.1772 1.0792.8697 0 .575-.7107.7815-1.2948.7815zm10.7574 1.4862c0 .2187-.008.4363-.0243.651h-.9c-.09 0-.1265.0586-.1265.1477v.413c0 .973-.5487 1.1846-1.0296 1.2382-.4576.0517-.9648-.1913-1.0275-.4717-.2704-1.5186-.7198-1.8436-1.4305-2.4034.8817-.5599 1.799-1.386 1.799-2.4915 0-1.1936-.819-1.9458-1.3769-2.3153-.7825-.5163-1.6491-.6195-1.883-.6195H5.4682a8.7651 8.7651 0 014.907-2.7699l1.0974 1.151a.648.648 0 00.9182.0213l1.227-1.1743a8.7753 8.7753 0 016.0044 4.2762l-.8403 1.8982a.652.652 0 00.33.8585l1.6178.7188c.0283.2875.0425.577.0425.8717zm-9.3006-9.5993a.7128.7128 0 11.984 1.0316.7137.7137 0 01-.984-1.0316zm8.3389 6.71a.7107.7107 0 01.9395-.3625.7137.7137 0 11-.9405.3635z"/>
+<path id="leptos" d="M10.097 17.876A6.207 6.207 0 0 1 5.834 12c0-3.393 2.773-6.166 6.166-6.166.248 0 .517.021.766.042a9.896 9.896 0 0 1 1.49-2.504 3.575 3.575 0 0 1-.85-2.296c0-.331.042-.662.146-.993A19.487 19.487 0 0 0 12 0C5.38 0 0 5.38 0 12c0 4.366 2.338 8.172 5.814 10.283l.124-.062a8.434 8.434 0 0 0 4.159-4.345Zm6.848-14.979c.662 0 1.262-.352 1.593-.952v-.02a12.32 12.32 0 0 0-3.269-1.49v.02a1.851 1.851 0 0 0-.124.642c0 .993.807 1.8 1.8 1.8ZM19.924 3c-.662 1.014-1.758 1.634-2.98 1.634a3.54 3.54 0 0 1-.806-.103 3.153 3.153 0 0 1-.476-.145 8.75 8.75 0 0 0-1.22 1.945c2.275.993 3.724 3.186 3.724 5.669 0 3.393-2.773 6.166-6.166 6.166h-.145a10.374 10.374 0 0 1-4.117 5.048C9.062 23.71 10.51 24 12 24c6.62 0 12-5.38 12-12 0-3.58-1.572-6.807-4.076-9Zm-8.848 4.67a4.428 4.428 0 1 0 1.849 8.661 4.428 4.428 0 1 0-1.85-8.66z"/>
+<path id="sqlite" d="M21.678.521c-1.032-.92-2.28-.55-3.513.544a8.71 8.71 0 0 0-.547.535c-2.109 2.237-4.066 6.38-4.674 9.544.237.48.422 1.093.544 1.561a13.044 13.044 0 0 1 .164.703s-.019-.071-.096-.296l-.05-.146a1.689 1.689 0 0 0-.033-.08c-.138-.32-.518-.995-.686-1.289-.143.423-.27.818-.376 1.176.484.884.778 2.4.778 2.4s-.025-.099-.147-.442c-.107-.303-.644-1.244-.772-1.464-.217.804-.304 1.346-.226 1.478.152.256.296.698.422 1.186.286 1.1.485 2.44.485 2.44l.017.224a22.41 22.41 0 0 0 .056 2.748c.095 1.146.273 2.13.5 2.657l.155-.084c-.334-1.038-.47-2.399-.41-3.967.09-2.398.642-5.29 1.661-8.304 1.723-4.55 4.113-8.201 6.3-9.945-1.993 1.8-4.692 7.63-5.5 9.788-.904 2.416-1.545 4.684-1.931 6.857.666-2.037 2.821-2.912 2.821-2.912s1.057-1.304 2.292-3.166c-.74.169-1.955.458-2.362.629-.6.251-.762.337-.762.337s1.945-1.184 3.613-1.72C21.695 7.9 24.195 2.767 21.678.521m-18.573.543A1.842 1.842 0 0 0 1.27 2.9v16.608a1.84 1.84 0 0 0 1.835 1.834h9.418a22.953 22.953 0 0 1-.052-2.707c-.006-.062-.011-.141-.016-.2a27.01 27.01 0 0 0-.473-2.378c-.121-.47-.275-.898-.369-1.057-.116-.197-.098-.31-.097-.432 0-.12.015-.245.037-.386a9.98 9.98 0 0 1 .234-1.045l.217-.028c-.017-.035-.014-.065-.031-.097l-.041-.381a32.8 32.8 0 0 1 .382-1.194l.2-.019c-.008-.016-.01-.038-.018-.053l-.043-.316c.63-3.28 2.587-7.443 4.8-9.791.066-.069.133-.128.198-.194Z"/>
+<path id="arxiv" d="M3.8423 0a1.0037 1.0037 0 0 0-.922.6078c-.1536.3687-.0438.6275.2938 1.1113l6.9185 8.3597-1.0223 1.1058a1.0393 1.0393 0 0 0 .003 1.4229l1.2292 1.3135-5.4391 6.4444c-.2803.299-.4538.823-.2971 1.1986a1.0253 1.0253 0 0 0 .9585.635.9133.9133 0 0 0 .6891-.3405l5.783-6.126 7.4902 8.0051a.8527.8527 0 0 0 .6835.2597.9575.9575 0 0 0 .8777-.6138c.1577-.377-.017-.7502-.306-1.1407l-7.0518-8.3418 1.0632-1.13a.9626.9626 0 0 0 .0089-1.3165L4.6336.4639s-.3733-.4535-.768-.463zm0 .272h.0166c.2179.0052.4874.2715.5644.3639l.005.006.0052.0055 10.169 10.9905a.6915.6915 0 0 1-.0072.945l-1.0666 1.133-1.4982-1.7724-8.5994-10.39c-.3286-.472-.352-.6183-.2592-.841a.7307.7307 0 0 1 .6704-.4401Zm14.341 1.5701a.877.877 0 0 0-.6554.2418l-5.6962 6.1584 1.6944 1.8319 5.3089-6.5138c.3251-.4335.479-.6603.3247-1.0292a1.1205 1.1205 0 0 0-.9763-.689zm-7.6557 12.2823 1.3186 1.4135-5.7864 6.1295a.6494.6494 0 0 1-.4959.26.7516.7516 0 0 1-.706-.4669c-.1119-.2682.0359-.6864.2442-.9083l.0051-.0055.0047-.0055z"/>
+<path id="doi" d="M24 12c0 6.633-5.367 12-12 12S0 18.633 0 12 5.367 0 12 0s12 5.367 12 12ZM7.588 6.097v4.471c-.663-.925-1.403-1.373-2.406-1.373-2.046 0-3.244 1.441-3.244 3.847 0 2.357 1.325 3.848 3.166 3.848 1.12 0 1.88-.4 2.445-1.325l-.039 1.042h2.045V6.097Zm-1.763 8.942c-1.12 0-1.802-.76-1.802-2.045 0-1.325.682-2.085 1.802-2.085 1.081 0 1.802.76 1.802 2.085 0 1.285-.672 2.045-1.802 2.045Zm12.253-1.948c0-2.172-1.578-3.789-3.906-3.789-2.328 0-3.945 1.695-3.945 3.789 0 2.133 1.578 3.789 3.945 3.789 2.289 0 3.906-1.656 3.906-3.789Zm-2.094-.01c0 1.14-.711 1.89-1.851 1.89-1.139 0-1.851-.75-1.851-1.89 0-1.139.712-1.89 1.851-1.89 1.149 0 1.861.751 1.851 1.89Zm2.6-5.795c0 .633.517 1.227 1.189 1.227.633 0 1.188-.555 1.188-1.227a1.17 1.17 0 0 0-1.188-1.189c-.672 0-1.179.556-1.189 1.189Zm.166 9.341h2.055V9.604H18.75Z"/>
+<path id="nvidia" d="M8.948 8.798v-1.43a6.7 6.7 0 0 1 .424-.018c3.922-.124 6.493 3.374 6.493 3.374s-2.774 3.851-5.75 3.851c-.398 0-.787-.062-1.158-.185v-4.346c1.528.185 1.837.857 2.747 2.385l2.04-1.714s-1.492-1.952-4-1.952a6.016 6.016 0 0 0-.796.035m0-4.735v2.138l.424-.027c5.45-.185 9.01 4.47 9.01 4.47s-4.08 4.964-8.33 4.964c-.37 0-.733-.035-1.095-.097v1.325c.3.035.61.062.91.062 3.957 0 6.82-2.023 9.593-4.408.459.371 2.34 1.263 2.73 1.652-2.633 2.208-8.772 3.984-12.253 3.984-.335 0-.653-.018-.971-.053v1.864H24V4.063zm0 10.326v1.131c-3.657-.654-4.673-4.46-4.673-4.46s1.758-1.944 4.673-2.262v1.237H8.94c-1.528-.186-2.73 1.245-2.73 1.245s.68 2.412 2.739 3.11M2.456 10.9s2.164-3.197 6.5-3.533V6.201C4.153 6.59 0 10.653 0 10.653s2.35 6.802 8.948 7.42v-1.237c-4.84-.6-6.492-5.936-6.492-5.936z"/>
+<marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="17" markerHeight="16" refX="14" refY="8" orient="auto"><path d="M1 1L15 8L1 15Z" fill="#34455e"/></marker>
+<marker id="back" markerUnits="userSpaceOnUse" markerWidth="17" markerHeight="16" refX="14" refY="8" orient="auto"><path d="M1 1L15 8L1 15Z" fill="#b64b24"/></marker>
+<g id="cloud"><path d="M8 22C-1 22-2 10 7 9C9-2 26-1 27 11C36 11 36 22 28 22Z" stroke="#32560b" stroke-width="2.6" fill="#ceef8b" /></g>
+</defs>
+<rect x="0" y="0" width="1560" height="1626" rx="0" fill="#fafbfe"/>
+<g id="header">
+<path d="M0 0H1560V136H0Z" stroke="none" stroke-width="0" fill="#121b30" />
+<rect x="43" y="31" width="74" height="74" rx="17" fill="#f7faff"/>
+<path d="M59 78L74 46L101 60L89 91L59 78L101 60M74 46L89 91" stroke="#172238" stroke-width="3.7" fill="none" />
+<circle cx="59" cy="78" r="7" fill="#172238" stroke="none" stroke-width="2"/>
+<circle cx="74" cy="46" r="8" fill="#172238" stroke="none" stroke-width="2"/>
+<circle cx="101" cy="60" r="7" fill="#172238" stroke="none" stroke-width="2"/>
+<circle cx="89" cy="91" r="7" fill="#172238" stroke="none" stroke-width="2"/>
+<text x="141" y="66" font-size="46" font-weight="700" fill="#fff" text-anchor="start" >Paper Graph</text>
+<text x="144" y="99" font-size="20" font-weight="700" fill="#b5c6e5" text-anchor="start" letter-spacing="1.5">CORE ARCHITECTURE</text>
+<use xlink:href="#leptos" transform="translate(607 45) scale(1.91667)" fill="#ff936c"/>
+<text x="666" y="64" font-size="29" font-weight="700" fill="#fff" text-anchor="start" >Leptos</text>
+<text x="666" y="96" font-size="22" font-weight="500" fill="#bdcce5" text-anchor="start" >WebAssembly</text>
+<use xlink:href="#rust" transform="translate(866 42) scale(2.20833)" fill="#f9fafb"/>
+<text x="934" y="64" font-size="29" font-weight="700" fill="#fff" text-anchor="start" >Rust</text>
+<text x="934" y="96" font-size="22" font-weight="500" fill="#bdcce5" text-anchor="start" >Axum server</text>
+<path d="M1117 30V106" stroke="#475672" stroke-width="2" fill="none" />
+<use xlink:href="#nvidia" transform="translate(1158 31) scale(3.20833)" fill="#86cc05"/>
+<text x="1254" y="64" font-size="34" font-weight="800" fill="#fff" text-anchor="start" >NVIDIA</text>
+<text x="1254" y="99" font-size="27" font-weight="600" fill="#cef288" text-anchor="start" >Nemotron 3.5</text>
+</g>
+<g id="library">
+<rect x="26" y="156" width="1508" height="450" rx="28" fill="#e9efff"/>
+<rect x="52" y="178" width="61" height="44" rx="13" fill="#3255c8"/>
+<text x="82" y="210" font-size="28" font-weight="700" fill="#fff" text-anchor="middle" >01</text>
+<text x="132" y="212" font-size="36" font-weight="700" fill="#172238" text-anchor="start" >Index the library</text>
+<text x="1500" y="207" font-size="20" font-weight="700" fill="#3255c8" text-anchor="end" letter-spacing="1.5">ON IMPORT</text>
+<g id="sources">
+<g transform="translate(117 257) rotate(-10 34 44)"><rect x="0" y="0" width="68" height="87" rx="6" fill="#fff" stroke="#172238" stroke-width="3"/><path d="M11 16h31 M11 28h45 M11 38h36 M11 65h41 M11 74h27" stroke="#8491a9" stroke-width="3.2" fill="none" /><rect x="9" y="46" width="50" height="10" rx="2" fill="#ff9284"/></g>
+<g transform="translate(159 256) rotate(8 34 44)"><rect x="0" y="0" width="68" height="87" rx="6" fill="#fff" stroke="#172238" stroke-width="3"/><path d="M11 16h31 M11 28h45 M11 38h36 M11 65h41 M11 74h27" stroke="#8491a9" stroke-width="3.2" fill="none" /><rect x="9" y="46" width="50" height="10" rx="2" fill="#a4b9ff"/></g>
+<rect x="125" y="293" width="84" height="39" rx="7" fill="#dc484e"/>
+<text x="167" y="321" font-size="25" font-weight="700" fill="#fff" text-anchor="middle" >PDF</text>
+<text x="170" y="392" font-size="30" font-weight="700" fill="#172238" text-anchor="middle" >Sources</text>
+<use xlink:href="#arxiv" transform="translate(68 416) scale(1.20833)" fill="#b02d3d"/>
+<text x="104" y="440" font-size="24" font-weight="600" fill="#172238" text-anchor="start" >arXiv</text>
+<use xlink:href="#doi" transform="translate(184 416) scale(1.20833)" fill="#1a6683"/>
+<text x="222" y="440" font-size="24" font-weight="600" fill="#172238" text-anchor="start" >DOI</text>
+</g>
+<path d="M267 311H330" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="parser">
+<rect x="354" y="245" width="266" height="210" rx="18" fill="#fff" stroke="#bccbed" stroke-width="2"/>
+<g transform="translate(454 262) rotate(0 34 44)"><rect x="0" y="0" width="68" height="87" rx="6" fill="#fff" stroke="#172238" stroke-width="3"/><path d="M11 16h31 M11 28h45 M11 38h36 M11 65h41 M11 74h27" stroke="#8491a9" stroke-width="3.2" fill="none" /><rect x="9" y="46" width="50" height="10" rx="2" fill="#fac967"/></g>
+<path d="M428 292V270H446M530 270H548V292M428 317V339H446M530 339H548V317" stroke="#3255c8" stroke-width="4" fill="none" />
+<rect x="418" y="299" width="140" height="10" rx="4" fill="#91d3ff"/>
+<path d="M418 304H558" stroke="#3255c8" stroke-width="3" fill="none" />
+<text x="487" y="383" font-size="29" font-weight="700" fill="#172238" text-anchor="middle" >Extract text</text>
+<text x="487" y="416" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Isolated parser</text>
+<text x="487" y="443" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Optional OCR</text>
+</g>
+<path d="M623 311H678" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="passages">
+<rect x="737" y="257" width="128" height="28" rx="5" fill="#fff" stroke="#65799f" stroke-width="2"/>
+<rect x="744" y="264" width="15" height="14" rx="3" fill="#8b9eff"/>
+<path d="M768 271h84" stroke="#667697" stroke-width="4" fill="none" />
+<rect x="737" y="292" width="128" height="28" rx="5" fill="#fff" stroke="#65799f" stroke-width="2"/>
+<rect x="744" y="299" width="15" height="14" rx="3" fill="#4bc4b6"/>
+<path d="M768 306h66" stroke="#667697" stroke-width="4" fill="none" />
+<rect x="737" y="327" width="128" height="28" rx="5" fill="#fff" stroke="#65799f" stroke-width="2"/>
+<rect x="744" y="334" width="15" height="14" rx="3" fill="#f4ad6f"/>
+<path d="M768 341h84" stroke="#667697" stroke-width="4" fill="none" />
+<text x="801" y="392" font-size="30" font-weight="700" fill="#172238" text-anchor="middle" >Passages</text>
+<text x="801" y="430" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Text + page spans</text>
+</g>
+<path d="M897 311H943V406Q943 418 955 418H1221Q1233 418 1233 406V311" stroke="#34455e" stroke-width="3.6" fill="none" />
+<circle cx="943" cy="311" r="5" fill="#34455e" stroke="none" stroke-width="2"/>
+<path d="M943 311H975" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="embed">
+<rect x="981" y="249" width="224" height="130" rx="17" fill="#f6ffe8" stroke="#78a23b" stroke-width="2.5"/>
+<use xlink:href="#cloud" transform="translate(1002 265) scale(0.88)"/>
+<text x="1045" y="285" font-size="20" font-weight="700" fill="#32560b" text-anchor="start" letter-spacing="1.5">NVIDIA</text>
+<text x="1093" y="325" font-size="29" font-weight="700" fill="#172238" text-anchor="middle" >Embed 8B</text>
+<text x="1093" y="359" font-size="24" font-weight="500" fill="#32560b" text-anchor="middle" >512 dimensions</text>
+</g>
+<path d="M1206 311H1233" stroke="#34455e" stroke-width="3.6" fill="none" />
+<circle cx="1233" cy="311" r="5" fill="#34455e" stroke="none" stroke-width="2"/>
+<path d="M1233 311H1266" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="1006" y="400" width="169" height="36" rx="4" fill="#e9efff"/>
+<text x="1090" y="426" font-size="23" font-weight="600" fill="#425269" text-anchor="middle" >Passage text</text>
+<g id="storage">
+<rect x="1272" y="244" width="231" height="212" rx="18" fill="#fff" stroke="#bccbed" stroke-width="2"/>
+<use xlink:href="#sqlite" transform="translate(1353 257) scale(2.75000)" fill="#16618a"/>
+<text x="1387" y="359" font-size="30" font-weight="700" fill="#172238" text-anchor="middle" >SQLite</text>
+<text x="1387" y="398" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >FTS5 + vectors</text>
+<text x="1387" y="431" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Page references</text>
+</g>
+<g id="topic-graph">
+<rect x="54" y="484" width="1198" height="92" rx="17" fill="#f9fbff" stroke="#bfcced" stroke-width="2"/>
+<path d="M1387 457V611" stroke="#34455e" stroke-width="3.6" fill="none" />
+<circle cx="1387" cy="530" r="6" fill="#34455e" stroke="none" stroke-width="2"/>
+<path d="M1387 530H1258" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<text x="81" y="540" font-size="29" font-weight="700" fill="#3255c8" text-anchor="start" >Topic graph</text>
+<path d="M276 501V559" stroke="#c3d0ef" stroke-width="2" fill="none" />
+<circle cx="320" cy="542" r="10" fill="#a3b6ff" stroke="#3255c8" stroke-width="2"/>
+<circle cx="384" cy="516" r="10" fill="#a3b6ff" stroke="#3255c8" stroke-width="2"/>
+<path d="M332 537L368 522" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<text x="413" y="538" font-size="25" font-weight="600" fill="#172238" text-anchor="start" >Citations</text>
+<path d="M581 515L607 545L635 515" stroke="#3255c8" stroke-width="3" fill="none" />
+<circle cx="581" cy="515" r="9" fill="#a3b6ff" stroke="#3255c8" stroke-width="2"/>
+<circle cx="635" cy="515" r="9" fill="#a3b6ff" stroke="#3255c8" stroke-width="2"/>
+<circle cx="607" cy="545" r="10" fill="#fff" stroke="#3255c8" stroke-width="2"/>
+<text x="668" y="538" font-size="25" font-weight="600" fill="#172238" text-anchor="start" >Shared references</text>
+<path d="M947 530H1006" stroke="#3255c8" stroke-width="3" fill="none" stroke-dasharray="4 7"/>
+<circle cx="947" cy="530" r="11" fill="#a3b6ff" stroke="#3255c8" stroke-width="2"/>
+<circle cx="1006" cy="530" r="11" fill="#a3b6ff" stroke="#3255c8" stroke-width="2"/>
+<text x="1033" y="538" font-size="25" font-weight="600" fill="#172238" text-anchor="start" >Similarity</text>
+</g>
+</g>
+<g transform="translate(0 116)">
+<g id="retrieval">
+<rect x="26" y="520" width="1508" height="352" rx="28" fill="#e1f5f3"/>
+<rect x="52" y="542" width="61" height="44" rx="13" fill="#006f6c"/>
+<text x="82" y="574" font-size="28" font-weight="700" fill="#fff" text-anchor="middle" >02</text>
+<text x="132" y="576" font-size="36" font-weight="700" fill="#172238" text-anchor="start" >Retrieve</text>
+<text x="1500" y="571" font-size="20" font-weight="700" fill="#006f6c" text-anchor="end" letter-spacing="1.5">PER QUESTION</text>
+<path d="M1387 493Q1387 505 1374 505H321Q308 505 308 518V643" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="835" y="487" width="258" height="35" rx="8" fill="#fafbfe"/>
+<text x="964" y="513" font-size="23" font-weight="600" fill="#3e5070" text-anchor="middle" >Local search indexes</text>
+<g id="scope">
+<path d="M97 642H210Q224 642 224 656V702Q224 716 210 716H160L128 737V716H97Q83 716 83 702V656Q83 642 97 642Z" stroke="#172238" stroke-width="3" fill="#fff" />
+<text x="148" y="696" font-size="52" font-weight="700" fill="#006f6c" text-anchor="middle" >?</text>
+<rect x="190" y="669" width="72" height="69" rx="10" fill="#86ddd0" stroke="#172238" stroke-width="3"/>
+<path d="M204 687l5 5 8-10M204 704l5 5 8-10M204 721l5 5 8-10M227 688h20M227 705h20M227 722h20" stroke="#172238" stroke-width="3" fill="none" />
+<text x="173" y="784" font-size="30" font-weight="700" fill="#172238" text-anchor="middle" >Question</text>
+<text x="173" y="821" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Selected papers</text>
+</g>
+<path d="M234 652H308V773Q308 785 320 785" stroke="#34455e" stroke-width="3.6" fill="none" />
+<circle cx="308" cy="652" r="5" fill="#34455e" stroke="none" stroke-width="2"/>
+<path d="M308 652H346" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<path d="M320 785H346" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="lexical">
+<rect x="351" y="607" width="286" height="97" rx="16" fill="#fff" stroke="#9bcfca" stroke-width="2"/>
+<circle cx="388" cy="651" r="16" fill="#cbf3ee" stroke="#006f6c" stroke-width="3"/>
+<path d="M400 663l13 13" stroke="#006f6c" stroke-width="4" fill="none" />
+<text x="428" y="650" font-size="28" font-weight="700" fill="#172238" text-anchor="start" >Keyword</text>
+<text x="428" y="682" font-size="24" font-weight="500" fill="#425269" text-anchor="start" >FTS5 · BM25</text>
+</g>
+<g id="semantic">
+<rect x="351" y="735" width="286" height="102" rx="16" fill="#fff" stroke="#9bcfca" stroke-width="2"/>
+<use xlink:href="#cloud" transform="translate(372 754) scale(1)"/>
+<text x="420" y="776" font-size="27" font-weight="700" fill="#32560b" text-anchor="start" >Embed 8B</text>
+<text x="372" y="813" font-size="24" font-weight="500" fill="#425269" text-anchor="start" >Cosine similarity</text>
+</g>
+<path d="M638 652H663Q675 652 675 664V774Q675 785 663 785H638" stroke="#34455e" stroke-width="3.6" fill="none" />
+<circle cx="675" cy="718" r="5" fill="#34455e" stroke="none" stroke-width="2"/>
+<path d="M675 718H715" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="fusion">
+<rect x="752" y="638" width="46" height="14" rx="4" fill="#7d92fb"/>
+<path d="M806 645H848L882 679H898" stroke="#576e83" stroke-width="2.5" fill="none" />
+<rect x="898" y="656" width="45" height="12" rx="4" fill="#7d92fb"/>
+<rect x="752" y="672" width="60" height="14" rx="4" fill="#36b9a9"/>
+<path d="M820 679H848L882 679H898" stroke="#576e83" stroke-width="2.5" fill="none" />
+<rect x="898" y="679" width="37" height="12" rx="4" fill="#36b9a9"/>
+<rect x="752" y="706" width="74" height="14" rx="4" fill="#ffab70"/>
+<path d="M834 713H848L882 679H898" stroke="#576e83" stroke-width="2.5" fill="none" />
+<rect x="898" y="702" width="29" height="12" rx="4" fill="#ffab70"/>
+<text x="846" y="774" font-size="29" font-weight="700" fill="#172238" text-anchor="middle" >Rank fusion</text>
+<text x="846" y="809" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >RRF · k = 60</text>
+</g>
+<path d="M964 718H1012" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="rerank">
+<rect x="1018" y="611" width="235" height="222" rx="17" fill="#f6ffe8" stroke="#78a23b" stroke-width="2.5"/>
+<use xlink:href="#cloud" transform="translate(1039 630) scale(0.9)"/>
+<text x="1080" y="650" font-size="20" font-weight="700" fill="#32560b" text-anchor="start" letter-spacing="1.5">NVIDIA</text>
+<rect x="1063" y="674" width="31" height="12" rx="3" fill="#7898ef"/>
+<path d="M1109 680L1150 703" stroke="#63814b" stroke-width="2.6" fill="none" />
+<rect x="1156" y="674" width="53" height="12" rx="3" fill="#ffab70"/>
+<rect x="1063" y="697" width="40" height="12" rx="3" fill="#ffab70"/>
+<path d="M1109 703L1150 680" stroke="#63814b" stroke-width="2.6" fill="none" />
+<rect x="1156" y="697" width="43" height="12" rx="3" fill="#7898ef"/>
+<rect x="1063" y="720" width="24" height="12" rx="3" fill="#37bca5"/>
+<path d="M1109 726L1150 726" stroke="#63814b" stroke-width="2.6" fill="none" />
+<rect x="1156" y="720" width="33" height="12" rx="3" fill="#37bca5"/>
+<text x="1135" y="774" font-size="29" font-weight="700" fill="#172238" text-anchor="middle" >Rerank 8B</text>
+<text x="1135" y="808" font-size="22" font-weight="500" fill="#32560b" text-anchor="middle" >Up to 24 passages</text>
+</g>
+<path d="M1256 718H1312" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="top-k">
+<rect x="1347" y="634" width="117" height="33" rx="6" fill="#fff" stroke="#86bcb5" stroke-width="2"/>
+<rect x="1354" y="642" width="17" height="17" rx="4" fill="#37bca5"/>
+<path d="M1381 650h70" stroke="#456271" stroke-width="4" fill="none" />
+<rect x="1347" y="672" width="117" height="33" rx="6" fill="#fff" stroke="#86bcb5" stroke-width="2"/>
+<rect x="1354" y="680" width="17" height="17" rx="4" fill="#7898ef"/>
+<path d="M1381 688h58" stroke="#456271" stroke-width="4" fill="none" />
+<rect x="1347" y="710" width="117" height="33" rx="6" fill="#fff" stroke="#86bcb5" stroke-width="2"/>
+<rect x="1354" y="718" width="17" height="17" rx="4" fill="#ffab70"/>
+<path d="M1381 726h46" stroke="#456271" stroke-width="4" fill="none" />
+<text x="1405" y="785" font-size="29" font-weight="700" fill="#172238" text-anchor="middle" >Top 10</text>
+<text x="1405" y="818" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >by default</text>
+</g>
+</g>
+<g id="answering">
+<rect x="26" y="906" width="1508" height="522" rx="28" fill="#ffefe5"/>
+<rect x="52" y="928" width="61" height="44" rx="13" fill="#b64b24"/>
+<text x="82" y="960" font-size="28" font-weight="700" fill="#fff" text-anchor="middle" >03</text>
+<text x="132" y="962" font-size="36" font-weight="700" fill="#172238" text-anchor="start" >Read and review</text>
+<text x="1500" y="957" font-size="20" font-weight="700" fill="#b64b24" text-anchor="end" letter-spacing="1.5">SEPARATE MODEL CALLS</text>
+<path d="M1405 834V875Q1405 889 1391 889H510Q496 889 496 903V993" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<rect x="806" y="870" width="277" height="37" rx="8" fill="#fafbfe"/>
+<text x="944" y="897" font-size="23" font-weight="600" fill="#425269" text-anchor="middle" >Ranked evidence</text>
+<g id="toolbox">
+<rect x="53" y="1000" width="265" height="235" rx="17" fill="#fff" stroke="#e5b89d" stroke-width="2"/>
+<use xlink:href="#rust" transform="translate(75 1020) scale(1.54167)" fill="#172238"/>
+<text x="126" y="1049" font-size="27" font-weight="700" fill="#172238" text-anchor="start" >Local tools</text>
+<path d="M74 1070H296" stroke="#ebd7ca" stroke-width="2" fill="none" />
+<circle cx="91" cy="1100" r="10" fill="none" stroke="#b64b24" stroke-width="3"/>
+<path d="M99 1107l9 9" stroke="#b64b24" stroke-width="3.2" fill="none" />
+<text x="124" y="1111" font-size="25" font-weight="600" fill="#172238" text-anchor="start" >grep text</text>
+<path d="M80 1134h23v26H80ZM86 1142h11M86 1150h8" stroke="#b64b24" stroke-width="2.7" fill="none" />
+<text x="124" y="1156" font-size="25" font-weight="600" fill="#172238" text-anchor="start" >Open excerpt</text>
+<path d="M81 1184h19M90 1175v18M81 1203h19M81 1211h19" stroke="#b64b24" stroke-width="3" fill="none" />
+<text x="124" y="1204" font-size="25" font-weight="600" fill="#172238" text-anchor="start" >Calculate</text>
+</g>
+<path d="M375 1092H324" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<path d="M320 1133H372" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="reader">
+<rect x="379" y="1000" width="271" height="235" rx="17" fill="#f6ffe8" stroke="#78a23b" stroke-width="2.5"/>
+<use xlink:href="#cloud" transform="translate(398 1018) scale(0.9)"/>
+<text x="442" y="1038" font-size="20" font-weight="700" fill="#32560b" text-anchor="start" letter-spacing="1.5">SUPER VL 120B</text>
+<path d="M461 1068Q483 1063 515 1078Q546 1063 568 1068V1125Q544 1122 515 1137Q485 1122 461 1125Z" stroke="#172238" stroke-width="3" fill="#fff" />
+<path d="M515 1078V1136M472 1084l29 6M472 1097l28 6M472 1110l29 6M527 1103l28-6M527 1115l21-5" stroke="#172238" stroke-width="2.7" fill="none" />
+<path d="M529 1089l24-5" stroke="#80be35" stroke-width="7" fill="none" />
+<text x="515" y="1176" font-size="30" font-weight="700" fill="#172238" text-anchor="middle" >Reader</text>
+<text x="515" y="1211" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Draft + source IDs</text>
+</g>
+<path d="M653 1111H760" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="reviewer">
+<rect x="766" y="1000" width="301" height="235" rx="17" fill="#f6ffe8" stroke="#78a23b" stroke-width="2.5"/>
+<use xlink:href="#cloud" transform="translate(790 1018) scale(0.9)"/>
+<text x="834" y="1038" font-size="20" font-weight="700" fill="#32560b" text-anchor="start" letter-spacing="1.5">SUPER VL 120B</text>
+<rect x="883" y="1064" width="66" height="74" rx="6" fill="#fff" stroke="#172238" stroke-width="3"/>
+<rect x="901" y="1058" width="30" height="13" rx="4" fill="#c9ed8f" stroke="#172238" stroke-width="3"/>
+<path d="M893 1086l5 5 9-12" stroke="#006f6c" stroke-width="3.4" fill="none" />
+<path d="M915 1086h22" stroke="#172238" stroke-width="3" fill="none" />
+<path d="M893 1105l5 5 9-12" stroke="#006f6c" stroke-width="3.4" fill="none" />
+<path d="M915 1105h22" stroke="#172238" stroke-width="3" fill="none" />
+<path d="M893 1123l5 5 9-12" stroke="#006f6c" stroke-width="3.4" fill="none" />
+<path d="M915 1123h22" stroke="#172238" stroke-width="3" fill="none" />
+<text x="916" y="1176" font-size="30" font-weight="700" fill="#172238" text-anchor="middle" >Reviewer</text>
+<text x="916" y="1211" font-size="24" font-weight="500" fill="#425269" text-anchor="middle" >Scope, units, support</text>
+</g>
+<path d="M919 1237V1269Q919 1280 908 1280H529Q518 1280 518 1269V1239" stroke="#b64b24" stroke-width="3.6" fill="none" stroke-dasharray="8 8" marker-end="url(#back)"/>
+<rect x="619" y="1260" width="193" height="40" rx="6" fill="#ffefe5"/>
+<text x="715" y="1288" font-size="24" font-weight="650" fill="#b64b24" text-anchor="middle" >Revise draft</text>
+<path d="M1069 1114H1125V1054Q1125 1042 1137 1042M1125 1114V1180Q1125 1192 1137 1192" stroke="#34455e" stroke-width="3.6" fill="none" />
+<circle cx="1125" cy="1114" r="5" fill="#34455e" stroke="none" stroke-width="2"/>
+<path d="M1137 1042H1183" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<path d="M1137 1192H1183" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<g id="outcomes">
+<rect x="1189" y="992" width="315" height="110" rx="16" fill="#fff" stroke="#a6c4a1" stroke-width="2"/>
+<circle cx="1226" cy="1046" r="22" fill="#d6f3d3" stroke="none" stroke-width="2"/>
+<path d="M1215 1046l8 8 15-18" stroke="#176340" stroke-width="4" fill="none" />
+<text x="1262" y="1038" font-size="28" font-weight="700" fill="#172238" text-anchor="start" >Cited answer</text>
+<text x="1262" y="1074" font-size="24" font-weight="500" fill="#425269" text-anchor="start" >Passage → PDF</text>
+<rect x="1189" y="1138" width="315" height="110" rx="16" fill="#fff" stroke="#e4b8a3" stroke-width="2"/>
+<circle cx="1226" cy="1193" r="22" fill="#ffe1cd" stroke="none" stroke-width="2"/>
+<path d="M1216 1193h20" stroke="#b64b24" stroke-width="4" fill="none" />
+<text x="1262" y="1183" font-size="28" font-weight="700" fill="#172238" text-anchor="start" >Abstain</text>
+<text x="1262" y="1219" font-size="23" font-weight="500" fill="#425269" text-anchor="start" >Evidence missing</text>
+</g>
+<g id="fallback">
+<rect x="54" y="1321" width="1451" height="79" rx="15" fill="#ffdfc9"/>
+<path d="M86 1360H113M102 1349l11 11-11 11" stroke="#b64b24" stroke-width="3.5" fill="none" />
+<text x="134" y="1369" font-size="26" font-weight="700" fill="#b64b24" text-anchor="start" >If progress stalls</text>
+<path d="M366 1360H416" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<text x="441" y="1369" font-size="26" font-weight="600" fill="#172238" text-anchor="start" >Synthesize again</text>
+<path d="M676 1360H721" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<text x="748" y="1369" font-size="26" font-weight="600" fill="#172238" text-anchor="start" >Check support</text>
+<path d="M960 1360H1008" stroke="#34455e" stroke-width="3.6" fill="none" marker-end="url(#arrow)"/>
+<text x="1038" y="1369" font-size="26" font-weight="600" fill="#172238" text-anchor="start" >Cite evidence or abstain</text>
+</g>
+</g>
+<g id="key">
+<use xlink:href="#cloud" transform="translate(49 1457) scale(1)"/>
+<text x="96" y="1478" font-size="23" font-weight="650" fill="#32560b" text-anchor="start" >NVIDIA API</text>
+<path d="M282 1469H336" stroke="#b64b24" stroke-width="3" fill="none" stroke-dasharray="7 6"/>
+<text x="350" y="1478" font-size="23" font-weight="600" fill="#425269" text-anchor="start" >Feedback</text>
+<circle cx="546" cy="1470" r="14" fill="none" stroke="#425269" stroke-width="2.6"/>
+<path d="M546 1461v10l7 4" stroke="#425269" stroke-width="2.6" fill="none" />
+<text x="576" y="1478" font-size="23" font-weight="600" fill="#425269" text-anchor="start" >5 min web deadline</text>
+<text x="1504" y="1477" font-size="20" font-weight="700" fill="#425269" text-anchor="end" letter-spacing="1.5">PAPER GRAPH    /    v0.2.0</text>
+</g>
+</g>
+</svg>

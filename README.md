@@ -88,18 +88,18 @@ Local Qwen mode keeps inference on your machine. DOI and arXiv imports still con
 
 ## How it works
 
-[![Paper Graph indexes PDF passages in SQLite, combines keyword and vector search, and reranks the results. A Nemotron reader drafts an answer. A reviewer can request revisions, approve a cited answer, or decline.](docs/paper-graph-core.png)](docs/paper-graph-core.png)
+[![Paper Graph architecture. SQLite stores passages and embeddings for the topic graph and hybrid search. NVIDIA reranks passages. A Nemotron reader uses local tools and a reviewer checks each draft before a cited answer or abstention.](docs/paper-graph-core.svg)](docs/paper-graph-core.svg)
 
-*Default NVIDIA workflow · [View full-size diagram](docs/paper-graph-core.png)*
+*Default NVIDIA workflow · [Open the full-size vector diagram](docs/paper-graph-core.svg)*
 
-1. **Index papers.** [Ingestion](crates/ingest) runs [PDF extraction](crates/extract) in a child process. It stores passages with page locations in [SQLite](crates/store) and adds [embeddings](crates/llm) when enabled. The [graph](crates/graph) connects papers through references and similarity.
-2. **Retrieve evidence.** [Hybrid search](crates/search/src/hybrid.rs) combines keyword and vector rankings within the selected papers. The NVIDIA reranker places the most relevant passages first.
-3. **Read and review.** The [reader](crates/notebook/src/agent.rs) can search for more evidence, open excerpts, or calculate a value. A separate request to the same model reviews the draft. The reader can revise it before Chat returns a cited answer or declines.
+1. **Index papers.** [Ingestion](crates/ingest) runs the [PDF parser](crates/extract) in a child process. [SQLite](crates/store) stores passages, page locations, and [embeddings](crates/llm). The [topic graph](crates/graph) shows citations, shared references, and similarity between papers.
+2. **Retrieve evidence.** [Hybrid search](crates/search/src/hybrid.rs) ranks passages in the selected papers by keyword relevance (BM25) and vector similarity (cosine). Reciprocal rank fusion combines the two lists. By default, NVIDIA reranks up to 24 candidates and the reader starts with up to 10. If reranking fails, the fused order is preserved.
+3. **Read and review.** The [reader](crates/notebook/src/agent.rs) can [search the selected text, open excerpts, and calculate values](crates/notebook/src/agent/evidence.rs). A separate call to the same model checks the draft against its citations and can request revisions. After three actions without new evidence, Chat tries a final synthesis and support check. It returns a cited answer or declines.
 
 The [Rust web app](crates/web) runs on Axum and Leptos. You can also browse [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) to trace datasets, metrics, and results to indexed passages without a model call.
 
 <details>
-<summary>Architecture diagram and interactive report</summary>
+<summary>Historical architecture snapshot and interactive report</summary>
 
 ![Paper Graph data flow from the browser through ingestion, retrieval and storage to model providers](docs/architecture-overview.png)
 
