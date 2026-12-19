@@ -39,6 +39,7 @@ pub async fn capture<T>(work: impl Future<Output = T>) -> (T, Trace) {
 /// Use only fixed internal stage names. A dropped operation records cancellation.
 pub struct Timer {
     started: Instant,
+    waiting_since: Option<Instant>,
     sample: Sample,
 }
 
@@ -46,6 +47,7 @@ impl Timer {
     pub fn start(stage: &'static str) -> Self {
         Self {
             started: Instant::now(),
+            waiting_since: None,
             sample: Sample {
                 stage,
                 status: "cancelled",
@@ -59,10 +61,16 @@ impl Timer {
     }
 
     pub(crate) async fn backoff(&mut self, delay: std::time::Duration) {
-        self.sample.retries += 1;
-        let start = Instant::now();
+        self.waiting_since = Some(Instant::now());
         tokio::time::sleep(delay).await;
-        self.sample.backoff_ms += start.elapsed().as_millis();
+        self.end_wait();
+        self.sample.retries += 1;
+    }
+
+    fn end_wait(&mut self) {
+        if let Some(start) = self.waiting_since.take() {
+            self.sample.backoff_ms += start.elapsed().as_millis();
+        }
     }
 
     pub(crate) fn usage(&mut self, input: u32, output: u32) {
@@ -77,6 +85,7 @@ impl Timer {
 
 impl Drop for Timer {
     fn drop(&mut self) {
+        self.end_wait();
         let mut sample = std::mem::take(&mut self.sample);
         sample.elapsed_ms = self.started.elapsed().as_millis();
         tracing::debug!(target: "paper_graph::latency", stage = sample.stage,
@@ -114,6 +123,20 @@ mod tests {
         assert_eq!(a.1.samples[0].stage, "read");
         assert_eq!(b.1.samples.len(), 1);
         assert_eq!(b.1.samples[0].status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn interrupted_backoff_reports_wait_without_counting_an_unsent_retry() {
+        use std::time::Duration;
+        let (_, trace) = capture(async {
+            let mut timer = Timer::start("query");
+            timer.waiting_since = Some(Instant::now() - Duration::from_millis(20));
+        })
+        .await;
+        let sample = &trace.samples[0];
+        assert_eq!(sample.status, "cancelled");
+        assert_eq!(sample.retries, 0);
+        assert!(sample.backoff_ms >= 20);
     }
 
     #[tokio::test]

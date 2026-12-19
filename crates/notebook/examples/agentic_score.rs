@@ -1,5 +1,5 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
-//! Usage: agentic_score OFFSET PAPER_COUNT PREDICTIONS.jsonl [MORE_SHARDS...]
+//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] PREDICTIONS.jsonl [MORE_SHARDS...]
 use serde_json::Value;
 use std::{collections::BTreeMap, fs};
 type Rows = BTreeMap<String, Value>;
@@ -104,8 +104,66 @@ fn rows(path: &str) -> Result<Rows, Err> {
     Ok(r)
 }
 
+#[derive(Default)]
+struct Times {
+    elapsed: Vec<u64>,
+    retries: u64,
+    backoff: u64,
+    cache_hits: usize,
+}
+
+impl Times {
+    fn record(&mut self, event: &Value) {
+        if let Some(ms) = event["elapsed_ms"].as_u64() {
+            self.elapsed.push(ms);
+            self.retries += event["retries"].as_u64().unwrap_or_default();
+            self.backoff += event["backoff_ms"].as_u64().unwrap_or_default();
+            self.cache_hits += usize::from(event["status"] == "cache_hit");
+        }
+    }
+
+    fn percentiles(&mut self) -> Option<(u64, u64, u64)> {
+        self.elapsed.sort_unstable();
+        let n = self.elapsed.len();
+        let max = *self.elapsed.last()?;
+        let median = self.elapsed[(n - 1) / 2].midpoint(self.elapsed[n / 2]);
+        Some((median, self.elapsed[(95 * n).div_ceil(100) - 1], max))
+    }
+}
+
+// Summarize recorded completions only. Nested stages overlap, so never
+// add retrieval to query/rerank or investigation to generation.
+fn timings(predictions: &Rows) {
+    let mut times = BTreeMap::<&str, Times>::new();
+    for prediction in predictions.values() {
+        let trace = &prediction["trace"];
+        times.entry("turn").or_default().record(trace);
+        if let Some(ms) = trace["first_visible_ms"].as_u64() {
+            times.entry("first_visible").or_default().elapsed.push(ms);
+        }
+        if let Some(samples) = trace["timing"]["samples"].as_array() {
+            for sample in samples {
+                if let Some(stage) = sample["stage"].as_str() {
+                    times.entry(stage).or_default().record(sample);
+                }
+            }
+        }
+    }
+    for (stage, mut t) in times {
+        if let Some((p50, p95, max)) = t.percentiles() {
+            println!(
+                "stage={stage} n={} p50_ms={p50} p95_ms={p95} max_ms={max} retries={} backoff_ms={} cache_hits={}",
+                t.elapsed.len(),
+                t.retries,
+                t.backoff,
+                t.cache_hits
+            );
+        }
+    }
+}
+
 fn main() -> Result<(), Err> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let offset: usize = args.next().ok_or("missing offset")?.parse()?;
     let count: usize = args.next().ok_or("missing count")?.parse()?;
     let docs: Rows =
@@ -113,6 +171,7 @@ fn main() -> Result<(), Err> {
     if count == 0 || offset.saturating_add(count) > docs.len() {
         return Err("invalid paper range".into());
     }
+    let show_times = args.next_if(|s| s == "--timings").is_some();
     let mut predictions = Rows::new();
     for path in args {
         for (id, p) in rows(&path)? {
@@ -123,6 +182,9 @@ fn main() -> Result<(), Err> {
     }
     if predictions.is_empty() {
         return Err("no predictions".into());
+    }
+    if show_times {
+        timings(&predictions);
     }
     let mut total = 0u32;
     let mut refused = 0;
@@ -182,6 +244,18 @@ fn main() -> Result<(), Err> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn stage_times_ignore_missing_data_and_distinguish_hits_from_retries() {
+        let mut t = Times::default();
+        t.record(&json!({}));
+        assert_eq!(t.percentiles(), None);
+        t.record(&json!({"elapsed_ms":0,"status":"cache_hit"}));
+        t.record(&json!({"elapsed_ms":10,"retries":1,"backoff_ms":3}));
+        assert_eq!(t.percentiles(), Some((5, 10, 10)));
+        assert_eq!((t.cache_hits, t.retries, t.backoff), (1, 1, 3));
+        t.elapsed = (1..=20).rev().collect();
+        assert_eq!(t.percentiles(), Some((10, 19, 20)));
+    }
     #[test]
     fn references_and_abstentions_follow_diagnostic_conventions() {
         let gold = [json!({"answer":{"unanswerable":false,"yes_no":true,"evidence":["one"]}})];

@@ -141,7 +141,7 @@ async fn run_paper(
     article: Article,
     output: &mut fs::File,
     deadline: Instant,
-    adaptive: bool,
+    experiment: Option<SuperMode>,
 ) -> Result<usize, RunError> {
     let papers = PaperRepo::new(service.db.clone());
     let passages = PassageRepo::new(service.db.clone());
@@ -225,12 +225,16 @@ async fn run_paper(
         let (result, timing): (Result<Prediction, RunError>, _) = llm::timing::capture(async {
             let (tx, mut rx) = mpsc::channel(64);
             let options = AgentOptions {
-                deadline: deadline.min(started + Duration::from_secs(300)),
+                deadline: if experiment.is_some() {
+                    deadline.min(started + Duration::from_secs(300))
+                } else {
+                    deadline
+                },
                 reviewer: None,
-                adaptive,
+                adaptive: experiment == Some(SuperMode::Adaptive),
                 progress: |stage| eprintln!("  {stage}"),
             };
-            let (run, (raw_answer, finished)) = tokio::join!(
+            let (run, (raw_answer, finished, first_visible_ms)) = tokio::join!(
                 async {
                     let result = service
                         .run_agentic(topic, question.question.clone(), vec![id], options, &tx)
@@ -241,16 +245,23 @@ async fn run_paper(
                 async {
                     let mut raw = String::new();
                     let mut finished = None;
+                    let mut first_visible_ms = None;
                     while let Some(event) = rx.recv().await {
                         match event {
-                            AnswerEvent::Delta { text } => raw.push_str(&text),
+                            AnswerEvent::Delta { text } => {
+                                if !text.is_empty() {
+                                    first_visible_ms
+                                        .get_or_insert_with(|| started.elapsed().as_millis());
+                                }
+                                raw.push_str(&text);
+                            }
                             AnswerEvent::Completed {
                                 outcome, citations, ..
                             } => finished = Some((outcome, citations)),
                             _ => {}
                         }
                     }
-                    (raw, finished)
+                    (raw, finished, first_visible_ms)
                 }
             );
             run?;
@@ -282,9 +293,13 @@ async fn run_paper(
                 predicted_evidence: evidence.into_iter().collect(),
                 raw_answer,
                 outcome,
-                trace: serde_json::json!({"elapsed_ms":started.elapsed().as_millis(), "question":question.question,"citations":citations}),
+                trace: serde_json::json!({
+                    "elapsed_ms":started.elapsed().as_millis(), "first_visible_ms":first_visible_ms,
+                    "question":question.question,"citations":citations
+                }),
             })
-        }).await;
+        })
+        .await;
         let timing = serde_json::to_value(timing)?;
         eprintln!("timing {} {timing}", question.question_id);
         match result {
@@ -299,7 +314,11 @@ async fn run_paper(
                     started.elapsed()
                 );
             }
-            Err(error) => eprintln!("question {} failed: {error}", question.question_id),
+            Err(error) => eprintln!(
+                "question {} failed: {error} elapsed_ms={}",
+                question.question_id,
+                started.elapsed().as_millis()
+            ),
         }
     }
     Ok(count)
@@ -338,20 +357,30 @@ async fn main() -> Result<(), RunError> {
         Some("nvidia" | "nvidia-super") => (true, false),
         Some("nvidia-tables" | "nvidia-super-tables") => (true, true),
         None => (false, false),
-        _ => return Err("expected nvidia or nvidia-super with optional -tables suffix".into()),
+        _ => {
+            return Err(
+                "expected nvidia[-super][-tables], profile, review, draft, both or adaptive".into(),
+            );
+        }
     };
     let selected = args.next();
-    if selected
-        .as_ref()
-        .is_some_and(|id| !tables || id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-        || args.next().is_some()
+    if selected.as_ref().is_some_and(|id| {
+        (!tables && variant.is_none())
+            || id.len() != 40
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+    }) || args.next().is_some()
     {
-        return Err("only table probes accept one full question ID".into());
+        return Err(
+            "only table probes and performance experiments accept one full question ID".into(),
+        );
     }
+    let suffix = selected
+        .as_ref()
+        .map_or_else(String::new, |id| format!("-{id}"));
     let path = if let Some((label, _)) = variant {
         let dir = PathBuf::from("data/benchmarks/025-eval");
         fs::create_dir_all(&dir)?;
-        dir.join(format!("{label}-{offset}-{limit}.jsonl"))
+        dir.join(format!("{label}-{offset}-{limit}{suffix}.jsonl"))
     } else if nvidia {
         let dir = PathBuf::from("data/benchmarks/024-eval");
         fs::create_dir_all(&dir)?;
@@ -361,9 +390,6 @@ async fn main() -> Result<(), RunError> {
             (false, true) => "tables",
             (false, false) => "ultra",
         };
-        let suffix = selected
-            .as_ref()
-            .map_or_else(String::new, |id| format!("-{id}"));
         dir.join(format!("{prefix}-{offset}-{limit}{suffix}.jsonl"))
     } else {
         root.join(format!("agent-{offset}-{limit}.jsonl"))
@@ -384,7 +410,7 @@ async fn main() -> Result<(), RunError> {
             article.qas.retain(|q| q.question_id == id);
         }
         if articles.values().filter(|a| !a.qas.is_empty()).count() != 1 {
-            return Err("unknown table probe".into());
+            return Err("unknown question ID in the selected papers".into());
         }
     }
     let total: usize = articles.values().map(|paper| paper.qas.len()).sum();
@@ -469,14 +495,13 @@ async fn main() -> Result<(), RunError> {
             add_tables(&id, &mut article)?;
         }
         eprintln!("Indexing {id}");
-        let adaptive = matches!(variant, Some((_, SuperMode::Adaptive)));
         match run_paper(
             service.clone(),
             topic,
             article,
             &mut output,
             deadline,
-            adaptive,
+            variant.map(|(_, mode)| mode),
         )
         .await
         {
