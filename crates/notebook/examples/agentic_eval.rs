@@ -1,4 +1,6 @@
 //! Public QASPER diagnostic. Only explicit NVIDIA modes send inputs off machine.
+#[path = "agentic_eval/identity.rs"]
+mod identity;
 #[path = "agentic_eval/images.rs"]
 mod images;
 use domain::settings::Settings;
@@ -45,6 +47,7 @@ type RunError = Box<dyn Error + Send + Sync>;
 
 struct Experiment {
     arm: &'static str,
+    run: Option<serde_json::Value>,
     parser: Option<Arc<Nvidia>>,
     lookup: Option<LookupPolicy>,
     adaptive: AdaptiveMode,
@@ -359,6 +362,7 @@ async fn run_paper(
             Ok(mut prediction) => {
                 if let Some(e) = traced {
                     prediction.trace["arm"] = serde_json::json!(e.arm);
+                    prediction.trace["run"] = serde_json::json!(e.run);
                     prediction.trace["paragraphs"] = serde_json::json!(index);
                 }
                 prediction.trace["decisions"] = serde_json::Value::Array(diagnostics);
@@ -479,9 +483,18 @@ async fn main() -> Result<(), RunError> {
     } else {
         root.join(format!("agent-026-{offset}-{limit}.jsonl"))
     };
-    let articles: BTreeMap<String, Article> = serde_json::from_reader(std::io::BufReader::new(
-        fs::File::open(root.join("qasper-test-v0.3.json"))?,
-    ))?;
+    let corpus = root.join("qasper-test-v0.3.json");
+    let run = if let Some((arm, _)) = variant.filter(|(arm, _)| arm.starts_with("route-")) {
+        let executable = identity::fingerprint(&std::env::current_exe()?)?;
+        let dataset = identity::fingerprint(&corpus)?;
+        let identity = serde_json::json!({"arm":arm,"executable":executable,"dataset":dataset});
+        eprintln!("run {identity}");
+        Some(identity)
+    } else {
+        None
+    };
+    let articles: BTreeMap<String, Article> =
+        serde_json::from_reader(std::io::BufReader::new(fs::File::open(&corpus)?))?;
     let mut articles = articles
         .into_iter()
         .skip(offset)
@@ -507,6 +520,11 @@ async fn main() -> Result<(), RunError> {
             .collect();
         for line in fs::read_to_string(&path)?.lines() {
             let row = serde_json::from_str::<Prediction>(line)?;
+            if let Some(expected) = &run
+                && (row.trace["run"] != *expected || row.trace["arm"] != expected["arm"])
+            {
+                return Err("checkpoint build, corpus or arm mismatch. Archive the old file before starting a new run".into());
+            }
             if !ids.contains(row.question_id.as_str()) || !prior.insert(row.question_id) {
                 return Err("foreign or duplicate checkpoint".into());
             }
@@ -607,6 +625,7 @@ async fn main() -> Result<(), RunError> {
             deadline,
             variant.map(|(label, mode)| Experiment {
                 arm: label,
+                run: run.clone(),
                 parser: parser.clone(),
                 lookup: lookup.clone(),
                 decision_reviewer: decision_reviewer.clone(),

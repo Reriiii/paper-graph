@@ -17,7 +17,11 @@ No production activation or user uploads in diagnostics.
 The existing reqwest 0.13.5 client uses Rust multipart support already enabled
 by async-openai. Declare the feature on the consumer for clarity. No new package,
 native library or transport. Reuse existing TLS, no redirect and response bounds.
-Use the existing Rust workspace digest for reproducible inputs if needed.
+Fingerprint the evaluation binary and public corpus for resumable runs.
+
+| Capability | Crate | Pure Rust | License | Maintenance | Choice |
+| --- | --- | --- | --- | --- | --- |
+| Benchmark fingerprints | [sha2 0.11.3](https://docs.rs/sha2/0.11.3/sha2/trait.Digest.html) | Yes | MIT or Apache-2.0 | RustCrypto, MSRV 1.88 | Already built for llm on Windows. Dev only, no new packages. Stable digest across platforms and processes. |
 
 ## Post-design check
 I–V pass. No schema changes, unsafe code or new service. Output belongs in ignored

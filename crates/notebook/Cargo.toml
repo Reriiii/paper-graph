@@ -34,5 +34,6 @@ search = { path = "../search" }
 store = { path = "../store" }
 
 [dev-dependencies]
+sha2.workspace = true
 ingest = { path = "../ingest" }
 toml = { workspace = true }

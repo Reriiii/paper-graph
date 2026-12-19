@@ -1,5 +1,7 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
-//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] PREDICTIONS.jsonl [MORE_SHARDS...]
+//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] [--selected] [--replay] PREDICTIONS.jsonl [MORE_SHARDS...]
+#[path = "agentic_eval/identity.rs"]
+mod identity;
 #[path = "agentic_score/replay.rs"]
 mod replay;
 use serde_json::Value;
@@ -108,6 +110,10 @@ fn rows(path: &str) -> Result<Rows, Err> {
 
 #[derive(Default)]
 struct Times {
+    degraded: usize,
+    input: u64,
+    output: u64,
+    limited: usize,
     elapsed: Vec<u64>,
     retries: u64,
     backoff: u64,
@@ -121,6 +127,15 @@ impl Times {
             self.retries += event["retries"].as_u64().unwrap_or_default();
             self.backoff += event["backoff_ms"].as_u64().unwrap_or_default();
             self.cache_hits += usize::from(event["status"] == "cache_hit");
+            self.degraded += usize::from(event["status"] == "degraded");
+            self.input += event["input_tokens"].as_u64().unwrap_or_default();
+            self.output += event["output_tokens"].as_u64().unwrap_or_default();
+            self.limited += event["http_statuses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| **s == 429)
+                .count();
         }
     }
 
@@ -208,11 +223,15 @@ fn timings(predictions: &Rows) {
     for (stage, mut t) in times {
         if let Some((p50, p95, max)) = t.percentiles() {
             println!(
-                "stage={stage} n={} p50_ms={p50} p95_ms={p95} max_ms={max} retries={} backoff_ms={} cache_hits={}",
+                "stage={stage} n={} p50_ms={p50} p95_ms={p95} max_ms={max} retries={} backoff_ms={} cache_hits={} degraded={} http_429={} reported_input={} reported_output={}",
                 t.elapsed.len(),
                 t.retries,
                 t.backoff,
-                t.cache_hits
+                t.cache_hits,
+                t.degraded,
+                t.limited,
+                t.input,
+                t.output
             );
         }
     }
@@ -269,12 +288,29 @@ fn quote_audit(doc: &Value, p: &Value, gold: &[Value]) -> Option<(usize, usize, 
     Some((citations.len(), mapped, missed))
 }
 
+fn check_run(predictions: &Rows, corpus: &std::path::Path) -> Result<(), Err> {
+    let mut traces = predictions.values().map(|row| &row["trace"]);
+    let first = traces.next().ok_or("no predictions")?;
+    if traces.any(|trace| trace["arm"] != first["arm"] || trace["run"] != first["run"]) {
+        return Err("mixed routing arms, builds or datasets".into());
+    }
+    let run = &first["run"];
+    if !run.is_null()
+        && (run["arm"] != first["arm"]
+            || run["dataset"] != identity::fingerprint(corpus)?
+            || run["executable"].as_str().is_none_or(str::is_empty))
+    {
+        return Err("run does not match the corpus or arm".into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Err> {
     let mut args = std::env::args().skip(1).peekable();
     let offset: usize = args.next().ok_or("missing offset")?.parse()?;
     let count: usize = args.next().ok_or("missing count")?.parse()?;
-    let docs: Rows =
-        serde_json::from_slice(&fs::read("data/benchmarks/qasper/qasper-test-v0.3.json")?)?;
+    let corpus = std::path::Path::new("data/benchmarks/qasper/qasper-test-v0.3.json");
+    let docs: Rows = serde_json::from_slice(&fs::read(corpus)?)?;
     if count == 0 || offset.saturating_add(count) > docs.len() {
         return Err("invalid paper range".into());
     }
@@ -291,9 +327,7 @@ fn main() -> Result<(), Err> {
             }
         }
     }
-    if predictions.is_empty() {
-        return Err("no predictions".into());
-    }
+    check_run(&predictions, corpus)?;
     if show_times {
         timings(&predictions);
     }
@@ -398,6 +432,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn disjoint_shards_still_need_a_common_policy_and_corpus() -> Result<(), Err> {
+        let path = std::path::Path::new("Cargo.toml");
+        let row = json!({"trace":{"arm":"a","run":{"arm":"a","dataset":identity::fingerprint(path)?,"executable":"first"}}});
+        let mut rows = Rows::from([("1".into(), row.clone()), ("2".into(), row)]);
+        check_run(&rows, path)?;
+        let second = rows.get_mut("2").ok_or("missing fixture")?;
+        second["trace"]["run"]["executable"] = json!("second");
+        assert!(check_run(&rows, path).is_err());
+        rows.remove("2");
+        assert!(check_run(&rows, std::path::Path::new("src/lib.rs")).is_err());
+        Ok(())
+    }
+    #[test]
     fn counts_review_routes_separately_from_generation_and_retries() {
         let mut stats = ReviewStats::default();
         stats.record(&json!({"decisions":[
@@ -419,7 +466,8 @@ mod tests {
         t.record(&json!({}));
         assert_eq!(t.percentiles(), None);
         t.record(&json!({"elapsed_ms":0,"status":"cache_hit"}));
-        t.record(&json!({"elapsed_ms":10,"retries":1,"backoff_ms":3}));
+        t.record(&json!({"elapsed_ms":10,"retries":1,"backoff_ms":3,"http_statuses":[429,200],"input_tokens":5,"output_tokens":2}));
+        assert_eq!((t.limited, t.input, t.output), (1, 5, 2));
         assert_eq!(t.percentiles(), Some((5, 10, 10)));
         assert_eq!((t.cache_hits, t.retries, t.backoff), (1, 1, 3));
         t.elapsed = (1..=20).rev().collect();
