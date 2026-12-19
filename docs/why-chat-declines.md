@@ -32,7 +32,11 @@ The introduction might rank highly because it repeats the benchmark name. The sc
 
 ## An answer can be partial
 
-Paper Graph checks citation IDs against the supplied passages. With NVIDIA, the reader can search for new evidence, open excerpts, and calculate values. The same model reviews the draft in a separate request. It can approve the answer, request a revision, or decline. If the search stalls, Chat can try one more synthesis and support check. See the [NVIDIA workflow](../specs/024-nvidia-grounded-qa/quickstart.md#application-behavior).
+With NVIDIA Super, Chat first tries a concise answer and audits its claims. If that check fails, the reader can rewrite the query, replace misleading search results, open sections, look up bibliography clues or calculate from cited values. The bibliography provides search terms only. The reader still needs evidence in the selected papers. [Optional visual inspection](configuration.md#nvidia) can supply missing table cells or figure labels.
+
+The same model reviews the draft in a separate request. A proposed refusal triggers a fresh assessment of the gap, previous searches and available evidence. If the question has several parts, Chat can return the verified subset with a **Partial answer** warning. A repeated action or stalled search triggers a final synthesis and citation check. An unsupported claim cannot be included just because the search has stopped.
+
+An insufficient-evidence message can indicate a missing fact, conflicting evidence, limited coverage or an unavailable image. Provider failures and spending limits are separate outcomes. The model can still overlook useful evidence or approve an incorrect interpretation.
 
 If no claims pass, Chat can decline the question. A refusal leaves open the possibility that the paper contains the answer elsewhere.
 

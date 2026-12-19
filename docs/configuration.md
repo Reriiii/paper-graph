@@ -41,6 +41,10 @@ nvidia_model = "super"
 
 Set `NVIDIA_API_KEY` on the server and restart. Open **Settings** to verify the active model and key status.
 
+With `nvidia_model = "super"`, visual inspection is optional. Set `PAPER_GRAPH_NVIDIA_VISION=1` in the server environment and restart to enable it for this server. Remove it and restart to disable it. The default is off. Enable this only for workspaces whose pages may be shared with NVIDIA.
+
+Chat can request a table, figure or page from a selected source. The PDF worker renders that page locally. The server sends the full page image and the question to NVIDIA. A second request sends the image, question and proposed transcription for verification. Both requests use the existing metered client and can incur charges. Only a verified reading enters the answer context. Follow the page citation to check the original. Documents indexed without page snapshots may need reindexing.
+
 | Role | Model ID |
 | --- | --- |
 | Reader, reviewer, and supporting tasks with `"super"` | `nvidia/nemotron-3.5-super-vl-120b-a12b` |

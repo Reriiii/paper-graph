@@ -77,6 +77,10 @@ nvidia_model = "super"
 | Rerank passages from the selected papers | Nemotron 3.5 Rerank 8B |
 | Read, answer, and review citations in separate requests | Nemotron 3.5 Super VL 120B |
 
+On this branch, Chat can rephrase a failed search, inspect a section, follow bibliography clues, and label a verified subset as a **partial answer**. [See how recovery works](docs/why-chat-declines.md#an-answer-can-be-partial).
+
+Visual checks are off by default. With Super, setting `PAPER_GRAPH_NVIDIA_VISION=1` lets the server send **a rendered PDF page, including unrelated content on that page**, to NVIDIA for reading and verification. [Review the data and cost implications](docs/configuration.md#nvidia) before enabling it.
+
 Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values.
 
 ### Other providers
@@ -96,7 +100,7 @@ Local Qwen mode keeps inference on your machine. DOI and arXiv imports still con
 
 1. **Index papers.** [Ingestion](crates/ingest) runs the [PDF parser](crates/extract) in a child process. [SQLite](crates/store) stores passages, page locations, and [embeddings](crates/llm). The [topic graph](crates/graph) shows citations, shared references, and similarity between papers.
 2. **Retrieve evidence.** [Hybrid search](crates/search/src/hybrid.rs) ranks passages in the selected papers by keyword relevance (BM25) and vector similarity (cosine). Reciprocal rank fusion combines the two lists. By default, NVIDIA reranks up to 24 candidates and the reader starts with up to 10. If reranking fails, the fused order is preserved.
-3. **Read and review.** The [reader](crates/notebook/src/agent.rs) can [search the selected text, open excerpts, and calculate values](crates/notebook/src/agent/evidence.rs). A separate call to the same model checks the draft against its citations and can request revisions. After three actions without new evidence, Chat tries a final synthesis and support check. It returns a cited answer or declines.
+3. **Read and review.** The [reader](crates/notebook/src/agent.rs) can rephrase a search, open sections and calculate from cited values. A separate call checks the draft against its citations. A proposed refusal triggers [evidence recovery](crates/notebook/src/agent/recovery.rs). If only part of the question can be verified, Chat can return a labeled, cited partial answer.
 
 The [Rust web app](crates/web) runs on Axum and Leptos. You can also browse [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) to trace datasets, metrics, and results to indexed passages without a model call.
 
