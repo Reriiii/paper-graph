@@ -68,6 +68,21 @@ impl Suggestion {
     }
 }
 
+// The public adapter identifies missing formula tokens. Do not spend a
+// retrieval on those synthetic markers, even when embedded in a longer query.
+fn placeholder(query: &str) -> bool {
+    query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|token| {
+            ["INLINEFORM", "DISPLAYFORM"].iter().any(|prefix| {
+                token
+                    .get(..prefix.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+                    && token[prefix.len()..].bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+}
+
 impl LookupPolicy {
     /// The worker never sees a candidate. Feedback is untrusted search context.
     pub(super) async fn propose(
@@ -131,13 +146,23 @@ impl LookupPolicy {
             generate_typed::<Suggestion>(reader, req, format),
         )
         .await;
-        let step = result.ok()?.ok()?.value.validate(forced.as_deref());
-        diagnostics::replay(
-            || json!({"stage":"lookup","operation":step.as_ref().map(|s|&s.action)}),
-        );
+        let step = result
+            .ok()?
+            .ok()?
+            .value
+            .validate(forced.as_deref())
+            .filter(|s| state["extraction"].is_null() || !placeholder(&s.value));
+        diagnostics::replay(|| {
+            json!({"stage":"lookup",
+            "operation":step.as_ref().map(|s|&s.action),
+            "query":step.as_ref().map(|s|&s.value)})
+        });
         step
     }
 }
+
+#[cfg(test)]
+mod probe;
 
 #[cfg(test)]
 mod tests {
@@ -200,6 +225,14 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn skip_only_omitted_formula_tokens() {
+        assert!(placeholder("reduction amount INLINEFORM0"));
+        assert!(placeholder("(displayform123)"));
+        assert!(!placeholder("inlineformation x²"));
+        assert!(!placeholder("method improvement"));
+    }
+
     #[test]
     fn workers_cannot_change_the_menu_or_publish() {
         for (action, query) in [

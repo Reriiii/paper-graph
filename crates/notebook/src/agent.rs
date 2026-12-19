@@ -529,6 +529,7 @@ impl AskService {
         let mut inspected = HashSet::new();
         let mut recovering = false;
         let mut pending_lookup = !feedback.is_empty() || hits.is_empty();
+        let mut lookup_gap = None;
         let mut attempted_lookup = false;
         let mut recovered_at = None;
         let mut stalled = 0;
@@ -581,6 +582,11 @@ impl AskService {
                 && let Some(policy) = &options.lookup
             {
                 attempted_lookup = true;
+                // Super can see its rejected draft for revision. The lookup worker
+                // gets the outstanding gap alone, never the rejected draft field.
+                if let Some(gap) = lookup_gap.take() {
+                    data["feedback"] = serde_json::Value::String(gap);
+                }
                 let result = Box::pin(policy.propose(topic, reader, &data, options)).await;
                 if result.is_none() {
                     progress("lookup unavailable, resume Super");
@@ -963,6 +969,9 @@ impl AskService {
                     pending_lookup = true;
                     stalled += 1;
                     feedback = format!("Rejected {:?}. {}", proposal.claim, verdict.gap);
+                    if !attempted_lookup && options.lookup.is_some() {
+                        lookup_gap = Some(verdict.gap.chars().take(512).collect());
+                    }
                 }
             }
         }
