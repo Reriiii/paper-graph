@@ -1,5 +1,7 @@
 # Evidence recovery diagnostics
 
+See the [paired comparison on 19 archived questions](paired-19.md) for the follow-up test.
+
 These are four deliberately selected QASPER v0.3 questions from the earlier 30–12 cohort.
 They are debugging probes during development. They do not estimate performance on the paused
 200-question run. The scorer matched full question IDs to the earlier Adaptive V2 predictions.
