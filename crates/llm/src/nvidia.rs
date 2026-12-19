@@ -1,4 +1,5 @@
 //! NVIDIA API Catalog. Only fixed endpoints receive the credential.
+pub mod decision;
 mod queries;
 use crate::timing::Timer;
 use crate::traits::{
