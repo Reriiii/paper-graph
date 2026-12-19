@@ -1,6 +1,6 @@
 # Working on Paper Graph
 
-Use the [local setup](README.md#run-locally) to run the app. For a quick check of PDF indexing, try the synthetic PDF in the README. You can run the default tests without API keys or a model server.
+Use the [local setup](README.md#run-locally) to run the app. To check PDF indexing, [find a passage in a sample PDF](docs/first-search.md). You can run the default tests without API keys or a model server.
 
 ## Find the relevant code
 
