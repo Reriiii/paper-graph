@@ -1,6 +1,13 @@
 # NVIDIA models for grounded answers
 
-**Proposed architecture • 19 December 2026**
+**Experimental implementation • 19 December 2026**
+
+The [public evaluation runner](../specs/028-evidence-routing/quickstart.md)
+now supports evidence replay, draft-blind verification, Lightning lookups,
+Decision shadow and directed routing, and optional Parse guidance.
+The [pilot protocol](../specs/028-evidence-routing/protocol.md) separates
+the diagnostic from the two-paper comparison. The web configuration stays
+on audited Super. The diagram describes the target architecture.
 
 This proposal extends [Decision 001](qa-architecture.md). It assigns model roles
 inside the existing Rust application. It changes no running configuration.
