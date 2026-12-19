@@ -11,3 +11,7 @@ cargo run -p notebook --example agentic_score -- 43 6 --timings --quotes data/be
 Check decision_review timing, diagnostics, and missing IDs. The 026 control is the
 archived Recovery first pass on exactly these IDs. Reproduce it with the recovery mode
 in a separate working directory. Do not mix isolated retries into the first pass.
+
+The [results](results.md) use the original benchmark build. Later builds also
+print the deep-review handoff and summarize reviewer routes in the scorer.
+The optional review now has its own [deadline](contracts/decision.md).
