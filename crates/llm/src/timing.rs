@@ -19,6 +19,8 @@ struct Sample {
     elapsed_ms: u128,
     #[serde(skip_serializing_if = "Option::is_none")]
     headers_ms: Option<u128>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    http_statuses: Vec<u16>,
     retries: u32,
     backoff_ms: u128,
     input_tokens: Option<u32>,
@@ -56,7 +58,11 @@ impl Timer {
         }
     }
 
-    pub(crate) fn headers(&mut self) {
+    pub(crate) fn headers(&mut self, status: u16) {
+        // One request plus up to four retries. Never retain the body or header values.
+        if self.sample.http_statuses.len() < 5 {
+            self.sample.http_statuses.push(status);
+        }
         self.sample.headers_ms = Some(self.started.elapsed().as_millis());
     }
 
@@ -90,7 +96,7 @@ impl Drop for Timer {
         sample.elapsed_ms = self.started.elapsed().as_millis();
         tracing::debug!(target: "paper_graph::latency", stage = sample.stage,
             status = sample.status, elapsed_ms = %sample.elapsed_ms, headers_ms = ?sample.headers_ms,
-            retries = sample.retries, backoff_ms = %sample.backoff_ms,
+            http_statuses = ?sample.http_statuses, retries = sample.retries, backoff_ms = %sample.backoff_ms,
             input_tokens = sample.input_tokens, output_tokens = sample.output_tokens, "QA timing");
         let _ = TRACE.try_with(|slot| {
             let mut trace = slot.borrow_mut();
@@ -137,6 +143,19 @@ mod tests {
         assert_eq!(sample.status, "cancelled");
         assert_eq!(sample.retries, 0);
         assert!(sample.backoff_ms >= 20);
+    }
+
+    #[tokio::test]
+    async fn captures_http_statuses_without_response_content() {
+        let (_, trace) = capture(async {
+            let mut timer = Timer::start("vision_read");
+            for status in [429, 503, 503, 502, 200] {
+                timer.headers(status);
+            }
+            timer.finish("ok");
+        })
+        .await;
+        assert_eq!(trace.samples[0].http_statuses, [429, 503, 503, 502, 200]);
     }
 
     #[tokio::test]

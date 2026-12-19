@@ -150,8 +150,8 @@ impl Nvidia {
                 .send()
                 .await
                 .map_err(transport)?;
-            timer.headers();
             let status = r.status().as_u16();
+            timer.headers(status);
             let retry_after = r
                 .headers()
                 .get("retry-after")
