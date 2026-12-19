@@ -227,6 +227,62 @@ async fn grounding_adaptive2_checks_content_and_passes_only_untrusted_gaps()
 }
 
 #[tokio::test]
+async fn grounding_adaptive_repair_revalidates_once_without_leaking_the_bad_draft()
+-> Result<(), Box<dyn Error>> {
+    for valid in [true, false] {
+        let mut script = StubLanguageModel::new()
+            .with_json(json!({"answer":"","ids":[]}))
+            .with_json(json!({"action":"abstain","value":"invalid","ids":[]}))
+            .with_json(json!({"answer":"unverified draft","ids":[]}))
+            .with_json(json!({"answer":"106","ids":if valid {vec![1]} else {vec![999]}}));
+        if valid {
+            script = script.with_json(json!({"supported":true}));
+        }
+        let reader = Arc::new(script);
+        let (mut service, corpus, _) = setup(reader.clone()).await?;
+        let models = &mut Arc::make_mut(&mut service.settings).models;
+        models.provider = domain::settings::ModelProvider::Nvidia;
+        models.nvidia_model = domain::settings::NvidiaModel::Super;
+        let (tx, mut rx) = mpsc::channel(10);
+        let run = AgentOptions {
+            adaptive: notebook::agent::AdaptiveMode::Repair,
+            ..options()
+        };
+        let result = service
+            .run_agentic(
+                corpus.topic,
+                "How many Cedar templates were in the first survey?".into(),
+                vec![corpus.paper_ids["origin.md"]],
+                run,
+                &tx,
+            )
+            .await;
+        let calls = reader.requests();
+        let schemas = calls
+            .iter()
+            .filter_map(|c| c.schema.as_ref().map(|s| s.name.as_str()))
+            .collect::<Vec<_>>();
+        let mut expected = vec!["quick_synthesis", "decision", "synthesis", "synthesis"];
+        if valid {
+            expected.push("support");
+        }
+        assert_eq!(schemas, expected);
+        let repair = format!("{:?}", calls.get(3).ok_or("missing repair")?.request.input);
+        assert!(!repair.contains("unverified draft"));
+        assert!(repair.contains("citation_error"));
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+        if valid {
+            result?;
+            assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text=="106 [S1]"));
+        } else {
+            assert!(result.is_err());
+            assert!(rx.try_recv().is_err());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_agent_repairs_searches_calculates_and_reviews() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

@@ -144,7 +144,7 @@ async fn run_paper(
     article: Article,
     output: &mut fs::File,
     deadline: Instant,
-    experiment: Option<SuperMode>,
+    experiment: Option<AdaptiveMode>,
 ) -> Result<usize, RunError> {
     let papers = PaperRepo::new(service.db.clone());
     let passages = PassageRepo::new(service.db.clone());
@@ -234,11 +234,7 @@ async fn run_paper(
                     deadline
                 },
                 reviewer: None,
-                adaptive: match experiment {
-                    Some(SuperMode::Adaptive) => AdaptiveMode::Original,
-                    Some(SuperMode::Audited) => AdaptiveMode::Audited,
-                    _ => AdaptiveMode::Off,
-                },
+                adaptive: experiment.unwrap_or_default(),
                 progress: |stage| eprintln!("  {stage}"),
             };
             let (run, (raw_answer, finished, first_visible_ms)) = tokio::join!(
@@ -352,6 +348,7 @@ async fn main() -> Result<(), RunError> {
         Some("both") => Some(("both", SuperMode::FastBoth)),
         Some("adaptive") => Some(("adaptive", SuperMode::Adaptive)),
         Some("adaptive2") => Some(("adaptive2", SuperMode::Audited)),
+        Some("adaptive2-repair") => Some(("adaptive2-repair", SuperMode::Audited)),
         _ => None,
     };
     if variant.is_some() {
@@ -367,7 +364,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive or adaptive2".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2 or adaptive2-repair".into(),
             );
         }
     };
@@ -509,7 +506,12 @@ async fn main() -> Result<(), RunError> {
             article,
             &mut output,
             deadline,
-            variant.map(|(_, mode)| mode),
+            variant.map(|(label, mode)| match mode {
+                SuperMode::Adaptive => AdaptiveMode::Original,
+                SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
+                SuperMode::Audited => AdaptiveMode::Audited,
+                _ => AdaptiveMode::Off,
+            }),
         )
         .await
         {

@@ -75,6 +75,14 @@ Record 300 s timeouts in latency. Check credit-free offline regressions,
 run workspace gates, and report disagreement between cited quotes and
 paragraph attribution independently of historical F1.
 
+## Separate repair probe
+The frozen v2 run stopped one question after an uncited final synthesis.
+In an isolated adaptive2-repair checkpoint, allow one fresh synthesis
+after invalid citation metadata. Include only the validation issue and
+original evidence. Recheck the budget, deadline, citation bindings and
+review. Repeated invalid metadata must fail without emitting an answer.
+Do not replace the failed row or change the original adaptive2 mode.
+
 ## Complexity Tracking
 No exceptions. Limit the cache and metrics by design. Avoid adding a
 second observability stack or a model runtime on the developer machine.

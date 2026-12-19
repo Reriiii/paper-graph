@@ -23,6 +23,14 @@ pub enum AdaptiveMode {
     Off,
     Original,
     Audited,
+    /// Audited fast path with one separately measured citation repair.
+    Repair,
+}
+
+impl AdaptiveMode {
+    fn audited(self) -> bool {
+        matches!(self, Self::Audited | Self::Repair)
+    }
 }
 
 /// Run policy supplied by a trusted caller, separate from document data.
@@ -206,7 +214,7 @@ impl AskService {
         handoff: Option<&mut String>,
     ) -> Result<Option<ValidatedAnswer>, AppError> {
         let quick = handoff.is_some();
-        let audited = quick && options.adaptive == AdaptiveMode::Audited;
+        let audited = quick && options.adaptive.audited();
         self.check_budget().await?;
         (options.progress)(if quick {
             "quick synthesis"
@@ -217,56 +225,66 @@ impl AskService {
             "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
         let name = self.settings.models.answer();
         let reader = self.model.as_ref();
-        let req = request(
-            topic,
-            name,
-            if audited { QUICK_READ } else { SYNTHESIZE },
-            &data,
-        );
-        if !reader.fits_prompt(&req).await {
-            if quick {
-                return Ok(None);
+        let mut can_repair = !quick && options.adaptive == AdaptiveMode::Repair;
+        let proposal = loop {
+            let req = request(
+                topic,
+                name,
+                if audited { QUICK_READ } else { SYNTHESIZE },
+                &data,
+            );
+            if !reader.fits_prompt(&req).await {
+                if quick {
+                    return Ok(None);
+                }
+                return Err(failed("Synthesis context cannot fit the evidence."));
             }
-            return Err(failed("Synthesis context cannot fit the evidence."));
-        }
-        let format = JsonSchema {
-            name: if quick {
-                "quick_synthesis"
-            } else {
-                "synthesis"
-            }
-            .into(),
-            strict: true,
-            schema: json!({"type":"object","properties":{
+            let format = JsonSchema {
+                name: if quick {
+                    "quick_synthesis"
+                } else {
+                    "synthesis"
+                }
+                .into(),
+                strict: true,
+                schema: json!({"type":"object","properties":{
                 "answer":{"type":"string"},
                 "ids":{"type":"array","maxItems":10,"items":{"type":"integer","enum":visible.iter().map(|s|s.id).collect::<Vec<_>>()}}
             },"required":["answer","ids"],"additionalProperties":false}),
-        };
-        let draft = match generate_typed::<Synthesis>(reader, req, format).await {
-            Ok(response) => response.value,
-            Err(ModelError::InvalidResponse { .. }) if quick => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let step = Decision {
-            action: if draft.answer.trim().is_empty() {
-                "abstain"
-            } else {
-                "answer"
+            };
+            let draft = match generate_typed::<Synthesis>(reader, req, format).await {
+                Ok(response) => response.value,
+                Err(ModelError::InvalidResponse { .. }) if quick => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let step = Decision {
+                action: if draft.answer.trim().is_empty() {
+                    "abstain"
+                } else {
+                    "answer"
+                }
+                .into(),
+                value: draft.answer,
+                ids: draft.ids,
+            };
+            if options.adaptive.audited() && !step.value.chars().any(char::is_alphanumeric) {
+                return Ok(None);
             }
-            .into(),
-            value: draft.answer,
-            ids: draft.ids,
+            match evidence::propose(&step, visible) {
+                Ok(proposal) if !quick || !proposal.proof.is_empty() => break proposal,
+                Err(reason) if can_repair => {
+                    can_repair = false;
+                    self.check_budget().await?;
+                    (options.progress)("repair citations");
+                    data["citation_error"] = json!(reason);
+                }
+                Err(reason) if !quick => return Err(failed(reason)),
+                _ => return Ok(None),
+            }
         };
-        if options.adaptive == AdaptiveMode::Audited
-            && !step.value.chars().any(char::is_alphanumeric)
-        {
-            return Ok(None);
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("citation_error");
         }
-        let proposal = match evidence::propose(&step, visible) {
-            Ok(proposal) if !quick || !proposal.proof.is_empty() => proposal,
-            Err(reason) if !quick => return Err(failed(reason)),
-            _ => return Ok(None),
-        };
         data["candidate"] = json!({"answer":proposal.claim,"cited_ids":proposal.proof});
         self.check_budget().await?;
         (options.progress)(if quick {
@@ -523,7 +541,7 @@ impl AskService {
             } else {
                 "validate"
             });
-            let proposal = if options.adaptive == AdaptiveMode::Audited
+            let proposal = if options.adaptive.audited()
                 && step.action == "answer"
                 && !step.value.chars().any(char::is_alphanumeric)
             {
