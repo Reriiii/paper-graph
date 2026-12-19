@@ -11,4 +11,5 @@ pub mod metered;
 pub mod nvidia;
 pub mod openai;
 pub mod stub;
+pub mod timing;
 pub mod traits;

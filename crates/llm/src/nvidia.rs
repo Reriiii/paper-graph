@@ -1,4 +1,6 @@
 //! NVIDIA API Catalog. Only fixed endpoints receive the credential.
+mod queries;
+use crate::timing::Timer;
 use crate::traits::{
     CallContext, Embedder, EmbeddingRequest, EmbeddingResponse, GenerationRequest, InputMessage,
     JsonResponse, JsonSchema, LanguageModel, ModelError, ModelInfo, Rankings, TextEvent, Usage,
@@ -21,6 +23,27 @@ const RANK: &str = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-r
 pub struct Nvidia {
     client: reqwest::Client,
     key: Option<reqwest::header::HeaderValue>,
+    mode: SuperMode,
+    queries: queries::Queries,
+}
+
+/// Explicit experiment. A normal client keeps the provider's reasoning defaults.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum SuperMode {
+    #[default]
+    Standard,
+    FastReview,
+    FastDraft,
+    FastBoth,
+}
+impl SuperMode {
+    fn direct(self, stage: &str) -> bool {
+        match stage {
+            "review" => matches!(self, Self::FastReview | Self::FastBoth),
+            "decision" => matches!(self, Self::FastDraft | Self::FastBoth),
+            _ => false,
+        }
+    }
 }
 
 fn invalid() -> ModelError {
@@ -70,17 +93,47 @@ impl Nvidia {
             .timeout(Duration::from_secs(220))
             .build()
             .map_err(transport)?;
-        Ok(Self { client, key })
+        Ok(Self {
+            client,
+            key,
+            mode: SuperMode::Standard,
+            queries: queries::Queries::default(),
+        })
     }
 
-    async fn post(&self, url: &'static str, body: &Value) -> Result<Vec<u8>, ModelError> {
-        self.request(url, Some(body)).await
+    #[must_use]
+    pub fn with_super_mode(mut self, mode: SuperMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    async fn post<T>(
+        &self,
+        url: &'static str,
+        body: &Value,
+        stage: &'static str,
+        decode: impl FnOnce(&[u8], &mut Timer) -> Result<T, ModelError>,
+    ) -> Result<T, ModelError> {
+        let mut timer = Timer::start(stage);
+        let result = self
+            .request(url, Some(body), &mut timer)
+            .await
+            .and_then(|bytes| decode(&bytes, &mut timer));
+        timer.finish(match &result {
+            Ok(_) => "ok",
+            Err(ModelError::Timeout) => "timeout",
+            Err(ModelError::RateLimited { .. }) => "rate_limited",
+            Err(ModelError::InvalidResponse { .. }) => "invalid",
+            Err(_) => "error",
+        });
+        result
     }
 
     async fn request(
         &self,
         url: &'static str,
         body: Option<&Value>,
+        timer: &mut Timer,
     ) -> Result<Vec<u8>, ModelError> {
         let key = self.key.as_ref().ok_or(ModelError::MissingApiKey)?;
         let mut retries = 0;
@@ -94,6 +147,7 @@ impl Nvidia {
                 .send()
                 .await
                 .map_err(transport)?;
+            timer.headers();
             let status = r.status().as_u16();
             let retry_after = r
                 .headers()
@@ -110,7 +164,7 @@ impl Nvidia {
                         return Err(ModelError::RateLimited { retry_after });
                     }
                     tracing::warn!(status, "Retrying NVIDIA request");
-                    tokio::time::sleep(delay).await;
+                    timer.backoff(delay).await;
                     retries += 1;
                     continue;
                 }
@@ -146,34 +200,52 @@ impl Nvidia {
             InputMessage::Assistant(t) => json!({"role":"assistant","content":t}),
         }));
         let mut body = json!({"model":model,"messages":messages,"temperature":0,"max_tokens":8192});
+        let stage = match format.as_ref().map(|s| s.name.as_str()) {
+            Some("review") => "review",
+            Some("decision") => "decision",
+            Some("synthesis") => "synthesis",
+            Some("support") => "support",
+            _ => "chat",
+        };
+        if model == NVIDIA_SUPER && self.mode.direct(stage) {
+            body["chat_template_kwargs"] = json!({"enable_thinking":false});
+        }
         if let Some(s) = format {
             body["response_format"] = json!({"type":"json_schema","json_schema":{"name":s.name,"strict":s.strict,"schema":s.schema}});
         }
-        decode_chat(&self.post(CHAT, &body).await?, &model)
+        self.post(CHAT, &body, stage, |bytes, timer| {
+            let (text, usage) = decode_chat(bytes, &model)?;
+            timer.usage(usage.input_tokens, usage.output_tokens);
+            Ok((text, usage))
+        })
+        .await
     }
 
     async fn vectors(
         &self,
         req: &EmbeddingRequest,
-        role: &str,
+        role: &'static str,
     ) -> Result<EmbeddingResponse, ModelError> {
         require(&req.context.model, NVIDIA_EMBED)?;
         let body = json!({"model":NVIDIA_EMBED,"input_type":role,"input":req.inputs,"dimensions":req.dimensions,"encoding_format":"float","truncate":"END"});
-        let result: Vectors =
-            serde_json::from_slice(&self.post(EMBED, &body).await?).map_err(|_| invalid())?;
-        let embeddings = ordered(
-            req.inputs.len(),
-            result.data.into_iter().map(|v| (v.index, v.embedding)),
-        )?;
-        if !embeddings.iter().flatten().all(|v| v.is_finite()) {
-            return Err(invalid());
-        }
-        let response = EmbeddingResponse {
-            embeddings,
-            usage: result.usage.usage(NVIDIA_EMBED),
-        };
-        check_embeddings(req, &response)?;
-        Ok(response)
+        self.post(EMBED, &body, role, |bytes, timer| {
+            let result: Vectors = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+            timer.usage(result.usage.prompt_tokens, 0);
+            let embeddings = ordered(
+                req.inputs.len(),
+                result.data.into_iter().map(|v| (v.index, v.embedding)),
+            )?;
+            if !embeddings.iter().flatten().all(|v| v.is_finite()) {
+                return Err(invalid());
+            }
+            let response = EmbeddingResponse {
+                embeddings,
+                usage: result.usage.usage(NVIDIA_EMBED),
+            };
+            check_embeddings(req, &response)?;
+            Ok(response)
+        })
+        .await
     }
 }
 
@@ -295,9 +367,16 @@ impl LanguageModel for Nvidia {
             struct Entry {
                 id: String,
             }
-            let bytes = self
-                .request("https://integrate.api.nvidia.com/v1/models", None)
-                .await?;
+            let mut timer = Timer::start("catalog");
+            let result = self
+                .request(
+                    "https://integrate.api.nvidia.com/v1/models",
+                    None,
+                    &mut timer,
+                )
+                .await;
+            timer.finish(if result.is_ok() { "ok" } else { "error" });
+            let bytes = result?;
             let catalog: Catalog = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
             Ok(catalog
                 .data
@@ -320,7 +399,7 @@ impl Embedder for Nvidia {
         &'a self,
         req: &'a EmbeddingRequest,
     ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
-        Box::pin(self.vectors(req, "query"))
+        Box::pin(self.queries.resolve(req, self.vectors(req, "query")))
     }
     fn rerank<'a>(
         &'a self,
@@ -332,19 +411,24 @@ impl Embedder for Nvidia {
             require(&ctx.model, NVIDIA_RERANK)?;
             let items: Vec<_> = passages.iter().map(|text| json!({"text":text})).collect();
             let body = json!({"model":NVIDIA_RERANK,"query":{"text":query},"passages":items,"truncate":"END"});
-            let result: Scores =
-                serde_json::from_slice(&self.post(RANK, &body).await?).map_err(|_| invalid())?;
-            let scores = ordered(
-                passages.len(),
-                result.rankings.into_iter().map(|v| (v.index, v.logit)),
-            )?;
-            if !scores.iter().all(|v| v.is_finite()) {
-                return Err(invalid());
-            }
-            Ok(Rankings {
-                scores,
-                usage: result.usage.unwrap_or_default().usage(NVIDIA_RERANK),
+            self.post(RANK, &body, "rerank", |bytes, timer| {
+                let result: Scores = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+                if let Some(counts) = &result.usage {
+                    timer.usage(counts.prompt_tokens, counts.completion_tokens);
+                }
+                let scores = ordered(
+                    passages.len(),
+                    result.rankings.into_iter().map(|v| (v.index, v.logit)),
+                )?;
+                if !scores.iter().all(|v| v.is_finite()) {
+                    return Err(invalid());
+                }
+                Ok(Rankings {
+                    scores,
+                    usage: result.usage.unwrap_or_default().usage(NVIDIA_RERANK),
+                })
             })
+            .await
         })
     }
 }
@@ -352,6 +436,19 @@ impl Embedder for Nvidia {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_modes_are_explicit_and_preserve_support_checks() {
+        for stage in ["review", "decision", "support", "synthesis", "chat"] {
+            assert!(!SuperMode::default().direct(stage));
+            assert_eq!(SuperMode::FastDraft.direct(stage), stage == "decision");
+            assert_eq!(SuperMode::FastReview.direct(stage), stage == "review");
+            assert_eq!(
+                SuperMode::FastBoth.direct(stage),
+                matches!(stage, "decision" | "review")
+            );
+        }
+    }
+
     #[test]
     fn provider_indices_must_be_a_permutation() -> Result<(), ModelError> {
         assert_eq!(ordered(2, [(1, 9), (0, 5)].into_iter())?, [5, 9]);
@@ -374,7 +471,9 @@ mod tests {
     #[tokio::test]
     async fn absent_credential_never_sends() -> Result<(), ModelError> {
         assert_eq!(
-            Nvidia::new(None)?.post(CHAT, &Value::Null).await,
+            Nvidia::new(None)?
+                .post(CHAT, &Value::Null, "chat", |_, _| Ok(()))
+                .await,
             Err(ModelError::MissingApiKey)
         );
         Ok(())
