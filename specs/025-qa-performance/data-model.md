@@ -1,0 +1,2 @@
+# Data
+Turn telemetry has elapsed milliseconds, bounded spans and counters. A provider span stores phase, timings, retries and token counts when available. No secrets, text, model reasoning, embeddings or document IDs in telemetry. The existing ignored public predictions still contain questions and answers. The volatile query cache is isolated by client, topic, model, dimensions and input. No schema migration.

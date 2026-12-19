@@ -1,0 +1,34 @@
+# NVIDIA QA performance and reliability
+## Summary
+Instrument the existing path before selecting faster settings. Compare
+separate checkpoints. Preserve 024 on disk.
+
+## Technical Context
+Rust 1.100.1. Reuse tokio, reqwest, serde, tracing, the existing
+agent, SQLite repositories and scorer. Local runs call hosted NVIDIA
+models only on public QASPER text. No inference on local hardware.
+
+## Constitution Check
+Before research I–V pass. Rust only, unchanged citation boundary, fixed
+remote hosts and bounded observations, offline tests, no new service.
+After design I–V pass. No new dependency. No user prompts in diagnostics.
+
+## Project Structure
+1. crates/llm measures individual remote calls, retries and token counts.
+   Use task-scoped, bounded data and structured logs. Distinguish the
+   first HTTP response from first generated token. Instrument agent
+   stages, tools and end-to-end turns without logging private content.
+2. crates/notebook/examples evaluates variants on disjoint checkpoint
+   paths. Test NVIDIA Super's thinking mode on selected roles, retaining
+   the reader's full investigation path and review. Keep unproven modes
+   in the diagnostic. Do not reduce the maximum generation length.
+3. crates/llm and crates/search optimize repeated query embedding with a
+   short-lived per-client cache, no cached source data or answers.
+   Rerun scoped ranking and verification. Put time limits on optional
+   embedding and reranking and retain keyword or fused results on failure.
+4. Compare paired outcomes, latency and reliability with 024. Keep
+   default quality intact. No new external API or release.
+
+## Complexity Tracking
+No exceptions. Limit the cache and metrics by design. Avoid adding a
+second observability stack or a model runtime on the developer machine.
