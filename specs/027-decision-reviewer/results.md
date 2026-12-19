@@ -5,6 +5,9 @@ quality over the [archived controls](../026-evidence-recovery/paired-19.md).
 The next experiment should test whether Decision can flag a need for more evidence
 while an independent reader checks the exact entity before publication.
 
+See the [follow-up routing study](routing-study.md) for the comparison with
+Adaptive v2, synthetic API checks and [proposed design](../../docs/nvidia-qa-design.md).
+
 ## Protocol
 On 2026-12-19 build `bc78332` ran the [text-only diagnostic](quickstart.md) on
 QASPER offsets 43–48. All 19 IDs and question strings matched the archive.

@@ -5,6 +5,9 @@ conditional on the checks below. The current app still runs its existing code.
 See the [paired study](../specs/021-verified-evidence/architecture-review.md)
 for the decision evidence and ceilings on reusing saved answers.
 
+The [NVIDIA model allocation proposal](nvidia-qa-design.md) applies these
+boundaries to the current agent, with experiments for recovery and review.
+
 ## Decision
 
 Keep a modular Rust application and one request coordinator. Each question part
