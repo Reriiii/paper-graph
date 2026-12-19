@@ -53,6 +53,7 @@ $mode = 'profile'
 | `draft` | Direct reader, standard verdict |
 | `both` | Direct reader and verdict |
 | `adaptive` | One direct synthesis and support check on an explicit, complete scope. On abstention, malformed output or insufficient support, start a fresh standard investigation. |
+| `adaptive2` | Check responsiveness, completeness, support and contradictions separately. On rejection, pass a bounded gap and the cited excerpt IDs to the full reader. |
 
 Direct roles request `enable_thinking=false`. Standard roles keep
 provider defaults. Each attempt has up to 300 seconds within the session
@@ -66,6 +67,25 @@ before resuming a run. Restarts fill missing rows, which changes the
 first-pass completion rate. The scorer includes missing rows as zero
 and rejects duplicates. A nonzero evaluation exit signals an incomplete
 run even when other rows were saved. Keep raw text and traces local.
+
+## Compare adaptive variants
+
+Run the same commands above for `adaptive` and `adaptive2`. Use offset
+30 and count 12 for the 43 development questions. For the separate 21
+questions change both commands and the filename to offset 42 and count 7.
+Preserve each original run log. See the [second comparison](adaptive2.md).
+
+The optional offline quote audit reads already saved predictions.
+
+```powershell
+& target/debug/examples/agentic_score.exe 42 7 --timings --quotes "$dir/adaptive2-42-7.jsonl"
+```
+
+Each answered row reports citation count, quotes found in exactly one
+source paragraph after whitespace normalization, and how many of these
+point to a reference paragraph omitted by passage overlap. Repeated,
+cross-paragraph or partial quotes may remain unresolved. This diagnostic
+does not change F1 or establish semantic support.
 
 ## Read the timings
 

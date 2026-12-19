@@ -1,5 +1,5 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
-//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] PREDICTIONS.jsonl [MORE_SHARDS...]
+//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] PREDICTIONS.jsonl [MORE_SHARDS...]
 use serde_json::Value;
 use std::{collections::BTreeMap, fs};
 type Rows = BTreeMap<String, Value>;
@@ -162,6 +162,57 @@ fn timings(predictions: &Rows) {
     }
 }
 
+// Audit attribution separately from historical F1. Map to source paragraphs
+// before consulting references. Partial and ambiguous matches stay unresolved.
+fn quote_audit(doc: &Value, p: &Value, gold: &[Value]) -> Option<(usize, usize, usize)> {
+    let citations = p["trace"]["citations"].as_array()?;
+    let predicted = p["predicted_evidence"].as_array()?;
+    let normalize = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let paragraphs: Vec<_> = doc["abstract"]
+        .as_str()
+        .into_iter()
+        .chain(
+            doc["full_text"]
+                .as_array()?
+                .iter()
+                .filter_map(|section| section["paragraphs"].as_array())
+                .flatten()
+                .filter_map(Value::as_str),
+        )
+        .map(|s| (s, normalize(s)))
+        .collect();
+    let mut mapped = 0;
+    let mut missed = 0;
+    for citation in citations {
+        let Some(text) = citation["quote"].as_str() else {
+            continue;
+        };
+        let quote = normalize(text);
+        if quote.is_empty() {
+            continue;
+        }
+        let mut candidates = paragraphs.iter().filter(|(_, body)| body.contains(&quote));
+        let Some((source, _)) = candidates.next() else {
+            continue;
+        };
+        if candidates.next().is_some() {
+            continue;
+        }
+        mapped += 1;
+        let referenced = gold
+            .iter()
+            .map(|v| &v["answer"])
+            .filter(|a| a["unanswerable"] == false)
+            .filter_map(|a| a["evidence"].as_array())
+            .flatten()
+            .any(|s| s.as_str() == Some(*source));
+        if referenced && !predicted.iter().any(|s| s.as_str() == Some(*source)) {
+            missed += 1;
+        }
+    }
+    Some((citations.len(), mapped, missed))
+}
+
 fn main() -> Result<(), Err> {
     let mut args = std::env::args().skip(1).peekable();
     let offset: usize = args.next().ok_or("missing offset")?.parse()?;
@@ -172,6 +223,7 @@ fn main() -> Result<(), Err> {
         return Err("invalid paper range".into());
     }
     let show_times = args.next_if(|s| s == "--timings").is_some();
+    let audit = args.next_if(|s| s == "--quotes").is_some();
     let mut predictions = Rows::new();
     for path in args {
         for (id, p) in rows(&path)? {
@@ -223,6 +275,15 @@ fn main() -> Result<(), Err> {
                 }
                 _ => return Err("invalid outcome".into()),
             }
+            if audit && p["outcome"] == "answered" {
+                if let Some((quotes, mapped, missed)) = quote_audit(doc, &p, gold) {
+                    println!(
+                        "quotes id={id} total={quotes} mapped={mapped} missed_reference={missed}"
+                    );
+                } else {
+                    println!("quotes id={id} unavailable");
+                }
+            }
             let [a, b] = score(&p, gold);
             answer += a;
             evidence += b;
@@ -256,6 +317,23 @@ mod tests {
         t.elapsed = (1..=20).rev().collect();
         assert_eq!(t.percentiles(), Some((10, 19, 20)));
     }
+    #[test]
+    fn quote_audit_flags_reference_discarded_by_passage_overlap() {
+        let reference = "The counts are split across the two groups in the trial.";
+        let doc =
+            json!({"abstract":"Unrelated.","full_text":[{"paragraphs":[reference,"Elsewhere."]}]});
+        let gold = [json!({"answer":{"unanswerable":false,"evidence":[reference]}})];
+        let mut p = json!({"predicted_answer":"two","predicted_evidence":["Elsewhere."],
+            "trace":{"citations":[{"quote":"counts are split across\nthe two groups"}]}});
+        assert_eq!(score(&p, &gold)[1], 0.);
+        assert_eq!(quote_audit(&doc, &p, &gold), Some((1, 1, 1)));
+        p["predicted_evidence"] = json!([reference]);
+        assert_eq!(quote_audit(&doc, &p, &gold), Some((1, 1, 0)));
+        let ambiguous = json!({"abstract":reference,"full_text":[{"paragraphs":[reference]}]});
+        assert_eq!(quote_audit(&ambiguous, &p, &gold), Some((1, 0, 0)));
+        assert_eq!(quote_audit(&doc, &json!({}), &gold), None);
+    }
+
     #[test]
     fn references_and_abstentions_follow_diagnostic_conventions() {
         let gold = [json!({"answer":{"unanswerable":false,"yes_no":true,"evidence":["one"]}})];
