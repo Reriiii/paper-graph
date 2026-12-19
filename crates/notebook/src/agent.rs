@@ -382,13 +382,15 @@ impl AskService {
                 }
                 Err(error) => return Err(error.into()),
             };
+            // A repair message alone cannot change the result of repeating
+            // the same action on the same evidence. Paging into unseen
+            // excerpts still changes the window or the number seen.
             let state = (
                 visible.iter().map(|s| s.id).collect::<Vec<_>>(),
                 seen.len(),
                 step.action.clone(),
                 step.value.clone(),
                 step.ids.clone(),
-                feedback.is_empty(),
             );
             if (step.action == "abstain" && (!step.value.trim().is_empty() || !step.ids.is_empty()))
                 || !states.insert(state)

@@ -51,6 +51,14 @@ The existing workspace version supports Rust 1.85 and Windows MSVC.
 Cargo audit reported zero vulnerabilities. The hash consumes opaque bytes
 and does not parse documents. The cache lives only inside a provider client.
 
+## Repair loops
+One diagnostic timed out after two failed calculations, an invalid
+generation and a cancelled synthesis. Detect repeated actions using the
+evidence actually available, including the window and number of seen
+excerpts. Feedback alone does not make an unchanged action productive.
+Keep tool calls with new evidence and the independent final review.
+Clarify the integer tool's contract in repair feedback.
+
 ## Complexity Tracking
 No exceptions. Limit the cache and metrics by design. Avoid adding a
 second observability stack or a model runtime on the developer machine.

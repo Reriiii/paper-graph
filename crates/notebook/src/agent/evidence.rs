@@ -122,7 +122,7 @@ pub(super) fn propose(
             proof.clear();
             calculate(&action.value, visible, &action.ids, &mut proof)
                 .ok_or(
-                    "Use an integer expression such as 12 + 14. Each number must appear in one cited excerpt.",
+                    "Use at least two integers with +, -, * or exact division /. No parentheses or units. Each operand must appear as a whole number in exactly one of the selected excerpts. For a directly reported quantity use answer. Do not repeat a failed expression.",
                 )?
                 .to_string()
         }

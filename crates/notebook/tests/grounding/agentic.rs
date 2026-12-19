@@ -264,7 +264,6 @@ async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Erro
     let reader = Arc::new(
         StubLanguageModel::new()
             .with_json(invalid.clone())
-            .with_json(invalid.clone())
             .with_json(invalid)
             .with_json(json!({"answer":"fiction","ids":[999]})),
     );
@@ -305,13 +304,21 @@ async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Erro
 #[tokio::test]
 async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft()
 -> Result<(), Box<dyn Error>> {
-    for (supported, malformed) in [(true, false), (false, false), (true, true)] {
-        let invalid = json!({"action":"answer","value":"fiction","ids":[999]});
+    for (supported, malformed, calculation) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let invalid = if calculation {
+            json!({"action":"calculate","value":"106 + 999","ids":[1]})
+        } else {
+            json!({"action":"answer","value":"fiction","ids":[999]})
+        };
         let script = if malformed {
             StubLanguageModel::new().with_json(json!({"action":"abstain","value":"106","ids":[]}))
         } else {
             StubLanguageModel::new()
-                .with_json(invalid.clone())
                 .with_json(invalid.clone())
                 .with_json(invalid)
         };
@@ -332,11 +339,14 @@ async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft
             )
             .await?;
         let calls = reader.requests();
+        // One repair is enough to detect the exact same invalid proposal.
+        assert_eq!(calls.len(), if malformed { 3 } else { 4 });
         let synthesis = calls
             .iter()
             .find(|r| r.schema.as_ref().is_some_and(|s| s.name == "synthesis"))
             .ok_or("missing synthesis")?;
         assert!(!format!("{:?}", synthesis.request.input).contains("fiction"));
+        assert!(!format!("{:?}", synthesis.request.input).contains("106 + 999"));
         assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
         let AnswerEvent::Delta { text } = rx.try_recv()? else {
             return Err("missing answer".into());
