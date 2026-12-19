@@ -411,7 +411,7 @@ impl Embedder for Nvidia {
         query: &'a str,
         passages: &'a [&'a str],
     ) -> BoxFuture<'a, Result<Rankings, ModelError>> {
-        Box::pin(async move {
+        Box::pin(self.queries.rerank(ctx,query,passages,async move {
             require(&ctx.model, NVIDIA_RERANK)?;
             let items: Vec<_> = passages.iter().map(|text| json!({"text":text})).collect();
             let body = json!({"model":NVIDIA_RERANK,"query":{"text":query},"passages":items,"truncate":"END"});
@@ -433,7 +433,7 @@ impl Embedder for Nvidia {
                 })
             })
             .await
-        })
+        }))
     }
 }
 

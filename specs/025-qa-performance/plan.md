@@ -11,7 +11,7 @@ models only on public QASPER text. No inference on local hardware.
 ## Constitution Check
 Before research I–V pass. Rust only, unchanged citation boundary, fixed
 remote hosts and bounded observations, offline tests, no new service.
-After design I–V pass. No new dependency. No user prompts in diagnostics.
+After design I–V pass. Reuse workspace dependencies. No user prompts in diagnostics.
 
 ## Project Structure
 1. crates/llm measures individual remote calls, retries and token counts.
@@ -35,6 +35,21 @@ case. Test a single direct synthesis and independent support check on
 the initial window. Discard uncertain or invalid candidates, retaining
 the full reader, tool loop and reviewer under the original deadline.
 Keep this opt-in in agentic_eval. Do not enable it in web requests.
+
+## Retrieval reuse
+The direct diagnostic spent about five seconds per rerank. Key query
+vectors and scores separately by topic, role, fixed model and a SHA-256
+digest over length-delimited inputs in order. Store only numeric outputs.
+Recompute scoped candidates, order, answers and citations on every turn.
+Reject mismatched, incomplete and nonfinite responses before insertion.
+
+| Capability | Crate | Pure Rust | License | Maintained | Reason |
+|---|---|---|---|---|---|
+| Cache key | [sha2 0.11.3](https://docs.rs/sha2/0.11.3/sha2/) | Yes | MIT or Apache-2.0 | RustCrypto, May 2026 release, active December | Already locked, no new transitive packages. Avoid retaining exact source text or relying on a short map hash. |
+
+The existing workspace version supports Rust 1.85 and Windows MSVC.
+Cargo audit reported zero vulnerabilities. The hash consumes opaque bytes
+and does not parse documents. The cache lives only inside a provider client.
 
 ## Complexity Tracking
 No exceptions. Limit the cache and metrics by design. Avoid adding a
