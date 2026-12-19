@@ -278,6 +278,42 @@ impl Retriever {
             .await
     }
 
+    /// List printed visual labels from selected ready papers for tool discovery.
+    /// These locations are navigation hints only. Re-resolve each request with page_snapshot.
+    ///
+    /// # Errors
+    /// Propagates database failures.
+    pub async fn visual_labels(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+    ) -> Result<Vec<(i64, i64, String)>, StoreError> {
+        if scope.is_empty() {
+            return Ok(Vec::new());
+        }
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        self.db.call(move |conn|{
+            let mut q=conn.prepare(
+                "SELECT p.paper_id,p.page_start,substr(p.text,1,512) FROM passage p
+                 JOIN paper b ON b.id=p.paper_id JOIN topic_paper t ON b.id=t.paper_id
+                 WHERE t.topic_id=?1 AND b.status='ready' AND p.paper_id IN (SELECT value FROM json_each(?2))
+                 AND p.in_references=0 AND p.section=?3 AND p.page_start=p.page_end
+                 AND substr(p.text,1,length(?4)+1)=?4||char(10) ORDER BY p.paper_id,p.ordinal LIMIT 64")?;
+            let rows=q.query_map(params![filter.topic,filter.paper_ids,domain::dto::IMAGE_REGION_SECTION,domain::dto::PAGE_SNAPSHOT_LABEL],
+                |row|Ok((row.get(0)?,row.get(1)?,row.get::<_,String>(2)?)))?;
+            let mut labels=Vec::new();
+            for item in rows {
+                let (paper,page,text)=item?;
+                for line in text.lines().skip(1).take(8) {
+                    if let Some((kind,label))=line.split_once(' ') && let Some(key)=domain::dto::visual_caption_key(kind,label) {
+                        labels.push((paper,page,key));
+                    }
+                }
+            }
+            Ok(labels)
+        }).await
+    }
+
     /// Resolve the one page snapshot at an explicit location or a unique printed caption.
     pub async fn page_snapshot(
         &self,

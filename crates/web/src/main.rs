@@ -323,7 +323,8 @@ mod startup {
                 )
             } else if settings.models.is_nvidia() {
                 let client = Arc::new(Metered::new(
-                    llm::nvidia::Nvidia::new(api_key)?,
+                    llm::nvidia::Nvidia::new(api_key)?
+                        .with_super_mode(llm::nvidia::SuperMode::Audited),
                     Arc::new(sink),
                     pricing.clone(),
                 ));

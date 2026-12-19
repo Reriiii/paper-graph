@@ -4,7 +4,8 @@ use std::{path::PathBuf, time::Duration};
 
 use domain::{
     dto::{PdfVisual, visual_caption_key},
-    ids::PaperId,
+    error::AppError,
+    ids::{PaperId, TopicId},
 };
 use extract::{pdf::Limits, subprocess::image_region_isolated};
 use futures::future::BoxFuture;
@@ -26,15 +27,93 @@ pub enum VisualProperty {
 
 /// Verify a visible property in a selected original region.
 pub trait ImageVerifier: Send + Sync {
+    /// Scoped inspection for the evidence agent. Provider failures propagate separately.
+    fn inspect<'a>(
+        &'a self,
+        _topic: TopicId,
+        paper: PaperId,
+        page: u32,
+        question: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
+        Box::pin(async move {
+            Ok(self
+                .verify(paper, page, PdfVisual::Page, VisualProperty::Fact, question)
+                .await)
+        })
+    }
     /// An absent value means that the image or observation was inconclusive.
     fn verify<'a>(
         &'a self,
+        _paper: PaperId,
+        _page: u32,
+        _visual: PdfVisual,
+        _property: VisualProperty,
+        _question: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Only constructed when the server operator explicitly enables page uploads.
+pub struct NvidiaPageVerifier {
+    pub files: FileStore,
+    pub worker: PathBuf,
+    pub limits: Limits,
+    pub model: std::sync::Arc<dyn llm::traits::LanguageModel>,
+}
+
+impl ImageVerifier for NvidiaPageVerifier {
+    fn inspect<'a>(
+        &'a self,
+        topic: TopicId,
         paper: PaperId,
         page: u32,
-        visual: PdfVisual,
-        property: VisualProperty,
         question: &'a str,
-    ) -> BoxFuture<'a, Option<String>>;
+    ) -> BoxFuture<'a, Result<Option<String>, AppError>> {
+        Box::pin(async move {
+            let Some(path) = self.files.path_for(paper).await? else {
+                return Ok(None);
+            };
+            let Some(image) =
+                image_region_isolated(&self.worker, &path, page, PdfVisual::Page, &self.limits)
+                    .await
+                    .map_err(|_| AppError::ModelUnavailable {
+                        reason: "PDF page rendering failed.".into(),
+                    })?
+            else {
+                return Ok(None);
+            };
+            inspect_nvidia(self.model.as_ref(), topic, &image, question).await
+        })
+    }
+}
+
+/// Require a fresh pixel check before making a transcription available to the reader.
+///
+/// # Errors
+/// Propagates budget, provider and decoding failures.
+pub async fn inspect_nvidia(
+    model: &dyn llm::traits::LanguageModel,
+    topic: TopicId,
+    image: &str,
+    question: &str,
+) -> Result<Option<String>, AppError> {
+    let context = llm::traits::CallContext {
+        topic_id: Some(topic),
+        model: domain::settings::NVIDIA_SUPER.into(),
+        operation: domain::enums::UsageOperation::Answer,
+    };
+    let (text, _) = model
+        .inspect_image(context.clone(), image, question, None)
+        .await?;
+    let text = text.trim();
+    if text.is_empty() || text.len() > 8192 || text.eq_ignore_ascii_case("UNKNOWN") {
+        return Ok(None);
+    }
+    let (check, _) = model
+        .inspect_image(context, image, question, Some(text))
+        .await?;
+    Ok((check.trim() == "VERIFIED").then(|| text.to_owned()))
 }
 
 /// The PDF reader uses a worker process and submits only that region to localhost.

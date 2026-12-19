@@ -175,6 +175,24 @@ impl<M> Metered<M> {
 }
 
 impl<M: LanguageModel> LanguageModel for Metered<M> {
+    fn inspect_image<'a>(
+        &'a self,
+        context: CallContext,
+        image: &'a str,
+        question: &'a str,
+        verify: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, Usage), ModelError>> {
+        Box::pin(async move {
+            self.check_paid_call(&context).await?;
+            let result = self
+                .inner
+                .inspect_image(context.clone(), image, question, verify)
+                .await?;
+            self.record_usage(&context, &result.1).await;
+            Ok(result)
+        })
+    }
+
     fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {
         self.inner.fits_prompt(request)
     }
