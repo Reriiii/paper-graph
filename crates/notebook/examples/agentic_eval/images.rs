@@ -6,12 +6,13 @@ use domain::{
     ids::PaperId,
 };
 use futures::future::BoxFuture;
-use notebook::visual::{ImageVerifier, inspect_nvidia};
+use notebook::visual::{ImageVerifier, inspect_with_hint};
 
 pub(super) struct Figures {
     paper: PaperId,
     model: Arc<dyn LanguageModel>,
     assets: BTreeMap<u32, (PathBuf, String)>,
+    parser: Option<Arc<Nvidia>>,
 }
 
 impl Figures {
@@ -21,6 +22,7 @@ impl Figures {
         key: &str,
         figures: &[Figure],
         doc: &mut ExtractedDocument,
+        parser: Option<Arc<Nvidia>>,
     ) -> Result<BTreeMap<u32, String>, RunError> {
         if key.starts_with('.')
             || key.is_empty()
@@ -83,6 +85,7 @@ impl Figures {
                 paper,
                 model: service.model.clone(),
                 assets,
+                parser,
             }));
         }
         Ok(labels)
@@ -105,7 +108,7 @@ impl ImageVerifier for Figures {
             let invalid = || AppError::ModelUnavailable {
                 reason: "Invalid benchmark PNG.".into(),
             };
-            let image = tokio::task::spawn_blocking(move || {
+            let (image, bytes) = tokio::task::spawn_blocking(move || {
                 use std::io::Read;
                 if !fs::symlink_metadata(&path).ok()?.is_file() {
                     return None;
@@ -116,12 +119,31 @@ impl ImageVerifier for Figures {
                     .take(4 * 1024 * 1024 + 1)
                     .read_to_end(&mut bytes)
                     .ok()?;
-                extract::visual::inline_png(&bytes)
+                Some((extract::visual::inline_png(&bytes)?, bytes))
             })
             .await
             .map_err(|_| invalid())?
             .ok_or_else(invalid)?;
-            inspect_nvidia(self.model.as_ref(), topic, &image, question).await
+            let hint = if let Some(parser) = &self.parser {
+                eprintln!("  parse authorized benchmark page");
+                match parser.parse_png(bytes).await {
+                    Ok(text) => Some(text),
+                    Err(_) => {
+                        eprintln!("  parse unavailable, verify original pixels");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            inspect_with_hint(
+                self.model.as_ref(),
+                topic,
+                &image,
+                question,
+                hint.as_deref(),
+            )
+            .await
         })
     }
 }

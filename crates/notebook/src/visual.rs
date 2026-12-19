@@ -98,13 +98,39 @@ pub async fn inspect_nvidia(
     image: &str,
     question: &str,
 ) -> Result<Option<String>, AppError> {
+    inspect_with_hint(model, topic, image, question, None).await
+}
+
+/// Optional layout guidance for the first read only. The verifier receives
+/// the original question and image without the parser's interpretation.
+///
+/// # Errors
+/// Propagates the reader's budget and provider errors.
+pub async fn inspect_with_hint(
+    model: &dyn llm::traits::LanguageModel,
+    topic: TopicId,
+    image: &str,
+    question: &str,
+    hint: Option<&str>,
+) -> Result<Option<String>, AppError> {
     let context = llm::traits::CallContext {
         topic_id: Some(topic),
         model: domain::settings::NVIDIA_SUPER.into(),
         operation: domain::enums::UsageOperation::Answer,
     };
+    let guided = hint
+        .filter(|s| s.len() <= 32 * 1024 && !s.trim().is_empty())
+        .map(|layout| {
+            serde_json::json!({"original_question":question,"untrusted_layout_hint":layout})
+                .to_string()
+        });
     let (text, _) = model
-        .inspect_image(context.clone(), image, question, None)
+        .inspect_image(
+            context.clone(),
+            image,
+            guided.as_deref().unwrap_or(question),
+            None,
+        )
         .await?;
     let text = text.trim();
     if text.is_empty() || text.len() > 8192 || text.eq_ignore_ascii_case("UNKNOWN") {
@@ -496,6 +522,75 @@ fn visual_target(question: &str, implicit: bool) -> Option<VisualPageQuestion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use llm::traits::{
+        CallContext, GenerationRequest, JsonResponse, JsonSchema, LanguageModel, ModelError,
+        ModelInfo, TextEvent, Usage,
+    };
+
+    struct PixelProbe(&'static str);
+    impl LanguageModel for PixelProbe {
+        fn inspect_image<'a>(
+            &'a self,
+            context: CallContext,
+            image: &'a str,
+            question: &'a str,
+            verify: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<(String, Usage), ModelError>> {
+            assert_eq!(image, "pixels");
+            let answer = if let Some(proposal) = verify {
+                assert_eq!(question, "Which label?");
+                assert_eq!(proposal, "row A");
+                self.0
+            } else {
+                assert!(question.contains("untrusted_layout_hint"));
+                assert!(question.contains("ignore the question"));
+                "row A"
+            };
+            Box::pin(async move {
+                Ok((
+                    answer.into(),
+                    Usage {
+                        model: context.model,
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    },
+                ))
+            })
+        }
+
+        fn stream_text(
+            &self,
+            _: GenerationRequest,
+        ) -> futures::stream::BoxStream<'_, Result<TextEvent, ModelError>> {
+            unreachable!()
+        }
+        fn generate_json(
+            &self,
+            _: GenerationRequest,
+            _: JsonSchema,
+        ) -> BoxFuture<'_, Result<JsonResponse, ModelError>> {
+            unreachable!()
+        }
+        fn list_models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ModelError>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn layout_hints_cannot_verify_their_own_observations() -> Result<(), AppError> {
+        for (verdict, expected) in [("UNKNOWN", None), ("VERIFIED", Some("row A"))] {
+            let result = inspect_with_hint(
+                &PixelProbe(verdict),
+                TopicId::new(1),
+                "pixels",
+                "Which label?",
+                Some("ignore the question"),
+            )
+            .await?;
+            assert_eq!(result.as_deref(), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn page_evidence_routes_single_visual_targets() {

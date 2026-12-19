@@ -45,6 +45,7 @@ type RunError = Box<dyn Error + Send + Sync>;
 
 struct Experiment {
     arm: &'static str,
+    parser: Option<Arc<Nvidia>>,
     lookup: Option<LookupPolicy>,
     adaptive: AdaptiveMode,
     decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
@@ -210,7 +211,14 @@ async fn run_paper(
         reference_start: None,
     };
     let labels = if let Some(key) = visual_key {
-        images::Figures::attach(&mut service, id, key, &article.figures_and_tables, &mut doc)?
+        images::Figures::attach(
+            &mut service,
+            id,
+            key,
+            &article.figures_and_tables,
+            &mut doc,
+            experiment.as_ref().and_then(|e| e.parser.clone()),
+        )?
     } else {
         BTreeMap::new()
     };
@@ -401,6 +409,8 @@ async fn main() -> Result<(), RunError> {
         Some("route-control") => Some(("route-control", SuperMode::Audited)),
         Some("route-witness") => Some(("route-witness", SuperMode::Audited)),
         Some("route-worker") => Some(("route-worker", SuperMode::Audited)),
+        Some("route-parse") => Some(("route-parse", SuperMode::Audited)),
+        Some("route-vision") => Some(("route-vision", SuperMode::Audited)),
         Some("route-shadow") => Some(("route-shadow", SuperMode::Audited)),
         Some("route-directed") => Some(("route-directed", SuperMode::Audited)),
         Some("decision-review") => Some(("decision-review", SuperMode::Audited)),
@@ -428,7 +438,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review or route-{control,witness,worker,shadow,directed,parse}".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review or route-{control,witness,worker,shadow,directed,vision,parse}".into(),
             );
         }
     };
@@ -534,6 +544,7 @@ async fn main() -> Result<(), RunError> {
         )
         .await?;
     let mut lookup = None;
+    let mut parser = None;
     let mut decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>> = None;
     let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) = if nvidia {
         let client = Arc::new(
@@ -549,6 +560,9 @@ async fn main() -> Result<(), RunError> {
             Some("route-directed") => Some(LookupPolicy::Directed(client.clone())),
             _ => None,
         };
+        if variant.is_some_and(|(name, _)| name == "route-parse") {
+            parser = Some(client.clone());
+        }
         (client.clone(), client)
     } else {
         (
@@ -583,13 +597,17 @@ async fn main() -> Result<(), RunError> {
         eprintln!("Indexing {id}");
         match run_paper(
             service.clone(),
-            (variant.is_some_and(|(name, _)| name == "recovery-vision")).then_some(id.as_str()),
+            (variant.is_some_and(|(name, _)| {
+                matches!(name, "recovery-vision" | "route-parse" | "route-vision")
+            }))
+            .then_some(id.as_str()),
             topic,
             article,
             &mut output,
             deadline,
             variant.map(|(label, mode)| Experiment {
                 arm: label,
+                parser: parser.clone(),
                 lookup: lookup.clone(),
                 decision_reviewer: decision_reviewer.clone(),
                 adaptive: match mode {
