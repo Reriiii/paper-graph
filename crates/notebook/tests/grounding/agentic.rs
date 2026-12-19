@@ -386,15 +386,27 @@ async fn grounding_recovery_rewrites_before_abstaining() -> Result<(), Box<dyn E
     );
     let (service, corpus, _) = setup(reader.clone()).await?;
     let (tx, mut rx) = mpsc::channel(10);
-    service
-        .run_agentic(
-            corpus.topic,
-            "How many additional templates beyond Cedar?".into(),
-            vec![corpus.paper_ids["origin.md"]],
-            options(),
-            &tx,
-        )
-        .await?;
+    let (run, events) = notebook::agent::diagnostics::capture(service.run_agentic(
+        corpus.topic,
+        "How many additional templates beyond Cedar?".into(),
+        vec![corpus.paper_ids["origin.md"]],
+        options(),
+        &tx,
+    ))
+    .await;
+    run?;
+    assert!(
+        events
+            .iter()
+            .any(|e| e["gap"] == "Missing comparison population")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e["action"] == "reset"
+                && e["query"] == "Maple contributed additional templates")
+    );
+    assert!(!format!("{events:?}").contains("send a file"));
     let calls = reader.requests();
     assert_eq!(calls.len(), 5);
     assert!(format!("{:?}", calls[2].request.input).contains("Missing comparison population"));
@@ -405,6 +417,43 @@ async fn grounding_recovery_rewrites_before_abstaining() -> Result<(), Box<dyn E
         matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::Answered,citations,..}
         if citations.len()==1 && citations[0].quote.contains("Maple contributed"))
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_invalid_review_recovers_but_a_bogus_reason_is_an_error()
+-> Result<(), Box<dyn Error>> {
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"abstain","value":"","ids":[]}))
+            .with_json(json!({"verdict":"bad"}))
+            .with_json(json!({"action":"exhausted","value":"invented provider crash","ids":[]})),
+    );
+    let (service, corpus, _) = setup(model.clone()).await?;
+    let (tx, mut rx) = mpsc::channel(10);
+    let result = service
+        .run_agentic(
+            corpus.topic,
+            "How many Cedar templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(model.requests().len(), 3);
+    let AnswerEvent::Started {
+        conversation_id, ..
+    } = rx.try_recv()?
+    else {
+        return Err("missing start".into());
+    };
+    let saved = store::conversations::ConversationRepo::new(service.db)
+        .get(conversation_id)
+        .await?;
+    let last = saved.messages.last().ok_or("no turn")?;
+    assert_eq!(last.outcome, Some(Outcome::Error));
+    assert!(last.citations.is_empty());
     Ok(())
 }
 
@@ -457,6 +506,85 @@ async fn grounding_partial_requires_specific_review_and_survives_reload()
             .get(conversation_id)
             .await?;
         assert_eq!(saved.messages.last().ok_or("missing message")?.flags, flags);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounding_inspect_requires_a_scoped_page_and_cites_the_original()
+-> Result<(), Box<dyn Error>> {
+    for enabled in [true, false] {
+        let mut script = StubLanguageModel::new()
+            .with_json(json!({"action":"inspect","value":"Figure 7: Pipeline diagram","ids":[1]}));
+        if enabled {
+            script = script
+                .with_json(json!({"action":"answer","value":"Solar input","ids":[2]}))
+                .with_json(json!({"verdict":"publish","gap":""}));
+        } else {
+            script = script
+                .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                .with_json(json!({"verdict":"abstain","gap":"No figure"}))
+                .with_json(json!({"action":"exhausted","value":"unavailable_visual","ids":[]}));
+        }
+        let model = Arc::new(script);
+        let (mut service, corpus, _) = setup(model.clone()).await?;
+        let paper = corpus.paper_ids["origin.md"];
+        let source = "Figure 7 shows the diagram.";
+        let snapshot = format!("{PAGE_SNAPSHOT_LABEL}\nfigure 7");
+        let doc = extract::pdf::ExtractedDocument {
+            info: Default::default(),
+            page_count: 1,
+            reference_start: None,
+            pages: vec![extract::pdf::ExtractedPage {
+                number: 1,
+                blocks: vec![
+                    extract::pdf::TextBlock {
+                        kind: extract::pdf::BlockKind::Body,
+                        text: source.into(),
+                    },
+                    extract::pdf::TextBlock {
+                        kind: extract::pdf::BlockKind::ImageRegion,
+                        text: snapshot,
+                    },
+                ],
+            }],
+        };
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(paper, ingest::chunk::chunk(&doc, &Default::default())?)
+            .await?;
+        if enabled {
+            service.image_verifier = Some(Arc::new(FixtureImageVerifier(paper)));
+        }
+        let (tx, mut rx) = mpsc::channel(10);
+        service
+            .run_agentic(
+                corpus.topic,
+                "What label appears in Figure 7?".into(),
+                vec![paper],
+                options(),
+                &tx,
+            )
+            .await?;
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+        assert!(
+            matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text.contains("Solar input")==enabled)
+        );
+        let AnswerEvent::Completed {
+            outcome, citations, ..
+        } = rx.try_recv()?
+        else {
+            return Err("missing result".into());
+        };
+        assert_eq!(outcome == Outcome::Answered, enabled);
+        if enabled {
+            let citation = citations.first().ok_or("no image citation")?;
+            assert_eq!(citation.paper_id, Some(paper));
+            assert!(citation.quote.starts_with(PAGE_SNAPSHOT_LABEL));
+            assert!(format!("{:?}", model.requests().last()).contains("Solar input"));
+            assert!(format!("{:?}", model.requests().first()).contains("figure 7"));
+        } else {
+            assert!(citations.is_empty());
+        }
     }
     Ok(())
 }

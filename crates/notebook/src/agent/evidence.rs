@@ -11,6 +11,7 @@ pub(super) struct Excerpt {
     pub id: usize,
     pub(super) row: std::sync::Arc<RetrievedPassage>,
     text: String,
+    pub(super) observation: Option<String>,
 }
 
 impl Excerpt {
@@ -18,7 +19,7 @@ impl Excerpt {
         json!({"id":self.id,"paper":self.row.paper_id.get(),
             "title":preview(&self.row,String::new()).paper_title,
             "section":self.row.section.as_deref().unwrap_or_default().chars().take(100).collect::<String>(),
-            "quote":self.text})
+            "page":self.row.page_start,"quote":self.text, "verified_image_text":self.observation})
     }
 
     fn citation(&self, position: usize) -> CitationView {
@@ -59,6 +60,7 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt> {
                 id: all.len() + 1,
                 row: row.clone(),
                 text: text.into(),
+                observation: None,
             });
             rest = tail.trim_start();
         }

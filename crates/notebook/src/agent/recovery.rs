@@ -65,6 +65,7 @@ pub(super) fn insufficient(reason: &str) -> Result<ValidatedAnswer, AppError> {
         }
     };
     llm::timing::Timer::start("insufficient_evidence").finish(code);
+    diagnostics::record(|| json!({"stop":code}));
     let mut answer = ValidatedAnswer::not_found();
     answer.text = detail.into();
     Ok(answer)
@@ -123,5 +124,72 @@ pub(super) fn remember(history: &mut Vec<String>, action: &str, value: &str) {
     ));
     if history.len() > 12 {
         history.remove(0);
+    }
+}
+
+// A cross-reference placeholder is not a printed number. Resolve a unique label
+// of that kind in this paper only. Never substitute a different numbered table.
+pub(super) fn label<'a>(index: &'a [(i64, i64, String)], paper: PaperId, raw: &'a str) -> &'a str {
+    // Models often copy the entire caption. The index stores only the printed label.
+    let raw = raw.split_once(':').map_or(raw, |(label, _)| label).trim();
+    let lower = raw.to_lowercase();
+    let kind = if lower.contains("tabref") || lower == "table" {
+        "table "
+    } else if lower.contains("figref") || lower == "figure" {
+        "figure "
+    } else {
+        return raw;
+    };
+    let mut candidates = index
+        .iter()
+        .filter(|(id, _, name)| *id == paper.get() && name.starts_with(kind));
+    match (candidates.next(), candidates.next()) {
+        (Some((_, _, name)), None) => name,
+        _ => raw,
+    }
+}
+
+pub(super) async fn page(
+    retriever: &Retriever,
+    topic: TopicId,
+    source: &evidence::Excerpt,
+    label: &str,
+) -> Result<Option<RetrievedPassage>, AppError> {
+    let mut words = label.split_whitespace();
+    let Some((kind, number)) = words.next().zip(words.next()) else {
+        return Ok(None);
+    };
+    if words.next().is_some() {
+        return Ok(None);
+    }
+    let paper = [source.row.paper_id];
+    if let Some(key) = domain::dto::visual_caption_key(kind, number) {
+        return Ok(retriever
+            .page_snapshot(topic, &paper, None, Some(key))
+            .await?);
+    }
+    if kind.eq_ignore_ascii_case("page")
+        && let Ok(n) = number.parse::<u32>()
+        && n > 0
+    {
+        return Ok(retriever
+            .page_snapshot(topic, &paper, Some(n), None)
+            .await?);
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unresolved_labels_never_cross_papers_or_override_explicit_numbers() {
+        let paper = PaperId::new(2);
+        let mut menu = vec![(1, 1, "table 1".into()), (2, 2, "table 3".into())];
+        assert_eq!(label(&menu, paper, "Table TABREF11"), "table 3");
+        assert_eq!(label(&menu, paper, "Table 2"), "Table 2");
+        assert_eq!(label(&menu, paper, "Table 3: Group labels"), "Table 3");
+        menu.push((2, 4, "table 4".into()));
+        assert_eq!(label(&menu, paper, "TABREF11"), "TABREF11");
     }
 }

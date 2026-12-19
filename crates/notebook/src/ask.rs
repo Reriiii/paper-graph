@@ -557,7 +557,7 @@ impl AskService {
                     timer.finish("deadline");
                     Err(ModelError::Timeout.into())
                 },
-                answer = self.investigate(topic,&scope,&query,&options) => {
+                answer = Box::pin(self.investigate(topic,&scope,&query,&options)) => {
                     timer.finish(if answer.is_ok() { "ok" } else { "error" });
                     answer
                 },

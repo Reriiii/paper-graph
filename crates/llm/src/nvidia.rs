@@ -174,7 +174,9 @@ impl Nvidia {
                 429 => return Err(ModelError::RateLimited { retry_after }),
                 _ => {
                     tracing::warn!(status, "NVIDIA request rejected");
-                    return Err(unavailable());
+                    return Err(ModelError::Unavailable {
+                        reason: format!("NVIDIA returned HTTP {status}"),
+                    });
                 }
             }
             let mut bytes = Vec::new();

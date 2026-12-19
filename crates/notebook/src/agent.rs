@@ -1,4 +1,5 @@
 //! Opt-in, single-turn evidence search with model review.
+pub mod diagnostics;
 mod evidence;
 mod recovery;
 
@@ -62,7 +63,7 @@ struct Verdict {
     gap: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Review {
     Publish,
@@ -80,6 +81,7 @@ Return a JSON object. Select action and cite only the numeric excerpt ids needed
 • For how, why or a request for explanation give the shortest complete mechanism, covering each requested part. Never repeat the question, add sources or narrate the search.
 
 Illustrative outputs only, never evidence:
+Missing table cells or visual labels? Check visual_index for [paper,page,label]. Prefer inspect before another text search when a relevant visual is listed. Use one visible excerpt id from that paper, e.g. {"action":"inspect","value":"Table 3","ids":[1]}. A specific "page 4" is also valid. Only verified_image_text establishes visual facts. Cite its excerpt id.
 Was a control group included? {"action":"answer","ids":[2],"value":"Yes"}
 Which solvents? {"action":"answer","ids":[9],"value":"ethanol, water"}
 How many sites in total across two separate cohorts? {"action":"calculate","ids":[3,8],"value":"12 + 5"}
@@ -202,6 +204,7 @@ impl AskService {
         {
             return Ok(answer);
         }
+        diagnostics::record(|| json!({"stop":"unverified_synthesis"}));
         (options.progress)("insufficient evidence after synthesis");
         llm::timing::Timer::start("insufficient_evidence").finish("unverified_synthesis");
         let mut answer = ValidatedAnswer::not_found();
@@ -330,6 +333,7 @@ impl AskService {
                 "contradicted":verdict.contradicted})
             .to_string();
             (options.progress)("audit rejected");
+            diagnostics::record(|| json!({"stage":"quick_audit","feedback":feedback}));
             return Ok(None);
         }
         let format = JsonSchema {
@@ -427,6 +431,11 @@ impl AskService {
         if selected.is_empty() {
             return recovery::insufficient("no_hits");
         }
+        let visual_index = if self.image_verifier.is_some() {
+            retriever.visual_labels(topic, &selected).await?
+        } else {
+            Vec::new()
+        };
         for paper in &selected {
             if let Some(body) = retriever.ordered_body(topic, &[*paper]).await? {
                 rows.extend(body);
@@ -459,6 +468,8 @@ impl AskService {
         }
         let mut seen = HashSet::new();
         let mut states = HashSet::new();
+        let mut rewrites = HashSet::new();
+        let mut inspected = HashSet::new();
         let mut recovering = false;
         let mut recovered_at = None;
         let mut stalled = 0;
@@ -474,7 +485,7 @@ impl AskService {
             // The window limits one prompt. Further matches remain searchable.
             visible.truncate(32);
             let (req, mut data) = loop {
-                let data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),
+                let data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),"visual_index":visual_index,
                     "feedback":feedback,"recent_searches":searches,"degraded_retrieval":degraded_retrieval,"initial_hits":hits.len(),"vision_available":self.image_verifier.is_some(),"unseen_count":all.iter().filter(|e| !seen.contains(&e.id) && !visible.iter().any(|v| v.id==e.id)).count(),
                     "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
                 let req = request(topic, name, READ, &data);
@@ -496,6 +507,7 @@ impl AskService {
                 stalled = 0;
             }
             if stalled >= 3 && (!recovering || recovered_at == Some(seen.len())) {
+                diagnostics::record(|| json!({"fallback":"no_new_evidence"}));
                 progress("no new evidence");
                 return self.resolve_stall(topic, question, &visible, options).await;
             }
@@ -503,6 +515,7 @@ impl AskService {
                 progress("evidence recovery");
                 recovering = false;
                 let step = recovery::recover(topic, reader, name, &data).await?;
+                diagnostics::record(|| json!({"recovery":step.action}));
                 if step.action == "exhausted" && step.ids.is_empty() {
                     progress("insufficient evidence");
                     return recovery::insufficient(&step.value);
@@ -513,6 +526,7 @@ impl AskService {
                 match generate_typed::<Decision>(reader, req, schema(false)).await {
                     Ok(response) => response.value,
                     Err(ModelError::InvalidResponse { .. }) => {
+                        diagnostics::record(|| json!({"fallback":"malformed_decision"}));
                         return self.resolve_stall(topic, question, &visible, options).await;
                     }
                     Err(error) => return Err(error.into()),
@@ -521,6 +535,11 @@ impl AskService {
             // A repair message alone cannot change the result of repeating
             // the same action on the same evidence. Paging into unseen
             // excerpts still changes the window or the number seen.
+            diagnostics::record(|| {
+                json!({"action":step.action,"ids":step.ids.iter().take(32).collect::<Vec<_>>(),
+                "query":matches!(step.action.as_str(),"grep"|"section"|"search"|"reset"|"inspect"|"references").then(||diagnostics::brief(&step.value)),
+                "visible":visible.len(),"seen":seen.len(),"available":all.len()})
+            });
             let state = (
                 visible.iter().map(|s| s.id).collect::<Vec<_>>(),
                 seen.len(),
@@ -531,6 +550,17 @@ impl AskService {
             if (step.action == "abstain" && (!step.value.trim().is_empty() || !step.ids.is_empty()))
                 || !states.insert(state)
             {
+                diagnostics::record(|| json!({"fallback":"repeated_or_invalid_action"}));
+                if matches!(
+                    step.action.as_str(),
+                    "search" | "reset" | "section" | "inspect" | "grep" | "open" | "references"
+                ) && recovered_at != Some(seen.len())
+                {
+                    feedback="That check repeated without progress. Try a distinct lead or assess the verified subset.".into();
+                    recovering = true;
+                    stalled += 1;
+                    continue;
+                }
                 return self.resolve_stall(topic, question, &visible, options).await;
             }
             if matches!(
@@ -573,6 +603,16 @@ impl AskService {
                         matches
                     }
                     _ => {
+                        let normalized = term
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_lowercase();
+                        if !rewrites.insert((reset, normalized)) {
+                            feedback =
+                                "Already searched this query. Try a different operation.".into();
+                            continue;
+                        }
                         self.check_budget().await?;
                         progress(if reset {
                             "reset search"
@@ -600,6 +640,68 @@ impl AskService {
                     }
                     visible = found;
                 }
+                continue;
+            }
+            if step.action == "inspect" {
+                progress("inspect visual");
+                stalled += 1;
+                let timer = llm::timing::Timer::start("inspect");
+                recovery::remember(&mut searches, "inspect", &step.value);
+                let target = match step.ids.as_slice() {
+                    [id] => visible.iter().find(|s| s.id == *id),
+                    [] if selected.len() == 1 => visible
+                        .first()
+                        .filter(|s| selected.contains(&s.row.paper_id)),
+                    _ => None,
+                };
+                let Some((source, verifier)) = target.zip(self.image_verifier.as_ref()) else {
+                    feedback =
+                        "Visual inspection unavailable or no single visible source selected."
+                            .into();
+                    timer.finish("unavailable");
+                    continue;
+                };
+                let label = recovery::label(&visual_index, source.row.paper_id, &step.value);
+                let Some(page) = recovery::page(&retriever, topic, source, label).await? else {
+                    feedback =
+                        "No unique original page for that label. Check a different source.".into();
+                    timer.finish("no_page");
+                    continue;
+                };
+                let number =
+                    u32::try_from(page.page_start).map_err(|_| failed("Invalid PDF page"))?;
+                if !inspected.insert((page.passage_id, label.trim().to_lowercase())) {
+                    feedback = "This page and label have already been checked.".into();
+                    timer.finish("repeat");
+                    continue;
+                }
+                self.check_budget().await?;
+                let target = json!({"question":question,"label":label}).to_string();
+                let reading = match verifier
+                    .inspect(topic, page.paper_id, number, &target)
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(error) => {
+                        timer.finish("error");
+                        return Err(error);
+                    }
+                };
+                let Some(observation) = reading else {
+                    feedback="The original visual did not yield verified details. Never infer cells from a caption.".into();
+                    timer.finish("inconclusive");
+                    continue;
+                };
+                let mut item = evidence::excerpts(std::slice::from_ref(&page))
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| failed("Missing visual citation anchor."))?;
+                item.id = all.len() + 1;
+                item.observation = Some(observation);
+                all.push(item.clone());
+                visible.insert(0, item);
+                feedback = "Cite the image excerpt ID for facts from verified_image_text.".into();
+                timer.finish("verified");
                 continue;
             }
             if step.action == "references" {
@@ -719,6 +821,9 @@ impl AskService {
                 }
                 Err(error) => return Err(error.into()),
             };
+            diagnostics::record(
+                || json!({"verdict":verdict.verdict,"gap":diagnostics::brief(&verdict.gap)}),
+            );
             match verdict.verdict {
                 Review::Publish if step.action != "partial" && !proposal.proof.is_empty() => {
                     progress("approved");
