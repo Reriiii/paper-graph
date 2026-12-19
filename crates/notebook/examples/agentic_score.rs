@@ -1,7 +1,9 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
-//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] [--selected] [--replay] PREDICTIONS.jsonl [MORE_SHARDS...]
+//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] [--selected] [--replay] [--against CONTROL.jsonl] PREDICTIONS.jsonl [MORE_SHARDS...]
 #[path = "agentic_eval/identity.rs"]
 mod identity;
+#[path = "agentic_score/paired.rs"]
+mod paired;
 #[path = "agentic_score/replay.rs"]
 mod replay;
 use serde_json::Value;
@@ -318,6 +320,17 @@ fn main() -> Result<(), Err> {
     let audit = args.next_if(|s| s == "--quotes").is_some();
     let selected = args.next_if(|s| s == "--selected").is_some();
     let show_replay = args.next_if(|s| s == "--replay").is_some();
+    let mut pairs = paired::Pairs::default();
+    let mut control = if args.next_if(|s| s == "--against").is_some() {
+        if selected {
+            return Err("paired scoring requires the full paper range".into());
+        }
+        let base = rows(&args.next().ok_or("missing control path")?)?;
+        check_run(&base, corpus)?;
+        Some(base)
+    } else {
+        None
+    };
     let mut coverage = replay::Coverage::default();
     let mut predictions = Rows::new();
     for path in args {
@@ -356,6 +369,9 @@ fn main() -> Result<(), Err> {
             let answerable = gold.iter().all(|v| v["answer"]["unanswerable"] == false);
             let unanswerable = gold.iter().all(|v| v["answer"]["unanswerable"] == true);
             total += 1;
+            if let Some(base) = &mut control {
+                pairs.compare(q, gold, base, predictions.get(id))?;
+            }
             positive += i32::from(answerable);
             let Some(p) = predictions.remove(id) else {
                 missing += 1;
@@ -412,6 +428,12 @@ fn main() -> Result<(), Err> {
     }
     if !predictions.is_empty() || total == 0 {
         return Err("wrong evaluation slice".into());
+    }
+    if let Some(base) = control {
+        if !base.is_empty() {
+            return Err("wrong control slice".into());
+        }
+        pairs.report()?;
     }
     if show_replay {
         coverage.report();
