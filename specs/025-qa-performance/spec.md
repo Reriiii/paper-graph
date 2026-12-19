@@ -37,6 +37,15 @@ before recommending a faster inference mode. Verify fewer remote calls
 for repeated questions, no cross-scope hits and bounded optional waits
 offline even when service capacity varies. Report any missed targets.
 
+### US4 · Test adaptive verification
+Compare the original adaptive run with an opt-in second variant. A
+punctuation-only draft must not be published. A reviewer can flag a
+missing part or conflict for the full reader to investigate, using the
+same visible evidence, deadline and budget. Measure both modes on the
+next seven papers in addition to the original development slice. Keep
+the existing scorer comparable. Report evidence mapping limitations
+separately. Web defaults and historical checkpoints stay unchanged.
+
 ## Assumptions
 The 024 measurements used a different serving window. Reusing this set
 limits conclusions. No new provider, public release or personal uploads.

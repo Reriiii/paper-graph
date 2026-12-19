@@ -12,3 +12,8 @@
 ## Closeout
 - [x] T007 Run gates and record reproduction in quickstart.md.
 T001 precedes T002 and T003. Implement the diagnostic before selecting faster defaults. Run T007 last.
+
+## US4 · Adaptive verification experiment
+- [x] T008 [US4] Add failing tests for empty content, reviewer decisions and safe escalation in crates/notebook/tests/grounding/agentic.rs.
+- [x] T009 [US4] Wire the opt-in assessment and safe handoff in crates/notebook/src/agent.rs and examples/agentic_eval.rs.
+- [ ] T010 [US4] Compare fixed cohorts and report outcomes and gates in adaptive2.md.

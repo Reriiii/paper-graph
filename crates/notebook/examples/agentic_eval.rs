@@ -16,7 +16,10 @@ use llm::{
     nvidia::{Nvidia, SuperMode},
     traits::{Embedder, LanguageModel},
 };
-use notebook::{agent::AgentOptions, ask::AskService};
+use notebook::{
+    agent::{AdaptiveMode, AgentOptions},
+    ask::AskService,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -231,7 +234,11 @@ async fn run_paper(
                     deadline
                 },
                 reviewer: None,
-                adaptive: experiment == Some(SuperMode::Adaptive),
+                adaptive: match experiment {
+                    Some(SuperMode::Adaptive) => AdaptiveMode::Original,
+                    Some(SuperMode::Audited) => AdaptiveMode::Audited,
+                    _ => AdaptiveMode::Off,
+                },
                 progress: |stage| eprintln!("  {stage}"),
             };
             let (run, (raw_answer, finished, first_visible_ms)) = tokio::join!(
@@ -344,6 +351,7 @@ async fn main() -> Result<(), RunError> {
         Some("draft") => Some(("draft", SuperMode::FastDraft)),
         Some("both") => Some(("both", SuperMode::FastBoth)),
         Some("adaptive") => Some(("adaptive", SuperMode::Adaptive)),
+        Some("adaptive2") => Some(("adaptive2", SuperMode::Audited)),
         _ => None,
     };
     if variant.is_some() {
@@ -359,7 +367,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both or adaptive".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive or adaptive2".into(),
             );
         }
     };

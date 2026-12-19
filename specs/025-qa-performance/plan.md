@@ -59,6 +59,22 @@ excerpts. Feedback alone does not make an unchanged action productive.
 Keep tool calls with new evidence and the independent final review.
 Clarify the integer tool's contract in repair feedback.
 
+## Adaptive experiment 2
+Keep the first direct synthesis, tightening the output format for counts
+and multi-part answers. One independent direct reviewer issues a typed
+assessment of relevance, completeness, support and contradictions. On
+failure, give the full reader a bounded, untrusted gap and valid evidence
+IDs in the user data, never an instruction or an approved draft. Preserve
+access to all tools. Reject empty or punctuation-only prose along every
+v2 path. Keep original modes reproducible. Add an opt-in CLI checkpoint
+prefix adaptive2, using Super's existing direct template only on quick roles.
+
+Freeze both variants before comparing results. Evaluate sorted offsets
+30–41 and 42–48 on QASPER v0.3, scoring missing predictions as zero.
+Record 300 s timeouts in latency. Check credit-free offline regressions,
+run workspace gates, and report disagreement between cited quotes and
+paragraph attribution independently of historical F1.
+
 ## Complexity Tracking
 No exceptions. Limit the cache and metrics by design. Avoid adding a
 second observability stack or a model runtime on the developer machine.

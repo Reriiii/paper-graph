@@ -36,11 +36,12 @@ pub enum SuperMode {
     FastDraft,
     FastBoth,
     Adaptive,
+    Audited,
 }
 impl SuperMode {
     fn direct(self, stage: &str) -> bool {
         match stage {
-            "quick_synthesis" | "quick_support" => self == Self::Adaptive,
+            "quick_synthesis" | "quick_support" => matches!(self, Self::Adaptive | Self::Audited),
             "review" => matches!(self, Self::FastReview | Self::FastBoth),
             "decision" => matches!(self, Self::FastDraft | Self::FastBoth),
             _ => false,
@@ -444,10 +445,12 @@ mod tests {
     fn direct_modes_are_explicit_and_preserve_support_checks() {
         for stage in ["quick_synthesis", "quick_support"] {
             assert!(SuperMode::Adaptive.direct(stage));
+            assert!(SuperMode::Audited.direct(stage));
             assert!(!SuperMode::default().direct(stage));
         }
         for stage in ["review", "decision", "support", "synthesis", "chat"] {
             assert!(!SuperMode::Adaptive.direct(stage));
+            assert!(!SuperMode::Audited.direct(stage));
             assert!(!SuperMode::default().direct(stage));
             assert_eq!(SuperMode::FastDraft.direct(stage), stage == "decision");
             assert_eq!(SuperMode::FastReview.direct(stage), stage == "review");
