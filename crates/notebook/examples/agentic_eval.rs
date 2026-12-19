@@ -1,4 +1,6 @@
 //! Public QASPER diagnostic. Only explicit NVIDIA modes send inputs off machine.
+#[path = "agentic_eval/images.rs"]
+mod images;
 use domain::settings::Settings;
 use domain::{
     dto::AnswerEvent,
@@ -139,7 +141,8 @@ fn strip_markers(mut text: &str) -> String {
 }
 
 async fn run_paper(
-    service: AskService,
+    mut service: AskService,
+    visual_key: Option<&str>,
     topic: TopicId,
     article: Article,
     output: &mut fs::File,
@@ -193,11 +196,16 @@ async fn run_paper(
             }
         }
     }
-    let doc = ExtractedDocument {
+    let mut doc = ExtractedDocument {
         info: Default::default(),
         page_count: 1,
         pages: vec![ExtractedPage { number: 1, blocks }],
         reference_start: None,
+    };
+    let labels = if let Some(key) = visual_key {
+        images::Figures::attach(&mut service, id, key, &article.figures_and_tables, &mut doc)?
+    } else {
+        BTreeMap::new()
     };
     passages
         .replace_for_paper(id, chunk(&doc, &ChunkConfig::default())?)
@@ -225,7 +233,8 @@ async fn run_paper(
         }
         let started = Instant::now();
         eprintln!("question {} started", question.question_id);
-        let (result, timing): (Result<Prediction, RunError>, _) = llm::timing::capture(async {
+        // Keep the nested provider, channel and trace futures off the Windows main stack.
+        let turn = Box::pin(async {
             let (tx, mut rx) = mpsc::channel(64);
             let options = AgentOptions {
                 deadline: if experiment.is_some() {
@@ -239,9 +248,14 @@ async fn run_paper(
             };
             let (run, (raw_answer, finished, first_visible_ms)) = tokio::join!(
                 async {
-                    let result = service
-                        .run_agentic(topic, question.question.clone(), vec![id], options, &tx)
-                        .await;
+                    let result = Box::pin(service.run_agentic(
+                        topic,
+                        question.question.clone(),
+                        vec![id],
+                        options,
+                        &tx,
+                    ))
+                    .await;
                     drop(tx);
                     result
                 },
@@ -259,8 +273,10 @@ async fn run_paper(
                                 raw.push_str(&text);
                             }
                             AnswerEvent::Completed {
-                                outcome, citations, ..
-                            } => finished = Some((outcome, citations)),
+                                outcome,
+                                citations,
+                                flags,
+                            } => finished = Some((outcome, citations, flags)),
                             _ => {}
                         }
                     }
@@ -268,7 +284,7 @@ async fn run_paper(
                 }
             );
             run?;
-            let (outcome, citations) = finished.ok_or("missing completion")?;
+            let (outcome, citations, flags) = finished.ok_or("missing completion")?;
             let predicted_answer = match outcome {
                 Outcome::Answered => strip_markers(&raw_answer).trim().to_owned(),
                 Outcome::NotFound => "Unanswerable".into(),
@@ -278,6 +294,14 @@ async fn run_paper(
             for citation in &citations {
                 if let Some(passage_id) = citation.passage_id {
                     let passage = passages.get(passage_id).await?;
+                    if passage.page_start > 1 {
+                        if let Ok(page) = u32::try_from(passage.page_start)
+                            && let Some(label) = labels.get(&page)
+                        {
+                            evidence.insert(label.clone());
+                        }
+                        continue;
+                    }
                     for (start, end, paragraph) in &index {
                         let overlap =
                             (*end).min(passage.char_end) - (*start).max(passage.char_start);
@@ -298,15 +322,17 @@ async fn run_paper(
                 outcome,
                 trace: serde_json::json!({
                     "elapsed_ms":started.elapsed().as_millis(), "first_visible_ms":first_visible_ms,
-                    "question":question.question,"citations":citations
+                    "question":question.question,"citations":citations,"partial":flags.contains(&domain::enums::AnswerFlag::PartialAnswer)
                 }),
             })
-        })
-        .await;
+        });
+        let ((result, timing), diagnostics): ((Result<Prediction, RunError>, _), _) =
+            notebook::agent::diagnostics::capture(Box::pin(llm::timing::capture(turn))).await;
         let timing = serde_json::to_value(timing)?;
         eprintln!("timing {} {timing}", question.question_id);
         match result {
             Ok(mut prediction) => {
+                prediction.trace["decisions"] = serde_json::Value::Array(diagnostics);
                 prediction.trace["timing"] = timing;
                 writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
                 count += 1;
@@ -317,11 +343,18 @@ async fn run_paper(
                     started.elapsed()
                 );
             }
-            Err(error) => eprintln!(
-                "question {} failed: {error} elapsed_ms={}",
-                question.question_id,
-                started.elapsed().as_millis()
-            ),
+            Err(error) => {
+                eprintln!(
+                    "decisions {} {}",
+                    question.question_id,
+                    serde_json::to_string(&diagnostics)?
+                );
+                eprintln!(
+                    "question {} failed: {error} elapsed_ms={}",
+                    question.question_id,
+                    started.elapsed().as_millis()
+                );
+            }
         }
     }
     Ok(count)
@@ -342,6 +375,8 @@ async fn main() -> Result<(), RunError> {
         .ok_or("invalid deadline")?;
     let mut mode = args.next();
     let variant = match mode.as_deref() {
+        Some("recovery") => Some(("recovery", SuperMode::Audited)),
+        Some("recovery-vision") => Some(("recovery-vision", SuperMode::Audited)),
         Some("profile") => Some(("profile", SuperMode::Standard)),
         Some("review") => Some(("review", SuperMode::FastReview)),
         Some("draft") => Some(("draft", SuperMode::FastDraft)),
@@ -364,7 +399,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2 or adaptive2-repair".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery or recovery-vision".into(),
             );
         }
     };
@@ -383,11 +418,11 @@ async fn main() -> Result<(), RunError> {
         .as_ref()
         .map_or_else(String::new, |id| format!("-{id}"));
     let path = if let Some((label, _)) = variant {
-        let dir = PathBuf::from("data/benchmarks/025-eval");
+        let dir = PathBuf::from("data/benchmarks/026-eval");
         fs::create_dir_all(&dir)?;
         dir.join(format!("{label}-{offset}-{limit}{suffix}.jsonl"))
     } else if nvidia {
-        let dir = PathBuf::from("data/benchmarks/024-eval");
+        let dir = PathBuf::from("data/benchmarks/026-eval");
         fs::create_dir_all(&dir)?;
         let prefix = match (super_model, tables) {
             (true, true) => "super-tables",
@@ -397,7 +432,7 @@ async fn main() -> Result<(), RunError> {
         };
         dir.join(format!("{prefix}-{offset}-{limit}{suffix}.jsonl"))
     } else {
-        root.join(format!("agent-{offset}-{limit}.jsonl"))
+        root.join(format!("agent-026-{offset}-{limit}.jsonl"))
     };
     let articles: BTreeMap<String, Article> = serde_json::from_reader(std::io::BufReader::new(
         fs::File::open(root.join("qasper-test-v0.3.json"))?,
@@ -502,6 +537,7 @@ async fn main() -> Result<(), RunError> {
         eprintln!("Indexing {id}");
         match run_paper(
             service.clone(),
+            (variant.is_some_and(|(name, _)| name == "recovery-vision")).then_some(id.as_str()),
             topic,
             article,
             &mut output,

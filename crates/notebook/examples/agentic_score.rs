@@ -224,6 +224,7 @@ fn main() -> Result<(), Err> {
     }
     let show_times = args.next_if(|s| s == "--timings").is_some();
     let audit = args.next_if(|s| s == "--quotes").is_some();
+    let selected = args.next_if(|s| s == "--selected").is_some();
     let mut predictions = Rows::new();
     for path in args {
         for (id, p) in rows(&path)? {
@@ -244,16 +245,24 @@ fn main() -> Result<(), Err> {
     let mut missing = 0;
     let mut positive = 0;
     let mut declined = 0;
+    let mut partial = 0;
+    let mut negative = 0;
+    let mut answered_negative = 0;
+    let mut reasons = BTreeMap::<String, usize>::new();
     let mut answer = 0.;
     let mut evidence = 0.;
     for doc in docs.values().skip(offset).take(count) {
         for q in doc["qas"].as_array().ok_or("missing questions")? {
             let id = q["question_id"].as_str().ok_or("missing question ID")?;
+            if selected && !predictions.contains_key(id) {
+                continue;
+            }
             let gold = q["answers"]
                 .as_array()
                 .filter(|a| !a.is_empty())
                 .ok_or("missing answers")?;
             let answerable = gold.iter().all(|v| v["answer"]["unanswerable"] == false);
+            let unanswerable = gold.iter().all(|v| v["answer"]["unanswerable"] == true);
             total += 1;
             positive += i32::from(answerable);
             let Some(p) = predictions.remove(id) else {
@@ -268,13 +277,29 @@ fn main() -> Result<(), Err> {
                 return Err("question or prediction mismatch".into());
             }
             match p["outcome"].as_str() {
-                Some("answered") => answered += 1,
+                Some("answered") => {
+                    answered += 1;
+                    partial += usize::from(p["trace"]["partial"] == true);
+                    answered_negative += usize::from(unanswerable);
+                }
                 Some("not_found") => {
                     refused += 1;
                     declined += i32::from(answerable);
+                    let reason = p["trace"]["timing"]["samples"]
+                        .as_array()
+                        .and_then(|events| {
+                            events
+                                .iter()
+                                .rev()
+                                .find(|e| e["stage"] == "insufficient_evidence")
+                        })
+                        .and_then(|e| e["status"].as_str())
+                        .unwrap_or("unspecified");
+                    *reasons.entry(reason.to_owned()).or_default() += 1;
                 }
                 _ => return Err("invalid outcome".into()),
             }
+            negative += usize::from(unanswerable);
             if audit && p["outcome"] == "answered" {
                 if let Some((quotes, mapped, missed)) = quote_audit(doc, &p, gold) {
                     println!(
@@ -293,6 +318,9 @@ fn main() -> Result<(), Err> {
     if !predictions.is_empty() || total == 0 {
         return Err("wrong evaluation slice".into());
     }
+    println!(
+        "selected_only={selected} partial={partial} answered_on_unanswerable={answered_negative}/{negative} stop_reasons={reasons:?}"
+    );
     println!(
         "n={total} answered={answered} abstained={refused} errors={missing} refused_on_answerable={declined}/{positive} answer_f1={:.3} evidence_f1={:.3}",
         answer * 100. / f64::from(total),
