@@ -20,6 +20,8 @@ use std::{collections::HashSet, sync::Arc, time::Instant};
 pub struct AgentOptions {
     /// Absolute cutoff shared by retrieval, reader and reviewer.
     pub deadline: Instant,
+    /// Diagnostic only. Try one reviewed synthesis before tool use.
+    pub adaptive: bool,
     /// Optional independently configured reviewer and its model name.
     /// Use the same billing and privacy boundary as the reader.
     pub reviewer: Option<(Arc<dyn LanguageModel>, String)>,
@@ -139,27 +141,61 @@ impl AskService {
         visible: &[&evidence::Excerpt<'_>],
         options: &AgentOptions,
     ) -> Result<ValidatedAnswer, AppError> {
+        if let Some(answer) = self
+            .synthesize(topic, question, visible, options, false)
+            .await?
+        {
+            return Ok(answer);
+        }
+        (options.progress)("abstained");
+        let mut answer = ValidatedAnswer::not_found();
+        answer.text = "I couldn't verify a complete answer from the available excerpts.".into();
+        Ok(answer)
+    }
+
+    async fn synthesize(
+        &self,
+        topic: TopicId,
+        question: &str,
+        visible: &[&evidence::Excerpt<'_>],
+        options: &AgentOptions,
+        quick: bool,
+    ) -> Result<Option<ValidatedAnswer>, AppError> {
         self.check_budget().await?;
-        (options.progress)("synthesize");
+        (options.progress)(if quick {
+            "quick synthesis"
+        } else {
+            "synthesize"
+        });
         let mut data = json!({"question":question,
             "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
         let name = self.settings.models.answer();
         let reader = self.model.as_ref();
         let req = request(topic, name, SYNTHESIZE, &data);
         if !reader.fits_prompt(&req).await {
+            if quick {
+                return Ok(None);
+            }
             return Err(failed("Synthesis context cannot fit the evidence."));
         }
         let format = JsonSchema {
-            name: "synthesis".into(),
+            name: if quick {
+                "quick_synthesis"
+            } else {
+                "synthesis"
+            }
+            .into(),
             strict: true,
             schema: json!({"type":"object","properties":{
                 "answer":{"type":"string"},
                 "ids":{"type":"array","maxItems":10,"items":{"type":"integer","enum":visible.iter().map(|s|s.id).collect::<Vec<_>>()}}
             },"required":["answer","ids"],"additionalProperties":false}),
         };
-        let draft = generate_typed::<Synthesis>(reader, req, format)
-            .await?
-            .value;
+        let draft = match generate_typed::<Synthesis>(reader, req, format).await {
+            Ok(response) => response.value,
+            Err(ModelError::InvalidResponse { .. }) if quick => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         let step = Decision {
             action: if draft.answer.trim().is_empty() {
                 "abstain"
@@ -170,40 +206,50 @@ impl AskService {
             value: draft.answer,
             ids: draft.ids,
         };
-        let proposal = evidence::propose(&step, visible).map_err(failed)?;
+        let proposal = match evidence::propose(&step, visible) {
+            Ok(proposal) if !quick || !proposal.proof.is_empty() => proposal,
+            Err(reason) if !quick => return Err(failed(reason)),
+            _ => return Ok(None),
+        };
         data["candidate"] = json!({"answer":proposal.claim,"cited_ids":proposal.proof});
         self.check_budget().await?;
-        (options.progress)("final review");
+        (options.progress)(if quick {
+            "quick review"
+        } else {
+            "final review"
+        });
         let (reviewer, review_name) = options
             .reviewer
             .as_ref()
             .map_or((reader, name), |(m, n)| (m.as_ref(), n.as_str()));
         let req = request(topic, review_name, DECIDE, &data);
         if !reviewer.fits_prompt(&req).await {
+            if quick {
+                return Ok(None);
+            }
             return Err(failed("Final review cannot fit the evidence."));
         }
         let format = JsonSchema {
-            name: "support".into(),
+            name: if quick { "quick_support" } else { "support" }.into(),
             strict: true,
             schema: json!({"type":"object","properties":{"supported":{"type":"boolean"}},
                 "required":["supported"],"additionalProperties":false}),
         };
-        let verdict = generate_typed::<Support>(reviewer, req, format)
-            .await?
-            .value;
+        let verdict = match generate_typed::<Support>(reviewer, req, format).await {
+            Ok(response) => response.value,
+            Err(ModelError::InvalidResponse { .. }) if quick => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
         if verdict.supported && !proposal.proof.is_empty() {
             (options.progress)("approved");
-            Ok(proposal.answer)
+            Ok(Some(proposal.answer))
         } else {
             (options.progress)(if proposal.proof.is_empty() {
                 "missing citations"
             } else {
                 "unsupported draft"
             });
-            (options.progress)("abstained");
-            let mut answer = ValidatedAnswer::not_found();
-            answer.text = "I couldn't verify a complete answer from the available excerpts.".into();
-            Ok(answer)
+            Ok(None)
         }
     }
 
@@ -271,6 +317,22 @@ impl AskService {
             return Err(failed("No searchable text available for agent review."));
         }
         let mut visible = evidence::initial(&all, &hits);
+        if options.adaptive
+            && options.reviewer.is_none()
+            && self.settings.models.answer() == domain::settings::NVIDIA_SUPER
+            && self.settings.models.is_nvidia()
+            && !visible.is_empty()
+            && !partial
+        {
+            visible.truncate(32);
+            if let Some(answer) = self
+                .synthesize(topic, question, &visible, options, true)
+                .await?
+            {
+                return Ok(answer);
+            }
+            progress("full investigation");
+        }
         let mut seen = HashSet::new();
         let mut states = HashSet::new();
         let mut feedback = String::new();

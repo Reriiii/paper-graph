@@ -29,6 +29,13 @@ After design I–V pass. No new dependency. No user prompts in diagnostics.
 4. Compare paired outcomes, latency and reliability with 024. Keep
    default quality intact. No new external API or release.
 
+## Diagnostic refinement
+A direct verdict rejected the correct derived total on an early paired
+case. Test a single direct synthesis and independent support check on
+the initial window. Discard uncertain or invalid candidates, retaining
+the full reader, tool loop and reviewer under the original deadline.
+Keep this opt-in in agentic_eval. Do not enable it in web requests.
+
 ## Complexity Tracking
 No exceptions. Limit the cache and metrics by design. Avoid adding a
 second observability stack or a model runtime on the developer machine.

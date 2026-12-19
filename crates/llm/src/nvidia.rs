@@ -35,10 +35,12 @@ pub enum SuperMode {
     FastReview,
     FastDraft,
     FastBoth,
+    Adaptive,
 }
 impl SuperMode {
     fn direct(self, stage: &str) -> bool {
         match stage {
+            "quick_synthesis" | "quick_support" => self == Self::Adaptive,
             "review" => matches!(self, Self::FastReview | Self::FastBoth),
             "decision" => matches!(self, Self::FastDraft | Self::FastBoth),
             _ => false,
@@ -205,6 +207,8 @@ impl Nvidia {
             Some("decision") => "decision",
             Some("synthesis") => "synthesis",
             Some("support") => "support",
+            Some("quick_synthesis") => "quick_synthesis",
+            Some("quick_support") => "quick_support",
             _ => "chat",
         };
         if model == NVIDIA_SUPER && self.mode.direct(stage) {
@@ -438,7 +442,12 @@ mod tests {
     use super::*;
     #[test]
     fn direct_modes_are_explicit_and_preserve_support_checks() {
+        for stage in ["quick_synthesis", "quick_support"] {
+            assert!(SuperMode::Adaptive.direct(stage));
+            assert!(!SuperMode::default().direct(stage));
+        }
         for stage in ["review", "decision", "support", "synthesis", "chat"] {
+            assert!(!SuperMode::Adaptive.direct(stage));
             assert!(!SuperMode::default().direct(stage));
             assert_eq!(SuperMode::FastDraft.direct(stage), stage == "decision");
             assert_eq!(SuperMode::FastReview.direct(stage), stage == "review");

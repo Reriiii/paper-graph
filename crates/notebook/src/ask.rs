@@ -517,6 +517,7 @@ impl AskService {
             agent = Some(crate::agent::AgentOptions {
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(300),
                 reviewer: None,
+                adaptive: false,
                 progress: |_| {},
             });
         }

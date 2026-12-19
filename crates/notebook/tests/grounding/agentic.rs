@@ -65,8 +65,81 @@ fn options() -> AgentOptions {
     AgentOptions {
         deadline: Instant::now() + Duration::from_secs(10),
         reviewer: None,
+        adaptive: false,
         progress: |_| {},
     }
+}
+
+#[tokio::test]
+async fn grounding_adaptive_rechecks_uncertain_evidence_before_emitting_any_text()
+-> Result<(), Box<dyn Error>> {
+    for mode in [
+        "supported",
+        "rejected",
+        "bad citation",
+        "invalid verdict",
+        "empty",
+    ] {
+        let (answer, ids) = match mode {
+            "supported" => ("106", vec![1]),
+            "bad citation" => ("fiction", vec![999]),
+            "empty" => ("", vec![]),
+            _ => ("fiction", vec![1]),
+        };
+        let mut script = StubLanguageModel::new().with_json(json!({"answer":answer,"ids":ids}));
+        let mut expected = vec!["quick_synthesis"];
+        if !matches!(mode, "bad citation" | "empty") {
+            expected.push("quick_support");
+            script = script.with_json(if mode == "invalid verdict" {
+                json!({"unexpected":true})
+            } else {
+                json!({"supported":mode=="supported"})
+            });
+        }
+        if mode != "supported" {
+            expected.extend(["decision", "review"]);
+            script = script
+                .with_json(json!({"action":"answer","value":"106","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""}));
+        }
+        let reader = Arc::new(script);
+        let (mut service, corpus, _) = setup(reader.clone()).await?;
+        let models = &mut Arc::make_mut(&mut service.settings).models;
+        models.provider = domain::settings::ModelProvider::Nvidia;
+        models.nvidia_model = domain::settings::NvidiaModel::Super;
+        let (tx, mut rx) = mpsc::channel(10);
+        let run = AgentOptions {
+            adaptive: true,
+            ..options()
+        };
+        service
+            .run_agentic(
+                corpus.topic,
+                "How many Cedar templates were in the first survey?".into(),
+                vec![corpus.paper_ids["origin.md"]],
+                run,
+                &tx,
+            )
+            .await?;
+        let calls = reader.requests();
+        let names: Vec<_> = calls
+            .iter()
+            .filter_map(|r| r.schema.as_ref().map(|s| s.name.as_str()))
+            .collect();
+        assert_eq!(names, expected, "{mode}");
+        for r in calls
+            .iter()
+            .filter(|r| r.schema.as_ref().is_some_and(|s| s.name == "decision"))
+        {
+            assert!(!format!("{:?}", r.request.input).contains("fiction"));
+        }
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Delta {text} if text=="106 [S1]"));
+        assert!(
+            matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::Answered, citations,..} if citations.len()==1)
+        );
+    }
+    Ok(())
 }
 
 #[tokio::test]

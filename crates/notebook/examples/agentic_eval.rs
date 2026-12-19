@@ -141,6 +141,7 @@ async fn run_paper(
     article: Article,
     output: &mut fs::File,
     deadline: Instant,
+    adaptive: bool,
 ) -> Result<usize, RunError> {
     let papers = PaperRepo::new(service.db.clone());
     let passages = PassageRepo::new(service.db.clone());
@@ -226,6 +227,7 @@ async fn run_paper(
             let options = AgentOptions {
                 deadline: deadline.min(started + Duration::from_secs(300)),
                 reviewer: None,
+                adaptive,
                 progress: |stage| eprintln!("  {stage}"),
             };
             let (run, (raw_answer, finished)) = tokio::join!(
@@ -322,6 +324,7 @@ async fn main() -> Result<(), RunError> {
         Some("review") => Some(("review", SuperMode::FastReview)),
         Some("draft") => Some(("draft", SuperMode::FastDraft)),
         Some("both") => Some(("both", SuperMode::FastBoth)),
+        Some("adaptive") => Some(("adaptive", SuperMode::Adaptive)),
         _ => None,
     };
     if variant.is_some() {
@@ -466,7 +469,17 @@ async fn main() -> Result<(), RunError> {
             add_tables(&id, &mut article)?;
         }
         eprintln!("Indexing {id}");
-        match run_paper(service.clone(), topic, article, &mut output, deadline).await {
+        let adaptive = matches!(variant, Some((_, SuperMode::Adaptive)));
+        match run_paper(
+            service.clone(),
+            topic,
+            article,
+            &mut output,
+            deadline,
+            adaptive,
+        )
+        .await
+        {
             Ok(count) => complete += count,
             Err(error) => eprintln!("paper {id} failed: {error}"),
         }
