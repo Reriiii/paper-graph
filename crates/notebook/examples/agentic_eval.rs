@@ -397,6 +397,7 @@ async fn main() -> Result<(), RunError> {
     let mut mode = args.next();
     let variant = match mode.as_deref() {
         Some("route-control") => Some(("route-control", SuperMode::Audited)),
+        Some("route-witness") => Some(("route-witness", SuperMode::Audited)),
         Some("decision-review") => Some(("decision-review", SuperMode::Audited)),
         Some("recovery") => Some(("recovery", SuperMode::Audited)),
         Some("recovery-vision") => Some(("recovery-vision", SuperMode::Audited)),
@@ -422,7 +423,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision or decision-review".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review, route-control or route-witness".into(),
             );
         }
     };
@@ -581,6 +582,7 @@ async fn main() -> Result<(), RunError> {
                 adaptive: match mode {
                     SuperMode::Adaptive => AdaptiveMode::Original,
                     SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
+                    SuperMode::Audited if label == "route-witness" => AdaptiveMode::Witness,
                     SuperMode::Audited => AdaptiveMode::Audited,
                     _ => AdaptiveMode::Off,
                 },

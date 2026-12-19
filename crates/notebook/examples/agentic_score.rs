@@ -158,7 +158,7 @@ impl ReviewStats {
         }
         for event in trace["timing"]["samples"].as_array().into_iter().flatten() {
             match event["stage"].as_str() {
-                Some("quick_support" | "review" | "support") => {
+                Some("quick_support" | "review" | "support" | "blind_read") => {
                     self.review_calls += 1;
                     self.generation_calls += 1;
                 }

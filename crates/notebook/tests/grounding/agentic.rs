@@ -192,6 +192,64 @@ async fn grounding_decision_reviews_only_validated_cited_answers() -> Result<(),
 }
 
 #[tokio::test]
+async fn grounding_witness_never_sees_the_draft_or_trusts_foreign_ids() -> Result<(), Box<dyn Error>>
+{
+    for foreign in [false, true] {
+        let script=StubLanguageModel::new()
+            .with_json(json!({"answer":"unsupported draft","ids":[1],"needs_check":true}))
+            .with_json(json!({"subject":"Cedar","relation":"first survey","finding":"untrusted alternative","ids":[if foreign{999}else{1}],"gap":""}))
+            .with_json(json!({"responsive":false,"supported":false,"complete":false,"contradicted":true,"gap":"verify subject"}))
+            .with_json(json!({"action":"answer","value":"106","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":""}));
+        let model = Arc::new(script);
+        let (mut svc, corpus, _) = setup(model.clone()).await?;
+        let cfg = &mut Arc::make_mut(&mut svc.settings).models;
+        cfg.provider = domain::settings::ModelProvider::Nvidia;
+        cfg.nvidia_model = domain::settings::NvidiaModel::Super;
+        let (tx, mut rx) = mpsc::channel(12);
+        svc.run_agentic(
+            corpus.topic,
+            "How many Cedar templates were in the first survey?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            AgentOptions {
+                adaptive: notebook::agent::AdaptiveMode::Witness,
+                ..options()
+            },
+            &tx,
+        )
+        .await?;
+        let calls = model.requests();
+        let mut reads = 0;
+        for call in &calls {
+            let data = format!("{:?}", call.request.input);
+            match call.schema.as_ref().map(|s| s.name.as_str()) {
+                Some("blind_read") => {
+                    reads += 1;
+                    for secret in [
+                        "unsupported draft",
+                        "verify subject",
+                        "candidate",
+                        "feedback",
+                        "cited_ids",
+                    ] {
+                        assert!(!data.contains(secret), "{secret}");
+                    }
+                }
+                Some("quick_support") => {
+                    assert_eq!(data.contains("untrusted alternative"), !foreign);
+                    assert_eq!(data.contains("invalid_witness"), foreign);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(reads, 1);
+        assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+        assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text=="106 [S1]"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_adaptive_rechecks_uncertain_evidence_before_emitting_any_text()
 -> Result<(), Box<dyn Error>> {
     for mode in [
