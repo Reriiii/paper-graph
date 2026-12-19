@@ -10,7 +10,7 @@
 [![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-b45309?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![MIT license](https://img.shields.io/badge/license-MIT-0f766e)](LICENSE)
 
-[Run locally](#run-locally) · [Core diagram](#how-it-works) · [Guides](#guides) · [Model setup](#model-setup) · [Evaluation](#evaluation)
+[Core diagram](#core-architecture) · [Run locally](#run-locally) · [Guides](#guides) · [Model setup](#model-setup) · [Evaluation](#evaluation)
 
 </div>
 
@@ -18,7 +18,11 @@ Paper Graph is a research notebook that runs on your computer. Group papers by t
 
 **New workspaces use NVIDIA Nemotron for AI features.** You can read PDFs, search by keyword, and explore the evidence graph without a key. For local inference, choose [llama.cpp](#other-providers).
 
-![Paper Graph with four papers on the left, suggested research questions in the center and tools on the right](docs/workspace-overview.png)
+## Core architecture
+
+[![Paper Graph architecture. SQLite stores passages and embeddings for the topic graph and hybrid search. NVIDIA reranks passages. A Nemotron reader uses local tools and a reviewer checks each draft before a cited answer or abstention.](docs/paper-graph-core.svg)](docs/paper-graph-core.svg)
+
+*Default NVIDIA workflow · [View full size](docs/paper-graph-core.svg) · [How it works](#how-it-works)*
 
 ## Run locally
 
@@ -37,6 +41,8 @@ cargo leptos watch
 
 > [!TIP]
 > To try the app with a generated three-page PDF, follow the [sample search](docs/first-search.md). To ask questions about your papers, [set up a model](#model-setup).
+
+![Paper Graph with four papers on the left, suggested research questions in the center and tools on the right](docs/workspace-overview.png)
 
 ## Guides
 
@@ -87,10 +93,6 @@ Restart the app after you change the configuration. Open **Settings** and select
 Local Qwen mode keeps inference on your machine. DOI and arXiv imports still contact external services. Scanned pages require [optional OCR](specs/018-ocr-throughput/quickstart.md).
 
 ## How it works
-
-[![Paper Graph architecture. SQLite stores passages and embeddings for the topic graph and hybrid search. NVIDIA reranks passages. A Nemotron reader uses local tools and a reviewer checks each draft before a cited answer or abstention.](docs/paper-graph-core.svg)](docs/paper-graph-core.svg)
-
-*Default NVIDIA workflow · [Open the full-size vector diagram](docs/paper-graph-core.svg)*
 
 1. **Index papers.** [Ingestion](crates/ingest) runs the [PDF parser](crates/extract) in a child process. [SQLite](crates/store) stores passages, page locations, and [embeddings](crates/llm). The [topic graph](crates/graph) shows citations, shared references, and similarity between papers.
 2. **Retrieve evidence.** [Hybrid search](crates/search/src/hybrid.rs) ranks passages in the selected papers by keyword relevance (BM25) and vector similarity (cosine). Reciprocal rank fusion combines the two lists. By default, NVIDIA reranks up to 24 candidates and the reader starts with up to 10. If reranking fails, the fused order is preserved.
