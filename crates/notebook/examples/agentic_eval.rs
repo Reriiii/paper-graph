@@ -13,7 +13,7 @@ use ingest::{
 };
 use llm::{
     local::LocalLlama,
-    nvidia::Nvidia,
+    nvidia::{Nvidia, SuperMode},
     traits::{Embedder, LanguageModel},
 };
 use notebook::{agent::AgentOptions, ask::AskService};
@@ -221,10 +221,10 @@ async fn run_paper(
         }
         let started = Instant::now();
         eprintln!("question {} started", question.question_id);
-        let result: Result<Prediction, RunError> = async {
+        let (result, timing): (Result<Prediction, RunError>, _) = llm::timing::capture(async {
             let (tx, mut rx) = mpsc::channel(64);
             let options = AgentOptions {
-                deadline,
+                deadline: deadline.min(started + Duration::from_secs(300)),
                 reviewer: None,
                 progress: |stage| eprintln!("  {stage}"),
             };
@@ -282,10 +282,12 @@ async fn run_paper(
                 outcome,
                 trace: serde_json::json!({"elapsed_ms":started.elapsed().as_millis(), "question":question.question,"citations":citations}),
             })
-        }
-        .await;
+        }).await;
+        let timing = serde_json::to_value(timing)?;
+        eprintln!("timing {} {timing}", question.question_id);
         match result {
-            Ok(prediction) => {
+            Ok(mut prediction) => {
+                prediction.trace["timing"] = timing;
                 writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
                 count += 1;
                 output.flush()?;
@@ -314,7 +316,17 @@ async fn main() -> Result<(), RunError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(seconds))
         .ok_or("invalid deadline")?;
-    let mode = args.next();
+    let mut mode = args.next();
+    let variant = match mode.as_deref() {
+        Some("profile") => Some(("profile", SuperMode::Standard)),
+        Some("review") => Some(("review", SuperMode::FastReview)),
+        Some("draft") => Some(("draft", SuperMode::FastDraft)),
+        Some("both") => Some(("both", SuperMode::FastBoth)),
+        _ => None,
+    };
+    if variant.is_some() {
+        mode = Some("nvidia-super".into());
+    }
     let super_model = matches!(
         mode.as_deref(),
         Some("nvidia-super" | "nvidia-super-tables")
@@ -333,7 +345,11 @@ async fn main() -> Result<(), RunError> {
     {
         return Err("only table probes accept one full question ID".into());
     }
-    let path = if nvidia {
+    let path = if let Some((label, _)) = variant {
+        let dir = PathBuf::from("data/benchmarks/025-eval");
+        fs::create_dir_all(&dir)?;
+        dir.join(format!("{label}-{offset}-{limit}.jsonl"))
+    } else if nvidia {
         let dir = PathBuf::from("data/benchmarks/024-eval");
         fs::create_dir_all(&dir)?;
         let prefix = match (super_model, tables) {
@@ -414,7 +430,10 @@ async fn main() -> Result<(), RunError> {
         )
         .await?;
     let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) = if nvidia {
-        let client = Arc::new(Nvidia::new(Some(&std::env::var("NVIDIA_API_KEY")?))?);
+        let client = Arc::new(
+            Nvidia::new(Some(&std::env::var("NVIDIA_API_KEY")?))?
+                .with_super_mode(variant.map(|(_, mode)| mode).unwrap_or_default()),
+        );
         (client.clone(), client)
     } else {
         (

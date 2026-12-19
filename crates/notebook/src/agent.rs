@@ -216,16 +216,20 @@ impl AskService {
     ) -> Result<ValidatedAnswer, AppError> {
         let progress = options.progress;
         progress("retrieve");
+        let retrieval = llm::timing::Timer::start("retrieval");
         let retriever = Retriever::new(
             self.db.clone(),
             self.embedder.clone(),
             RetrievalConfig::from(self.settings.as_ref()),
         );
-        let hits = match retriever
-            .retrieve(topic, scope, question)
-            .await
-            .map_err(|e| failed(&e.to_string()))?
-        {
+        let result = retriever.retrieve(topic, scope, question).await;
+        retrieval.finish(match &result {
+            Ok(search::hybrid::Retrieval::Hits { degraded: true, .. }) => "degraded",
+            Ok(search::hybrid::Retrieval::NotRelevant { .. }) => "no_hits",
+            Ok(_) => "ok",
+            Err(_) => "error",
+        });
+        let hits = match result.map_err(|e| failed(&e.to_string()))? {
             search::hybrid::Retrieval::Hits { passages, degraded } => {
                 if degraded {
                     progress("degraded retrieval");
@@ -331,6 +335,7 @@ impl AskService {
             }
             if step.action == "open" {
                 progress("open");
+                let tool = llm::timing::Timer::start("open");
                 stalled += 1;
                 let mut selected = Vec::new();
                 for id in step.ids {
@@ -344,10 +349,12 @@ impl AskService {
                 visible.retain(|row| !selected.iter().any(|s| s.id == row.id));
                 selected.extend(visible);
                 visible = selected;
+                tool.finish("ok");
                 continue;
             }
             if step.action == "grep" {
                 progress("grep");
+                let tool = llm::timing::Timer::start("grep");
                 stalled += 1;
                 let mut found = evidence::grep(&all, &seen, &step.value);
                 feedback = format!(
@@ -363,9 +370,17 @@ impl AskService {
                 found.truncate(16);
                 found.extend(visible);
                 visible = found;
+                tool.finish("ok");
                 continue;
             }
-            let proposal = match evidence::propose(&step, &visible) {
+            let check = llm::timing::Timer::start(if step.action == "calculate" {
+                "calculate"
+            } else {
+                "validate"
+            });
+            let proposal = evidence::propose(&step, &visible);
+            check.finish(if proposal.is_ok() { "ok" } else { "invalid" });
+            let proposal = match proposal {
                 Ok(value) => value,
                 Err(issue) => {
                     feedback = format!(
