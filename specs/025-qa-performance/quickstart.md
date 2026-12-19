@@ -3,7 +3,8 @@
 ## Offline checks
 
 From the workspace root run these commands in PowerShell. Two jobs and
-two test threads reduce pressure on small development machines.
+two test threads reduce pressure on small development machines. Run
+workspace and SSR tests sequentially because they share a binary path.
 
 ```powershell
 $env:CARGO_BUILD_JOBS = '2'

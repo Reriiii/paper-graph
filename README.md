@@ -121,6 +121,8 @@ In a [43-question QASPER diagnostic](specs/024-nvidia-grounded-qa/results.md) ac
 
 The sample informed development. Retrieval, prompts, and serving conditions changed together. Two questions exceeded the web app's five-minute deadline. Tables and figures can still lose context during extraction. [Reproduce the diagnostic](specs/024-nvidia-grounded-qa/quickstart.md#repeating-the-diagnostic).
 
+In a [follow-up comparison](specs/025-qa-performance/results.md), adaptive reasoning cut median time from 20.65 s to 3.91 s. Evidence F1 fell from 60.54 to 56.61 and one question timed out. The app keeps standard reasoning. [Profile each stage](specs/025-qa-performance/quickstart.md).
+
 <details>
 <summary>Earlier evaluation on a different dataset</summary>
 

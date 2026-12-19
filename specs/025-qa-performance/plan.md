@@ -45,7 +45,7 @@ Reject mismatched, incomplete and nonfinite responses before insertion.
 
 | Capability | Crate | Pure Rust | License | Maintained | Reason |
 |---|---|---|---|---|---|
-| Cache key | [sha2 0.11.3](https://docs.rs/sha2/0.11.3/sha2/) | Yes | MIT or Apache-2.0 | RustCrypto, May 2026 release, active December | Already locked, no new transitive packages. Avoid retaining exact source text or relying on a short map hash. |
+| Cache key | [sha2 0.11.3](https://docs.rs/sha2/0.11.3/sha2/) | Yes | MIT or Apache-2.0 | RustCrypto, active December 2026 | Already locked, no new transitive packages. Avoid retaining exact source text or relying on a short map hash. |
 
 The existing workspace version supports Rust 1.85 and Windows MSVC.
 Cargo audit reported zero vulnerabilities. The hash consumes opaque bytes
