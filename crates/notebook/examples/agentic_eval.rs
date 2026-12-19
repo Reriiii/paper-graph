@@ -19,7 +19,7 @@ use llm::{
     traits::{Embedder, LanguageModel},
 };
 use notebook::{
-    agent::{AdaptiveMode, AgentOptions},
+    agent::{AdaptiveMode, AgentOptions, LookupPolicy},
     ask::AskService,
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,7 @@ type RunError = Box<dyn Error + Send + Sync>;
 
 struct Experiment {
     arm: &'static str,
+    lookup: Option<LookupPolicy>,
     adaptive: AdaptiveMode,
     decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
 }
@@ -249,6 +250,7 @@ async fn run_paper(
                     deadline
                 },
                 reviewer: None,
+                lookup: experiment.as_ref().and_then(|e| e.lookup.clone()),
                 decision_reviewer: experiment
                     .as_ref()
                     .and_then(|e| e.decision_reviewer.clone()),
@@ -398,6 +400,9 @@ async fn main() -> Result<(), RunError> {
     let variant = match mode.as_deref() {
         Some("route-control") => Some(("route-control", SuperMode::Audited)),
         Some("route-witness") => Some(("route-witness", SuperMode::Audited)),
+        Some("route-worker") => Some(("route-worker", SuperMode::Audited)),
+        Some("route-shadow") => Some(("route-shadow", SuperMode::Audited)),
+        Some("route-directed") => Some(("route-directed", SuperMode::Audited)),
         Some("decision-review") => Some(("decision-review", SuperMode::Audited)),
         Some("recovery") => Some(("recovery", SuperMode::Audited)),
         Some("recovery-vision") => Some(("recovery-vision", SuperMode::Audited)),
@@ -423,7 +428,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review, route-control or route-witness".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review or route-{control,witness,worker,shadow,directed,parse}".into(),
             );
         }
     };
@@ -528,6 +533,7 @@ async fn main() -> Result<(), RunError> {
             None,
         )
         .await?;
+    let mut lookup = None;
     let mut decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>> = None;
     let (model, embedder): (Arc<dyn LanguageModel>, Arc<dyn Embedder>) = if nvidia {
         let client = Arc::new(
@@ -537,6 +543,12 @@ async fn main() -> Result<(), RunError> {
         if variant.is_some_and(|(label, _)| label == "decision-review") {
             decision_reviewer = Some(client.clone());
         }
+        lookup = match variant.map(|(name, _)| name) {
+            Some("route-worker") => Some(LookupPolicy::Lightning),
+            Some("route-shadow") => Some(LookupPolicy::Shadow(client.clone())),
+            Some("route-directed") => Some(LookupPolicy::Directed(client.clone())),
+            _ => None,
+        };
         (client.clone(), client)
     } else {
         (
@@ -578,11 +590,14 @@ async fn main() -> Result<(), RunError> {
             deadline,
             variant.map(|(label, mode)| Experiment {
                 arm: label,
+                lookup: lookup.clone(),
                 decision_reviewer: decision_reviewer.clone(),
                 adaptive: match mode {
                     SuperMode::Adaptive => AdaptiveMode::Original,
                     SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
-                    SuperMode::Audited if label == "route-witness" => AdaptiveMode::Witness,
+                    SuperMode::Audited if label == "route-witness" || lookup.is_some() => {
+                        AdaptiveMode::Witness
+                    }
                     SuperMode::Audited => AdaptiveMode::Audited,
                     _ => AdaptiveMode::Off,
                 },

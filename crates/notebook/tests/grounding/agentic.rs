@@ -66,6 +66,7 @@ fn options() -> AgentOptions {
         deadline: Instant::now() + Duration::from_secs(10),
         reviewer: None,
         decision_reviewer: None,
+        lookup: None,
         adaptive: notebook::agent::AdaptiveMode::Off,
         progress: |_| {},
     }

@@ -2,6 +2,8 @@
 mod decision_review;
 pub mod diagnostics;
 mod evidence;
+mod lookup;
+pub use lookup::LookupPolicy;
 mod recovery;
 mod witness;
 
@@ -50,6 +52,8 @@ pub struct AgentOptions {
     pub reviewer: Option<(Arc<dyn LanguageModel>, String)>,
     /// Explicit public benchmark only. Keep the normal generative reviewer for escalation.
     pub decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
+    /// Optional public evaluation worker, never configured by document content.
+    pub lookup: Option<LookupPolicy>,
     /// Receives stage names only, for notebook progress reporting.
     pub progress: fn(&'static str),
 }
@@ -242,6 +246,7 @@ impl AskService {
         });
         let mut data = json!({"question":question,
             "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
+        diagnostics::annotate_gaps(&mut data, options.adaptive);
         let name = self.settings.models.answer();
         let reader = self.model.as_ref();
         let mut can_repair = !quick && options.adaptive.audited();
@@ -523,6 +528,8 @@ impl AskService {
         let mut rewrites = HashSet::new();
         let mut inspected = HashSet::new();
         let mut recovering = false;
+        let mut pending_lookup = !feedback.is_empty() || hits.is_empty();
+        let mut attempted_lookup = false;
         let mut recovered_at = None;
         let mut stalled = 0;
         let reader = self.model.as_ref();
@@ -537,9 +544,10 @@ impl AskService {
             // The window limits one prompt. Further matches remain searchable.
             visible.truncate(32);
             let (req, mut data) = loop {
-                let data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),"visual_index":visual_index,
+                let mut data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),"visual_index":visual_index,
                     "feedback":feedback,"recent_searches":searches,"degraded_retrieval":degraded_retrieval,"initial_hits":hits.len(),"vision_available":self.image_verifier.is_some(),"unseen_count":all.iter().filter(|e| !seen.contains(&e.id) && !visible.iter().any(|v| v.id==e.id)).count(),
                     "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
+                diagnostics::annotate_gaps(&mut data, options.adaptive);
                 let req = request(topic, name, READ, &data);
                 if reader.fits_prompt(&req).await {
                     break (req, data);
@@ -566,7 +574,27 @@ impl AskService {
                     .resolve_stall(topic, question, &visible, options, &mut witnesses)
                     .await;
             }
-            let step = if recovering {
+            let lookup = if !attempted_lookup
+                && (pending_lookup || recovering)
+                && name == domain::settings::NVIDIA_SUPER
+                && self.settings.models.is_nvidia()
+                && let Some(policy) = &options.lookup
+            {
+                attempted_lookup = true;
+                let result = Box::pin(policy.propose(topic, reader, &data, options)).await;
+                if result.is_none() {
+                    progress("lookup unavailable, resume Super");
+                    diagnostics::replay(|| json!({"stage":"lookup_fallback"}));
+                }
+                self.check_budget().await?;
+                result
+            } else {
+                None
+            };
+            let step = if let Some(op) = lookup {
+                recovering = false;
+                op
+            } else if recovering {
                 progress("evidence recovery");
                 recovering = false;
                 let step = recovery::recover(topic, reader, name, &data).await?;
@@ -687,6 +715,11 @@ impl AskService {
                 recovery::remember(&mut searches, &step.action, term);
                 found.sort_by_key(|e| seen.contains(&e.id));
                 let new_count = found.iter().filter(|s| !seen.contains(&s.id)).count();
+                diagnostics::replay(|| {
+                    json!({"stage":"lookup_result","operation":step.action,
+                    "matches":found.len(),"unseen":new_count})
+                });
+                pending_lookup = new_count == 0;
                 feedback = format!(
                     "{} matches, {new_count} new. Try another strategy if needed.",
                     found.len()
@@ -927,6 +960,7 @@ impl AskService {
                 }
                 _ => {
                     progress("revise");
+                    pending_lookup = true;
                     stalled += 1;
                     feedback = format!("Rejected {:?}. {}", proposal.claim, verdict.gap);
                 }

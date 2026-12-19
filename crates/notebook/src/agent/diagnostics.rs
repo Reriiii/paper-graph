@@ -28,6 +28,31 @@ pub(super) fn replay(make: impl FnOnce() -> Value) {
     let _ = REPLAY.try_with(|()| record(make));
 }
 
+/// QASPER's formula tokens only describe omissions in the public text adapter.
+/// Never infer sharing permissions or tool calls from these markers.
+pub(super) fn annotate_gaps(data: &mut Value, mode: super::AdaptiveMode) {
+    if mode != super::AdaptiveMode::Witness || REPLAY.try_with(|()| ()).is_err() {
+        return;
+    }
+    let gaps: Vec<_> = data["evidence"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| {
+            v["quote"]
+                .as_str()
+                .is_some_and(|s| s.contains("INLINEFORM") || s.contains("DISPLAYFORM"))
+        })
+        .map(|v| v["id"].clone())
+        .collect();
+    if !gaps.is_empty() {
+        data["extraction"] = serde_json::json!({
+            "unresolved_formula_in":gaps,
+            "meaning":"INLINEFORM and DISPLAYFORM markers omit the formula. Do not use them as values. Other text remains available."
+        });
+    }
+}
+
 pub(super) fn window(stage: &'static str, visible: &[super::evidence::Excerpt]) {
     replay(|| {
         serde_json::json!({"stage":stage,

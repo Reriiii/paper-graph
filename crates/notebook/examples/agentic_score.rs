@@ -140,6 +140,8 @@ struct ReviewStats {
     routes: BTreeMap<&'static str, usize>,
     generation_calls: usize,
     review_calls: usize,
+    worker_calls: usize,
+    router_calls: usize,
 }
 
 impl ReviewStats {
@@ -158,6 +160,8 @@ impl ReviewStats {
         }
         for event in trace["timing"]["samples"].as_array().into_iter().flatten() {
             match event["stage"].as_str() {
+                Some("lightning_lookup") => self.worker_calls += 1,
+                Some("route_choice") => self.router_calls += 1,
                 Some("quick_support" | "review" | "support" | "blind_read") => {
                     self.review_calls += 1;
                     self.generation_calls += 1;
@@ -193,8 +197,12 @@ fn timings(predictions: &Rows) {
     }
     if reviews.generation_calls > 0 || !reviews.routes.is_empty() {
         println!(
-            "saved_text_generation_calls={} of_which_reviews={} decision_routes={:?}",
-            reviews.generation_calls, reviews.review_calls, reviews.routes
+            "saved_text_generation_calls={} of_which_reviews={} worker_calls={} router_calls={} decision_routes={:?}",
+            reviews.generation_calls + reviews.worker_calls,
+            reviews.review_calls,
+            reviews.worker_calls,
+            reviews.router_calls,
+            reviews.routes
         );
     }
     for (stage, mut t) in times {
