@@ -131,12 +131,52 @@ impl Times {
     }
 }
 
+// A question can have several reviews. Count model calls separately from
+// transport retries, retrieval and local actions.
+#[derive(Default)]
+struct ReviewStats {
+    routes: BTreeMap<&'static str, usize>,
+    generation_calls: usize,
+    review_calls: usize,
+}
+
+impl ReviewStats {
+    fn record(&mut self, trace: &Value) {
+        for event in trace["decisions"].as_array().into_iter().flatten() {
+            if event["stage"] == "decision_review" {
+                let route = match event["route"].as_str() {
+                    Some("approve") => "approve",
+                    Some("deep_review") => "deep_review",
+                    Some("investigate") => "investigate",
+                    Some("provider_fallback") => "provider_fallback",
+                    _ => "unknown",
+                };
+                *self.routes.entry(route).or_default() += 1;
+            }
+        }
+        for event in trace["timing"]["samples"].as_array().into_iter().flatten() {
+            match event["stage"].as_str() {
+                Some("quick_support" | "review" | "support") => {
+                    self.review_calls += 1;
+                    self.generation_calls += 1;
+                }
+                Some("quick_synthesis" | "decision" | "synthesis" | "recovery") => {
+                    self.generation_calls += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 // Summarize recorded completions only. Nested stages overlap, so never
 // add retrieval to query/rerank or investigation to generation.
 fn timings(predictions: &Rows) {
     let mut times = BTreeMap::<&str, Times>::new();
+    let mut reviews = ReviewStats::default();
     for prediction in predictions.values() {
         let trace = &prediction["trace"];
+        reviews.record(trace);
         times.entry("turn").or_default().record(trace);
         if let Some(ms) = trace["first_visible_ms"].as_u64() {
             times.entry("first_visible").or_default().elapsed.push(ms);
@@ -148,6 +188,12 @@ fn timings(predictions: &Rows) {
                 }
             }
         }
+    }
+    if reviews.generation_calls > 0 || !reviews.routes.is_empty() {
+        println!(
+            "saved_text_generation_calls={} of_which_reviews={} decision_routes={:?}",
+            reviews.generation_calls, reviews.review_calls, reviews.routes
+        );
     }
     for (stage, mut t) in times {
         if let Some((p50, p95, max)) = t.percentiles() {
@@ -333,6 +379,22 @@ fn main() -> Result<(), Err> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn counts_review_routes_separately_from_generation_and_retries() {
+        let mut stats = ReviewStats::default();
+        stats.record(&json!({"decisions":[
+            {"stage":"decision_review","route":"investigate"},
+            {"stage":"decision_review","route":"deep_review"},
+            {"verdict":"publish"}],
+            "timing":{"samples":[{"stage":"query"},{"stage":"quick_synthesis"},
+                {"stage":"decision_review"},{"stage":"decision","retries":3},
+                {"stage":"decision_review"},{"stage":"review"},{"stage":"review_decision"}]}}));
+        assert_eq!(
+            stats.routes,
+            BTreeMap::from([("deep_review", 1), ("investigate", 1)])
+        );
+        assert_eq!((stats.generation_calls, stats.review_calls), (3, 1));
+    }
     #[test]
     fn stage_times_ignore_missing_data_and_distinguish_hits_from_retries() {
         let mut t = Times::default();

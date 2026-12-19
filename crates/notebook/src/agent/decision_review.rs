@@ -84,6 +84,9 @@ pub(super) async fn assess(
         return Route::DeepReview;
     };
     let result = route(&scores, quick);
+    if result == Route::DeepReview {
+        (options.progress)("decision uncertain, deep review");
+    }
     diagnostics::record(
         || json!({"stage":"decision_review","quick":quick,"scores":scores,"route":result}),
     );
