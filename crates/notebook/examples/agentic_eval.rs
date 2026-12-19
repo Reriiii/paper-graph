@@ -44,6 +44,7 @@ use tokio::sync::mpsc;
 type RunError = Box<dyn Error + Send + Sync>;
 
 struct Experiment {
+    arm: &'static str,
     adaptive: AdaptiveMode,
     decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
 }
@@ -334,12 +335,22 @@ async fn run_paper(
                 }),
             })
         });
+        let traced = experiment.as_ref().filter(|e| e.arm.starts_with("route-"));
+        let run = notebook::agent::diagnostics::capture(Box::pin(llm::timing::capture(turn)));
         let ((result, timing), diagnostics): ((Result<Prediction, RunError>, _), _) =
-            notebook::agent::diagnostics::capture(Box::pin(llm::timing::capture(turn))).await;
+            if traced.is_some() {
+                notebook::agent::diagnostics::with_replay(run).await
+            } else {
+                run.await
+            };
         let timing = serde_json::to_value(timing)?;
         eprintln!("timing {} {timing}", question.question_id);
         match result {
             Ok(mut prediction) => {
+                if let Some(e) = traced {
+                    prediction.trace["arm"] = serde_json::json!(e.arm);
+                    prediction.trace["paragraphs"] = serde_json::json!(index);
+                }
                 prediction.trace["decisions"] = serde_json::Value::Array(diagnostics);
                 prediction.trace["timing"] = timing;
                 writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
@@ -352,11 +363,13 @@ async fn run_paper(
                 );
             }
             Err(error) => {
-                eprintln!(
-                    "decisions {} {}",
-                    question.question_id,
-                    serde_json::to_string(&diagnostics)?
-                );
+                if traced.is_none() {
+                    eprintln!(
+                        "decisions {} {}",
+                        question.question_id,
+                        serde_json::to_string(&diagnostics)?
+                    );
+                }
                 eprintln!(
                     "question {} failed: {error} elapsed_ms={}",
                     question.question_id,
@@ -383,6 +396,7 @@ async fn main() -> Result<(), RunError> {
         .ok_or("invalid deadline")?;
     let mut mode = args.next();
     let variant = match mode.as_deref() {
+        Some("route-control") => Some(("route-control", SuperMode::Audited)),
         Some("decision-review") => Some(("decision-review", SuperMode::Audited)),
         Some("recovery") => Some(("recovery", SuperMode::Audited)),
         Some("recovery-vision") => Some(("recovery-vision", SuperMode::Audited)),
@@ -427,7 +441,9 @@ async fn main() -> Result<(), RunError> {
         .as_ref()
         .map_or_else(String::new, |id| format!("-{id}"));
     let path = if let Some((label, _)) = variant {
-        let dir = PathBuf::from(if label == "decision-review" {
+        let dir = PathBuf::from(if label.starts_with("route-") {
+            "data/benchmarks/028-eval"
+        } else if label == "decision-review" {
             "data/benchmarks/027-eval"
         } else {
             "data/benchmarks/026-eval"
@@ -560,6 +576,7 @@ async fn main() -> Result<(), RunError> {
             &mut output,
             deadline,
             variant.map(|(label, mode)| Experiment {
+                arm: label,
                 decision_reviewer: decision_reviewer.clone(),
                 adaptive: match mode {
                     SuperMode::Adaptive => AdaptiveMode::Original,

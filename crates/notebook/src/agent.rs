@@ -224,6 +224,9 @@ impl AskService {
         handoff: Option<&mut String>,
     ) -> Result<Option<ValidatedAnswer>, AppError> {
         let quick = handoff.is_some();
+        if !quick {
+            diagnostics::window("window", visible);
+        }
         let audited = quick && options.adaptive.audited();
         self.check_budget().await?;
         (options.progress)(if quick {
@@ -267,6 +270,9 @@ impl AskService {
                 Err(ModelError::InvalidResponse { .. }) if quick => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
+            diagnostics::replay(
+                || json!({"stage":"draft","quick":quick,"answer":draft.answer,"ids":draft.ids}),
+            );
             let step = Decision {
                 action: if draft.answer.trim().is_empty() {
                     "abstain"
@@ -296,6 +302,7 @@ impl AskService {
             fields.remove("citation_error");
         }
         data["candidate"] = json!({"answer":proposal.claim,"cited_ids":proposal.proof});
+        diagnostics::replay(|| json!({"stage":"proposal","candidate":data["candidate"]}));
         self.check_budget().await?;
         (options.progress)(if quick {
             "quick review"
@@ -340,6 +347,7 @@ impl AskService {
                 Err(error) => return Err(error.into()),
             };
             if verdict.accepts() {
+                diagnostics::replay(|| json!({"stage":"audit","accepted":true}));
                 (options.progress)("approved");
                 return Ok(Some(proposal.answer));
             }
@@ -476,6 +484,7 @@ impl AskService {
             && !partial
         {
             visible.truncate(32);
+            diagnostics::window("window", &visible);
             if let Some(answer) = self
                 .synthesize(topic, question, &visible, options, Some(&mut feedback))
                 .await?
@@ -517,6 +526,7 @@ impl AskService {
                 }
                 visible.truncate(visible.len() * 3 / 4);
             };
+            diagnostics::window("window", &visible);
             // Only new evidence resets the stall detector. Changing an empty
             // query or shuffling old IDs must not consume the whole session.
             let before = seen.len();
@@ -803,6 +813,7 @@ impl AskService {
                 "cited_ids":proposal.proof,"program":if step.action=="calculate"{step.value.as_str()}else{""}});
             self.check_budget().await?;
             progress("review");
+            diagnostics::replay(|| json!({"stage":"proposal","candidate":data["candidate"]}));
             if matches!(step.action.as_str(), "answer" | "calculate")
                 && decision_review::assess(options, question, &visible, &proposal, false).await
                     == decision_review::Route::Approve

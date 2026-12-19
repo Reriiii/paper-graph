@@ -11,10 +11,19 @@ pub(super) struct Excerpt {
     pub id: usize,
     pub(super) row: std::sync::Arc<RetrievedPassage>,
     text: String,
+    start: i64,
     pub(super) observation: Option<String>,
 }
 
 impl Excerpt {
+    pub(super) fn snapshot(&self) -> Value {
+        let mut item = self.data();
+        item["passage"] = json!(self.row.passage_id.get());
+        item["start"] = json!(self.start);
+        item["end"] = json!(self.start.saturating_add(self.text.chars().count() as i64));
+        item
+    }
+
     pub fn data(&self) -> Value {
         json!({"id":self.id,"paper":self.row.paper_id.get(),
             "title":preview(&self.row,String::new()).paper_title,
@@ -40,6 +49,9 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt> {
     for row in rows {
         let row = std::sync::Arc::new(row.clone());
         let mut rest = row.text.trim();
+        let mut start = row
+            .char_start
+            .saturating_add(row.text.chars().take_while(|c| c.is_whitespace()).count() as i64);
         while !rest.is_empty() {
             let end = rest.char_indices().nth(300).map_or(rest.len(), |(i, _)| i);
             let Some(prefix) = rest.get(..end) else { break };
@@ -59,10 +71,14 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt> {
             all.push(Excerpt {
                 id: all.len() + 1,
                 row: row.clone(),
+                start,
                 text: text.into(),
                 observation: None,
             });
             rest = tail.trim_start();
+            start = start
+                .saturating_add(text.chars().count() as i64)
+                .saturating_add(tail.chars().take_while(|c| c.is_whitespace()).count() as i64);
         }
     }
     all
@@ -225,9 +241,8 @@ mod tests {
     use super::*;
     use domain::ids::{PaperId, PassageId};
 
-    #[test]
-    fn programs_bind_whole_operands_and_fail_closed() {
-        let rows = [RetrievedPassage {
+    fn sample() -> RetrievedPassage {
+        RetrievedPassage {
             passage_id: PassageId::new(5),
             paper_id: PaperId::new(3),
             paper_title: "Test".into(),
@@ -242,7 +257,34 @@ mod tests {
             fts_rank: None,
             vector_rank: None,
             cosine: None,
-        }];
+        }
+    }
+
+    #[test]
+    fn replay_offsets_preserve_unicode_whitespace_and_sentence_boundaries() -> Result<(), String> {
+        let mut row = sample();
+        row.text = format!("  {}.  \n  mục thứ hai.  ", "é".repeat(290));
+        row.char_start = 31;
+        let chars: Vec<_> = row.text.chars().collect();
+        let parts = excerpts(std::slice::from_ref(&row));
+        assert_eq!(parts.len(), 2);
+        for part in parts {
+            let start = usize::try_from(part.start - row.char_start).map_err(|e| e.to_string())?;
+            assert_eq!(
+                chars
+                    .get(start..start + part.text.chars().count())
+                    .ok_or("range")?
+                    .iter()
+                    .collect::<String>(),
+                part.text
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn programs_bind_whole_operands_and_fail_closed() {
+        let rows = [sample()];
         let all = excerpts(&rows);
         let visible = initial(&all, &[]);
         let run = |program| calculate(program, &visible, &[], &mut Vec::new());

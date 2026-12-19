@@ -157,6 +157,17 @@ pub struct Retriever {
     config: RetrievalConfig,
 }
 
+type RankObserver = fn(&str, &'static str, &[RetrievedPassage]);
+tokio::task_local! {
+    static OBSERVER: RankObserver;
+}
+
+/// Observe ordered candidates only during an explicit local evaluation.
+/// No implicit propagation to other tasks, including concurrent web requests.
+pub async fn observe_ranks<T>(observer: RankObserver, work: impl Future<Output = T>) -> T {
+    OBSERVER.scope(observer, work).await
+}
+
 impl Retriever {
     /// Read the complete ordered text of one selected, ready paper for a local
     /// operator. A partial scan cannot establish the size of a collection.
@@ -555,6 +566,7 @@ impl Retriever {
             Ok((ranked, assisted, comparison_papers))
         }).await?;
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
+        let _ = OBSERVER.try_with(|sink| sink(original_query, "hybrid", &ranked.passages));
         if rerank && relevant {
             degraded |= !rerank_passages(
                 self.embedder.as_ref(),
@@ -567,6 +579,13 @@ impl Retriever {
         if rerank {
             ranked.passages.truncate(self.config.top_n);
         }
+        let _ = OBSERVER.try_with(|sink| {
+            sink(
+                original_query,
+                "selected",
+                if relevant { &ranked.passages } else { &[] },
+            )
+        });
         tracing::debug!(
             passages = ranked.passages.len(),
             relevant,

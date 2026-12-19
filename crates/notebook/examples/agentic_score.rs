@@ -1,5 +1,7 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
 //! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] PREDICTIONS.jsonl [MORE_SHARDS...]
+#[path = "agentic_score/replay.rs"]
+mod replay;
 use serde_json::Value;
 use std::{collections::BTreeMap, fs};
 type Rows = BTreeMap<String, Value>;
@@ -271,6 +273,8 @@ fn main() -> Result<(), Err> {
     let show_times = args.next_if(|s| s == "--timings").is_some();
     let audit = args.next_if(|s| s == "--quotes").is_some();
     let selected = args.next_if(|s| s == "--selected").is_some();
+    let show_replay = args.next_if(|s| s == "--replay").is_some();
+    let mut coverage = replay::Coverage::default();
     let mut predictions = Rows::new();
     for path in args {
         for (id, p) in rows(&path)? {
@@ -356,6 +360,9 @@ fn main() -> Result<(), Err> {
                 }
             }
             let [a, b] = score(&p, gold);
+            if show_replay {
+                coverage.inspect(id, &p, gold)?;
+            }
             answer += a;
             evidence += b;
             println!("{id} {} {a:.6} {b:.6}", p["outcome"]);
@@ -363,6 +370,9 @@ fn main() -> Result<(), Err> {
     }
     if !predictions.is_empty() || total == 0 {
         return Err("wrong evaluation slice".into());
+    }
+    if show_replay {
+        coverage.report();
     }
     println!(
         "selected_only={selected} partial={partial} answered_on_unanswerable={answered_negative}/{negative} stop_reasons={reasons:?}"

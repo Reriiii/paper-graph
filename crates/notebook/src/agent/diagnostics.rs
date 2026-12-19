@@ -4,6 +4,35 @@ use std::{cell::RefCell, future::Future};
 
 tokio::task_local! {
     static EVENTS: RefCell<Vec<Value>>;
+    static REPLAY: ();
+}
+
+/// Enable only for a locally stored public benchmark.
+pub async fn with_replay<T>(work: impl Future<Output = T>) -> T {
+    REPLAY
+        .scope((), search::hybrid::observe_ranks(ranks, work))
+        .await
+}
+
+fn ranks(query: &str, stage: &'static str, rows: &[search::hybrid::RetrievedPassage]) {
+    record(|| {
+        serde_json::json!({"stage":stage,"query":brief(query),
+        "rows":rows.iter().take(256).map(|p|serde_json::json!({
+            "paper":p.paper_id.get(),"passage":p.passage_id.get(),"page":p.page_start,
+            "start":p.char_start,"end":p.char_end,"fts":p.fts_rank,"dense":p.vector_rank
+        })).collect::<Vec<_>>(),"truncated":rows.len()>256})
+    })
+}
+
+pub(super) fn replay(make: impl FnOnce() -> Value) {
+    let _ = REPLAY.try_with(|()| record(make));
+}
+
+pub(super) fn window(stage: &'static str, visible: &[super::evidence::Excerpt]) {
+    replay(|| {
+        serde_json::json!({"stage":stage,
+        "rows":visible.iter().map(super::evidence::Excerpt::snapshot).collect::<Vec<_>>() })
+    })
 }
 
 /// Capture only this invocation. The returned records can contain question-specific data.
