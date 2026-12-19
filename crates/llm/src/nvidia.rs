@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const CHAT: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
+pub const LIGHTNING: &str = "nvidia/nemotron-3.5-lightning-30b-a3b";
 const EMBED: &str = "https://integrate.api.nvidia.com/v1/embeddings";
 const RANK: &str = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-8b/reranking";
 
@@ -197,7 +198,8 @@ impl Nvidia {
         format: Option<JsonSchema>,
     ) -> Result<(String, Usage), ModelError> {
         let model = request.context.model;
-        if !matches!(model.as_str(), NVIDIA_CHAT | NVIDIA_SUPER) {
+        let lookup = model == LIGHTNING && format.as_ref().is_some_and(|s| s.name == "lookup");
+        if !lookup && !matches!(model.as_str(), NVIDIA_CHAT | NVIDIA_SUPER) {
             return Err(ModelError::UnknownModel { model });
         }
         let mut messages = vec![json!({"role":"system","content":request.instructions})];
@@ -208,6 +210,7 @@ impl Nvidia {
         let mut body = json!({"model":model,"messages":messages,"temperature":0,"max_tokens":8192});
         let stage = match format.as_ref().map(|s| s.name.as_str()) {
             Some("blind_read") => "blind_read",
+            Some("lookup") if lookup => "lightning_lookup",
             Some("review") => "review",
             Some("recovery") => "recovery",
             Some("decision") => "decision",
@@ -217,7 +220,10 @@ impl Nvidia {
             Some("quick_support") => "quick_support",
             _ => "chat",
         };
-        if model == NVIDIA_SUPER && self.mode.direct(stage) {
+        if lookup {
+            body["max_tokens"] = json!(512);
+        }
+        if lookup || (model == NVIDIA_SUPER && self.mode.direct(stage)) {
             body["chat_template_kwargs"] = json!({"enable_thinking":false});
         }
         if let Some(s) = format {
