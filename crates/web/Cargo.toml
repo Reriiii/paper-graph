@@ -92,5 +92,5 @@ hydrate = [
 url = "2"
 http-body-util = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true }
