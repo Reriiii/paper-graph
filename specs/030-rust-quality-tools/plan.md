@@ -10,6 +10,12 @@ Rust tools for dependency checks, spelling, nextest and coverage. Keep the
 standard test runner in the gate for example and documentation tests.
 Keep mutation and binary size analysis available on demand.
 
+Both initial Linux jobs timed out in concurrent SSR page tests. Running the
+library and notes binaries serially passed 100 consecutive runs each locally.
+Use one test thread for the server pass and bound the test client's GET
+requests, including body collection. Use Tokio's test-only virtual clock to
+exercise a stalled route without adding ten seconds to the suite.
+
 The initial Clippy scan reported 254 indexing or slicing warnings in the
 workspace and 130 in the SSR pass, with overlapping targets. Review these
 per crate. Enforce the other six lints, with test-only allowances for panic
