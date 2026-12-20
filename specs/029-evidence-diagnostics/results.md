@@ -1,5 +1,7 @@
 # Evidence diagnostics
 
+See the [five-paper provider comparison](pilot/README.md) for the later retrieval and audited reader experiments, including first attempts, paired deltas and retries.
+
 ## Archived replay
 
 All 53 saved rows (27 distinct test questions) replayed without modifying any answer. Missing attempts score zero on the full slice. Each row below shows the same predictions with two paragraph projections.
