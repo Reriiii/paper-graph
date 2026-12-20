@@ -5,6 +5,8 @@ mod identity;
 mod images;
 #[path = "agentic_eval/projection.rs"]
 mod projection;
+#[path = "agentic_eval/reader.rs"]
+mod reader;
 use domain::settings::Settings;
 use domain::{
     dto::AnswerEvent,
@@ -48,12 +50,38 @@ use tokio::sync::mpsc;
 type RunError = Box<dyn Error + Send + Sync>;
 
 struct Experiment {
+    references: Arc<reader::References>,
     arm: &'static str,
     run: Option<serde_json::Value>,
     parser: Option<Arc<Nvidia>>,
     lookup: Option<LookupPolicy>,
     adaptive: AdaptiveMode,
     decision_reviewer: Option<Arc<dyn llm::nvidia::decision::DecisionScorer>>,
+}
+
+struct Output {
+    predictions: fs::File,
+    attempts: Option<fs::File>,
+    excluded: usize,
+    indexing: bool,
+}
+
+impl Output {
+    fn record(
+        &mut self,
+        experiment: Option<&Experiment>,
+        id: &str,
+        status: &str,
+        timing: &serde_json::Value,
+    ) -> Result<(), RunError> {
+        if let (Some(file), Some(e)) = (&mut self.attempts, experiment) {
+            let event = serde_json::json!({"run":e.run, "question_id":id, "status":status,
+                "timestamp_ns":time::OffsetDateTime::now_utc().unix_timestamp_nanos().to_string(), "timing":timing});
+            writeln!(file, "{event}")?;
+            file.flush()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -158,9 +186,9 @@ async fn run_paper(
     visual_key: Option<&str>,
     topic: TopicId,
     article: Article,
-    output: &mut fs::File,
+    output: &mut Output,
     deadline: Instant,
-    experiment: Option<Experiment>,
+    experiment: Option<&Experiment>,
 ) -> Result<usize, RunError> {
     let papers = PaperRepo::new(service.db.clone());
     let passages = PassageRepo::new(service.db.clone());
@@ -230,27 +258,61 @@ async fn run_paper(
     passages
         .replace_for_paper(id, chunk(&doc, &ChunkConfig::default())?)
         .await?;
-    embed_paper_local(
-        service.embedder.as_ref(),
-        &passages,
-        id,
-        &EmbedConfig {
-            model: service
-                .settings
-                .models
-                .local_vector_model()
-                .ok_or("missing vector model")?
-                .to_owned(),
-        },
-    )
-    .await?;
+    let arm = experiment.as_ref().map_or("", |e| e.arm);
+    if !matches!(arm, "route-reader-full" | "route-reader-reference") {
+        embed_paper_local(
+            service.embedder.as_ref(),
+            &passages,
+            id,
+            &EmbedConfig {
+                model: service
+                    .settings
+                    .models
+                    .local_vector_model()
+                    .ok_or("missing vector model")?
+                    .to_owned(),
+            },
+        )
+        .await?;
+    }
     papers.set_status(id, PaperStatus::Ready, None).await?;
 
+    output.indexing = false;
     let mut count = 0;
     for question in article.qas {
+        let traced = experiment.filter(|e| e.arm.starts_with("route-"));
         if Instant::now() >= deadline {
-            return Err("session deadline reached".into());
+            output.record(
+                traced,
+                &question.question_id,
+                "session_deadline",
+                &serde_json::Value::Null,
+            )?;
+            continue;
         }
+        let context = match traced
+            .map(|e| e.references.context(arm, &question.question_id, &index))
+            .transpose()
+        {
+            Ok(context) => context.flatten(),
+            Err(reason) => {
+                output.record(
+                    traced,
+                    &question.question_id,
+                    reason,
+                    &serde_json::Value::Null,
+                )?;
+                output.excluded += 1;
+                eprintln!("question {} excluded: {reason}", question.question_id);
+                continue;
+            }
+        };
+        output.record(
+            traced,
+            &question.question_id,
+            "started",
+            &serde_json::Value::Null,
+        )?;
         let started = Instant::now();
         eprintln!("question {} started", question.question_id);
         // Keep the nested provider, channel and trace futures off the Windows main stack.
@@ -350,10 +412,15 @@ async fn run_paper(
                 }),
             })
         });
-        let traced = experiment.as_ref().filter(|e| e.arm.starts_with("route-"));
         let run = notebook::agent::diagnostics::capture(Box::pin(llm::timing::capture(turn)));
         let ((result, timing), diagnostics): ((Result<Prediction, RunError>, _), _) =
-            if traced.is_some() {
+            if let Some(context) = context {
+                notebook::agent::diagnostics::with_reader(
+                    context,
+                    notebook::agent::diagnostics::with_replay(run),
+                )
+                .await
+            } else if traced.is_some() {
                 notebook::agent::diagnostics::with_replay(run).await
             } else {
                 run.await
@@ -368,20 +435,44 @@ async fn run_paper(
                     prediction.trace["paragraphs"] = serde_json::json!(index);
                 }
                 prediction.trace["decisions"] = serde_json::Value::Array(diagnostics);
-                prediction.trace["timing"] = timing;
                 if traced.is_some_and(|e| !matches!(e.arm, "route-parse" | "route-vision")) {
                     let outcome = if prediction.outcome == Outcome::Answered {
                         "answered"
                     } else {
                         "not_found"
                     };
-                    prediction.predicted_evidence =
-                        projection::project(&prediction.trace, outcome)?;
+                    match projection::project(&prediction.trace, outcome) {
+                        Ok(mapped) => prediction.predicted_evidence = mapped,
+                        Err(reason) => {
+                            output.record(
+                                traced,
+                                &question.question_id,
+                                "projection_error",
+                                &timing,
+                            )?;
+                            eprintln!(
+                                "question {} projection failed: {reason}",
+                                question.question_id
+                            );
+                            continue;
+                        }
+                    }
                     prediction.trace["projection"] = serde_json::json!("spans-v1");
                 }
-                writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
+                prediction.trace["timing"] = timing;
+                writeln!(
+                    output.predictions,
+                    "{}",
+                    serde_json::to_string(&prediction)?
+                )?;
                 count += 1;
-                output.flush()?;
+                output.predictions.flush()?;
+                output.record(
+                    traced,
+                    &question.question_id,
+                    "saved",
+                    &prediction.trace["timing"],
+                )?;
                 eprintln!(
                     "Saved prediction {} in {:?}",
                     prediction.question_id,
@@ -389,6 +480,16 @@ async fn run_paper(
                 );
             }
             Err(error) => {
+                let reason = diagnostics.iter().find_map(|v| v["excluded"].as_str());
+                output.record(
+                    traced,
+                    &question.question_id,
+                    reason.unwrap_or("failed"),
+                    &timing,
+                )?;
+                if reason.is_some() {
+                    output.excluded += 1;
+                }
                 if traced.is_none() {
                     eprintln!(
                         "decisions {} {}",
@@ -435,6 +536,9 @@ async fn main() -> Result<(), RunError> {
         return Err("image fixtures require explicit --split test".into());
     }
     let variant = match mode.as_deref() {
+        Some("route-reader-retrieved") => Some(("route-reader-retrieved", SuperMode::Audited)),
+        Some("route-reader-reference") => Some(("route-reader-reference", SuperMode::Audited)),
+        Some("route-reader-full") => Some(("route-reader-full", SuperMode::Audited)),
         Some("route-control") => Some(("route-control", SuperMode::Audited)),
         Some("route-witness") => Some(("route-witness", SuperMode::Audited)),
         Some("route-worker") => Some(("route-worker", SuperMode::Audited)),
@@ -509,6 +613,11 @@ async fn main() -> Result<(), RunError> {
         root.join(format!("agent-026-{offset}-{limit}.jsonl"))
     };
     let corpus = identity::corpus(split);
+    let references = Arc::new(reader::References::load(
+        variant.map_or("", |(label, _)| label),
+        split,
+        &corpus,
+    )?);
     let run = if let Some((arm, _)) = variant.filter(|(arm, _)| arm.starts_with("route-")) {
         let executable = identity::fingerprint(&std::env::current_exe()?)?;
         let dataset = identity::fingerprint(&corpus)?;
@@ -622,23 +731,55 @@ async fn main() -> Result<(), RunError> {
         key_configured: true,
         image_verifier: None,
     };
-    let mut output = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    let open = |path: &std::path::Path| fs::OpenOptions::new().create(true).append(true).open(path);
+    let mut output = Output {
+        predictions: open(&path)?,
+        attempts: routing
+            .then(|| open(&path.with_extension("attempts.jsonl")))
+            .transpose()?,
+        excluded: 0,
+        indexing: false,
+    };
     let mut complete = prior.len();
     eprintln!("Scorable predictions: {complete}/{total}");
     for (id, mut article) in articles {
         if article.qas.is_empty() {
             continue;
         }
-        if Instant::now() >= deadline {
-            break;
-        }
         if tables {
             add_tables(&id, &mut article)?;
         }
         eprintln!("Indexing {id}");
+        let pending: Vec<_> = article.qas.iter().map(|q| q.question_id.clone()).collect();
+        let experiment = variant.map(|(label, mode)| Experiment {
+            references: references.clone(),
+            arm: label,
+            run: run.clone(),
+            parser: parser.clone(),
+            lookup: lookup.clone(),
+            decision_reviewer: decision_reviewer.clone(),
+            adaptive: match mode {
+                SuperMode::Adaptive => AdaptiveMode::Original,
+                SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
+                SuperMode::Audited if label == "route-witness" || lookup.is_some() => {
+                    AdaptiveMode::Witness
+                }
+                SuperMode::Audited => AdaptiveMode::Audited,
+                _ => AdaptiveMode::Off,
+            },
+        });
+        if Instant::now() >= deadline {
+            for q in pending {
+                output.record(
+                    experiment.as_ref(),
+                    &q,
+                    "session_deadline",
+                    &serde_json::Value::Null,
+                )?;
+            }
+            continue;
+        }
+        output.indexing = true;
         match run_paper(
             service.clone(),
             (variant.is_some_and(|(name, _)| {
@@ -649,31 +790,30 @@ async fn main() -> Result<(), RunError> {
             article,
             &mut output,
             deadline,
-            variant.map(|(label, mode)| Experiment {
-                arm: label,
-                run: run.clone(),
-                parser: parser.clone(),
-                lookup: lookup.clone(),
-                decision_reviewer: decision_reviewer.clone(),
-                adaptive: match mode {
-                    SuperMode::Adaptive => AdaptiveMode::Original,
-                    SuperMode::Audited if label == "adaptive2-repair" => AdaptiveMode::Repair,
-                    SuperMode::Audited if label == "route-witness" || lookup.is_some() => {
-                        AdaptiveMode::Witness
-                    }
-                    SuperMode::Audited => AdaptiveMode::Audited,
-                    _ => AdaptiveMode::Off,
-                },
-            }),
+            experiment.as_ref(),
         )
         .await
         {
             Ok(count) => complete += count,
-            Err(error) => eprintln!("paper {id} failed: {error}"),
+            Err(error) if output.indexing => {
+                eprintln!("paper {id} failed: {error}");
+                for q in pending {
+                    output.record(
+                        experiment.as_ref(),
+                        &q,
+                        "paper_error",
+                        &serde_json::Value::Null,
+                    )?;
+                }
+            }
+            Err(error) => return Err(error),
         }
-        eprintln!("Scorable predictions: {complete}/{total}");
+        eprintln!(
+            "Scorable predictions: {complete}/{total} excluded={}",
+            output.excluded
+        );
     }
-    if complete == 0 || complete != total {
+    if complete == 0 || complete + output.excluded != total {
         return Err(format!("Incomplete predictions: {complete}/{total}").into());
     }
     Ok(())

@@ -9,12 +9,12 @@
 - [x] T004 [US1] Project published spans in both examples and replay four archived shards.
 
 ## US2 — reader comparison
-- [ ] T005 [US2] Test matching and exclusion of ambiguous and unavailable paragraphs.
-- [ ] T006 [US2] Isolate fixed reader contexts in notebook diagnostics and test tool isolation.
+- [x] T005 [US2] Test matching and exclusion of ambiguous and unavailable paragraphs.
+- [x] T006 [US2] Isolate fixed reader contexts in notebook diagnostics and test tool isolation.
 - [ ] T007 [US2] Run public development smoke and record paired outcomes and eligibility.
 
 ## US3 — progress
-- [ ] T008 [US3] Record sanitized per-attempt results in agentic_eval.
+- [x] T008 [US3] Record sanitized per-attempt results in agentic_eval.
 - [ ] T009 [US3] Test and distinguish candidate counts from delivered evidence in the agent.
 
 ## Verification
