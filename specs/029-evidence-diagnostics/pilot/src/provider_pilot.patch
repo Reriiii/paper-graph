@@ -1,0 +1,171 @@
+diff --git a/crates/notebook/examples/provider_pilot.rs b/crates/notebook/examples/provider_pilot.rs
+index c17427b..b198ea2 100644
+--- a/crates/notebook/examples/provider_pilot.rs
++++ b/crates/notebook/examples/provider_pilot.rs
+@@ -151,6 +151,8 @@ struct Section {
+ }
+ #[derive(Deserialize)]
+ struct Question {
++    #[serde(skip)]
++    position: usize,
+     question_id: String,
+     question: String,
+ }
+@@ -260,10 +262,12 @@ async fn run_paper(
+         .replace_for_paper(id, chunk(&doc, &ChunkConfig::default())?)
+         .await?;
+     let arm = experiment.as_ref().map_or("", |e| e.arm);
+-    if !matches!(
+-        arm,
+-        "route-reader-full" | "route-reader-reference" | "route-reader-keyword"
+-    ) {
++    if !arm.starts_with("route-reader-pilot-")
++        && !matches!(
++            arm,
++            "route-reader-full" | "route-reader-reference" | "route-reader-keyword"
++        )
++    {
+         let (embedded, timing) = llm::timing::capture(tokio::time::timeout_at(
+             deadline.into(),
+             embed_paper_local(
+@@ -321,6 +325,11 @@ async fn run_paper(
+                 continue;
+             }
+         };
++        let context = if let Some(label) = arm.strip_prefix("route-reader-pilot-") {
++            Some(cached(label, &output.paper, question.position, &index)?)
++        } else {
++            context
++        };
+         output.record(
+             traced,
+             &question.question_id,
+@@ -518,9 +527,87 @@ async fn run_paper(
+                 );
+             }
+         }
++        tokio::time::sleep(Duration::from_millis(3250).saturating_sub(started.elapsed())).await;
+     }
+     Ok(count)
+ }
++fn cached(
++    arm: &str,
++    paper: &str,
++    qi: usize,
++    index: &[(i64, i64, String)],
++) -> Result<notebook::agent::diagnostics::ReaderContext, RunError> {
++    let p = [
++        "1503.00841",
++        "1601.02403",
++        "1603.01514",
++        "1603.01987",
++        "1603.08594",
++    ]
++    .iter()
++    .position(|k| *k == paper)
++    .ok_or("unexpected paper")?;
++    let prefix = format!("target/provider-compare/p{p}");
++    let mut seen = HashSet::new();
++    let docs = index
++        .iter()
++        .filter(|(_, _, text)| seen.insert(text.as_str()))
++        .collect::<Vec<_>>();
++    let mut rrf = vec![0_f64; docs.len()];
++    for provider in ["co", "cf", "gg"] {
++        if matches!(arm, "cf" | "co" | "gg" | "single")
++            && provider != arm
++            && !(arm == "single" && provider == "cf")
++        {
++            continue;
++        }
++        let rows: Vec<Vec<usize>> =
++            serde_json::from_slice(&fs::read(format!("{prefix}-{provider}.rank"))?)?;
++        let rank = rows.get(qi).ok_or("no ranks")?;
++        if rank.len() != docs.len() || rank.iter().collect::<BTreeSet<_>>().len() != docs.len() {
++            return Err("rank mismatch".into());
++        }
++        for (j, k) in rank.iter().enumerate() {
++            *rrf.get_mut(*k).ok_or("unknown id")? += 1.0 / (61 + j) as f64;
++        }
++    }
++    let mut pool = (0..docs.len()).collect::<Vec<_>>();
++    pool.sort_by(|&a, &b| rrf[b].total_cmp(&rrf[a]));
++    pool.truncate(10);
++    if matches!(arm, "cor" | "cfr" | "single") {
++        let r: serde_json::Value =
++            serde_json::from_slice(&fs::read(format!("{prefix}-{arm}-r-{qi}.json"))?)?;
++        let (key, id, score) = if arm == "cfr" {
++            ("response", "id", "score")
++        } else {
++            ("results", "index", "relevance_score")
++        };
++        let mut sorted = vec![];
++        for row in r[key].as_array().ok_or("format")? {
++            let k = usize::try_from(row[id].as_u64().ok_or("invalid index")?)?;
++            sorted.push((
++                *pool.get(k).ok_or("foreign index")?,
++                row[score].as_f64().ok_or("no score")?,
++            ));
++        }
++        if sorted.len() != 10 || sorted.iter().map(|x| x.0).collect::<BTreeSet<_>>().len() != 10 {
++            return Err("missing rank".into());
++        }
++        sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
++        pool = sorted.into_iter().map(|t| t.0).collect();
++    }
++    pool.truncate(5);
++    eprintln!("cache {p} {qi} {arm} {pool:?}");
++    pool.sort_unstable();
++    let mut ranges = vec![];
++    for i in pool {
++        let (a, b, _) = docs.get(i).ok_or("doc")?;
++        ranges.push(*a..*b);
++    }
++    Ok(notebook::agent::diagnostics::ReaderContext::Paragraphs(
++        ranges,
++    ))
++}
+
+ #[tokio::main]
+ async fn main() -> Result<(), RunError> {
+@@ -549,7 +636,19 @@ async fn main() -> Result<(), RunError> {
+     if split != "test" && matches!(mode.as_deref(), Some("route-vision" | "route-parse")) {
+         return Err("image fixtures require explicit --split test".into());
+     }
++    if split != "dev" || offset != 0 || limit != 5 {
++        return Err("pilot dev only".into());
++    }
+     let variant = match mode.as_deref() {
++        Some("route-reader-pilot-cf") => Some(("route-reader-pilot-cf", SuperMode::Audited)),
++        Some("route-reader-pilot-co") => Some(("route-reader-pilot-co", SuperMode::Audited)),
++        Some("route-reader-pilot-gg") => Some(("route-reader-pilot-gg", SuperMode::Audited)),
++        Some("route-reader-pilot-single") => {
++            Some(("route-reader-pilot-single", SuperMode::Audited))
++        }
++        Some("route-reader-pilot-cor") => Some(("route-reader-pilot-cor", SuperMode::Audited)),
++        Some("route-reader-pilot-cfr") => Some(("route-reader-pilot-cfr", SuperMode::Audited)),
++        Some("route-reader-pilot-rrf") => Some(("route-reader-pilot-rrf", SuperMode::Audited)),
+         Some("route-reader-retrieved") => Some(("route-reader-retrieved", SuperMode::Audited)),
+         Some("route-reader-keyword") => Some(("route-reader-keyword", SuperMode::Audited)),
+         Some("route-reader-reference") => Some(("route-reader-reference", SuperMode::Audited)),
+@@ -606,7 +705,7 @@ async fn main() -> Result<(), RunError> {
+         .map_or_else(String::new, |id| format!("-{id}"));
+     let path = if let Some((label, _)) = variant {
+         let dir = if label.starts_with("route-") {
+-            PathBuf::from("data/benchmarks/029-eval").join(split)
++            PathBuf::from("data/benchmarks/029-eval/qa-5dev").join(split)
+         } else if label == "decision-review" {
+             PathBuf::from("data/benchmarks/027-eval")
+         } else {
+@@ -653,6 +752,11 @@ async fn main() -> Result<(), RunError> {
+     if articles.len() != limit {
+         return Err("not enough papers".into());
+     }
++    for article in articles.values_mut() {
++        for (i, q) in article.qas.iter_mut().enumerate() {
++            q.position = i;
++        }
++    }
+     if let Some(id) = selected {
+         for article in articles.values_mut() {
+             article.qas.retain(|q| q.question_id == id);
