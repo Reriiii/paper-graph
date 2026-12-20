@@ -1,5 +1,7 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
 //! Usage: agentic_score OFFSET PAPER_COUNT [--split dev|train|test] [--spans] [--timings] [--quotes] [--selected] [--replay] [--against CONTROL.jsonl] PREDICTIONS.jsonl [MORE_SHARDS...]
+#[path = "agentic_score/attempts.rs"]
+mod attempts;
 #[path = "agentic_eval/identity.rs"]
 mod identity;
 #[path = "agentic_score/paired.rs"]
@@ -343,6 +345,13 @@ fn main() -> Result<(), Err> {
     if count == 0 || offset.saturating_add(count) > docs.len() {
         return Err("invalid paper range".into());
     }
+    if args.next_if(|s| s == "--attempts").is_some() {
+        let path = args.next().ok_or("missing attempt history")?;
+        if spans || args.next().is_some() {
+            return Err("expected one attempt history only".into());
+        }
+        return attempts::report(&docs, offset, count, split, &path);
+    }
     let show_times = args.next_if(|s| s == "--timings").is_some();
     let audit = args.next_if(|s| s == "--quotes").is_some();
     let selected = args.next_if(|s| s == "--selected").is_some();
@@ -368,6 +377,18 @@ fn main() -> Result<(), Err> {
         }
     }
     prepare(&mut predictions, split, spans)?;
+    if let Some(base) = &control {
+        let left = &base.values().next().ok_or("missing control")?["trace"]["run"];
+        let right = &predictions.values().next().ok_or("missing candidate")?["trace"]["run"];
+        if [left, right].iter().any(|r| {
+            r["arm"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("route-reader-"))
+        }) && left["executable"] != right["executable"]
+        {
+            return Err("reader comparison requires the same executable".into());
+        }
+    }
     if show_times {
         timings(&predictions);
     }

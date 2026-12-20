@@ -59,6 +59,7 @@ impl References {
     ) -> Result<Option<ReaderContext>, &'static str> {
         let refs = match mode {
             "route-reader-retrieved" => return Ok(Some(ReaderContext::Retrieved)),
+            "route-reader-keyword" => return Ok(Some(ReaderContext::Keyword)),
             "route-reader-full" => None,
             "route-reader-reference" => {
                 let refs = self

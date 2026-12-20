@@ -60,6 +60,7 @@ struct Experiment {
 }
 
 struct Output {
+    paper: String,
     predictions: fs::File,
     attempts: Option<fs::File>,
     excluded: usize,
@@ -75,7 +76,7 @@ impl Output {
         timing: &serde_json::Value,
     ) -> Result<(), RunError> {
         if let (Some(file), Some(e)) = (&mut self.attempts, experiment) {
-            let event = serde_json::json!({"run":e.run, "question_id":id, "status":status,
+            let event = serde_json::json!({"run":e.run, "paper":self.paper, "question_id":id, "status":status,
                 "timestamp_ns":time::OffsetDateTime::now_utc().unix_timestamp_nanos().to_string(), "timing":timing});
             writeln!(file, "{event}")?;
             file.flush()?;
@@ -259,21 +260,34 @@ async fn run_paper(
         .replace_for_paper(id, chunk(&doc, &ChunkConfig::default())?)
         .await?;
     let arm = experiment.as_ref().map_or("", |e| e.arm);
-    if !matches!(arm, "route-reader-full" | "route-reader-reference") {
-        embed_paper_local(
-            service.embedder.as_ref(),
-            &passages,
-            id,
-            &EmbedConfig {
-                model: service
-                    .settings
-                    .models
-                    .local_vector_model()
-                    .ok_or("missing vector model")?
-                    .to_owned(),
-            },
-        )
-        .await?;
+    if !matches!(
+        arm,
+        "route-reader-full" | "route-reader-reference" | "route-reader-keyword"
+    ) {
+        let (embedded, timing) = llm::timing::capture(tokio::time::timeout_at(
+            deadline.into(),
+            embed_paper_local(
+                service.embedder.as_ref(),
+                &passages,
+                id,
+                &EmbedConfig {
+                    model: service
+                        .settings
+                        .models
+                        .local_vector_model()
+                        .ok_or("missing vector model")?
+                        .to_owned(),
+                },
+            ),
+        ))
+        .await;
+        if let (Some(file), Some(e)) = (&mut output.attempts, experiment) {
+            let event = serde_json::json!({"run":e.run,"paper":output.paper,"status":if matches!(embedded,Ok(Ok(_))) {"indexed"}else{"index_failed"},"timing":timing});
+            writeln!(file, "{event}")?;
+            file.flush()?;
+            eprintln!("index timing {}", event["timing"]);
+        }
+        embedded??;
     }
     papers.set_status(id, PaperStatus::Ready, None).await?;
 
@@ -537,6 +551,7 @@ async fn main() -> Result<(), RunError> {
     }
     let variant = match mode.as_deref() {
         Some("route-reader-retrieved") => Some(("route-reader-retrieved", SuperMode::Audited)),
+        Some("route-reader-keyword") => Some(("route-reader-keyword", SuperMode::Audited)),
         Some("route-reader-reference") => Some(("route-reader-reference", SuperMode::Audited)),
         Some("route-reader-full") => Some(("route-reader-full", SuperMode::Audited)),
         Some("route-control") => Some(("route-control", SuperMode::Audited)),
@@ -571,7 +586,7 @@ async fn main() -> Result<(), RunError> {
         None => (false, false),
         _ => {
             return Err(
-                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review or route-{control,witness,worker,shadow,directed,vision,parse}".into(),
+                "expected nvidia[-super][-tables], profile, review, draft, both, adaptive, adaptive2, adaptive2-repair, recovery, recovery-vision, decision-review, route-{control,witness,worker,shadow,directed,vision,parse} or route-reader-{retrieved,keyword,reference,full}".into(),
             );
         }
     };
@@ -732,11 +747,22 @@ async fn main() -> Result<(), RunError> {
         image_verifier: None,
     };
     let open = |path: &std::path::Path| fs::OpenOptions::new().create(true).append(true).open(path);
+    let attempts_path = path.with_extension("attempts.jsonl");
+    if routing && attempts_path.try_exists()? {
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(fs::File::open(&attempts_path)?).lines() {
+            let event: serde_json::Value = serde_json::from_str(&line?)?;
+            if event.get("run") != run.as_ref() {
+                return Err(
+                    "attempt history mismatch. Archive both files before restarting".into(),
+                );
+            }
+        }
+    }
     let mut output = Output {
+        paper: String::new(),
         predictions: open(&path)?,
-        attempts: routing
-            .then(|| open(&path.with_extension("attempts.jsonl")))
-            .transpose()?,
+        attempts: routing.then(|| open(&attempts_path)).transpose()?,
         excluded: 0,
         indexing: false,
     };
@@ -749,7 +775,7 @@ async fn main() -> Result<(), RunError> {
         if tables {
             add_tables(&id, &mut article)?;
         }
-        eprintln!("Indexing {id}");
+        output.paper.clone_from(&id);
         let pending: Vec<_> = article.qas.iter().map(|q| q.question_id.clone()).collect();
         let experiment = variant.map(|(label, mode)| Experiment {
             references: references.clone(),
@@ -780,6 +806,7 @@ async fn main() -> Result<(), RunError> {
             continue;
         }
         output.indexing = true;
+        eprintln!("Indexing {id}");
         match run_paper(
             service.clone(),
             (variant.is_some_and(|(name, _)| {
