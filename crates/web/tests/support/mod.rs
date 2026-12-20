@@ -14,6 +14,7 @@ use std::{
     path::PathBuf,
     str::Utf8Error,
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -113,9 +114,15 @@ impl TestApp {
     /// Sends a GET with the local Host header.
     ///
     /// # Errors
-    /// Returns an error if the path is invalid or the response body cannot be read.
+    /// Returns an error for an invalid path, failed body read or stalled response.
     pub async fn get(&self, path: &str) -> TestResult<TestResponse> {
-        self.send(Request::get(path).body(Body::empty())?).await
+        let request = Request::get(path).body(Body::empty())?;
+        let route = request.uri().path().to_owned();
+        tokio::time::timeout(Duration::from_secs(10), self.send(request))
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, format!("GET {route} timed out"))
+            })?
     }
 
     /// Sends JSON with the local Host and Origin headers.

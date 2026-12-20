@@ -87,7 +87,8 @@ pub fn App() -> impl IntoView {
     }
 }
 
-#[cfg(all(test, feature = "ssr"))]
+#[cfg(test)]
+#[cfg(feature = "ssr")]
 mod tests {
     use leptos_router::location::RequestUrl;
 

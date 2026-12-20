@@ -90,7 +90,16 @@ fn check(workspace_root: &Path) -> ExitCode {
             "-D",
             "warnings",
         ],
-        &["test", "-p", "paper-graph", "--features", "ssr"],
+        // Concurrent page renders in separate test runtimes can stall the SSR suite.
+        &[
+            "test",
+            "-p",
+            "paper-graph",
+            "--features",
+            "ssr",
+            "--",
+            "--test-threads=1",
+        ],
         &[
             "clippy",
             "-p",

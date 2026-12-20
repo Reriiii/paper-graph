@@ -5,7 +5,7 @@ mod support;
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, HeaderValue, Request, StatusCode, header},
-    routing::post,
+    routing::{get, post},
 };
 use domain::enums::UsageOperation;
 use llm::{
@@ -39,6 +39,21 @@ async fn router_rejects_requests_without_a_host() -> TestResult {
     let response = app.router.clone().oneshot(request).await?;
 
     assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_page_reports_the_route_without_query_data() -> TestResult {
+    let mut app = TestApp::builder().build()?;
+    app.router = app
+        .router
+        .route("/stalled", get(std::future::pending::<()>));
+    let error = app
+        .get("/stalled?paper=42")
+        .await
+        .err()
+        .ok_or("expected timeout")?;
+    assert_eq!(error.to_string(), "GET /stalled timed out");
     Ok(())
 }
 

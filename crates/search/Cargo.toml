@@ -15,7 +15,6 @@ llm = { path = "../llm" }
 store = { path = "../store" }
 futures = { workspace = true }
 rusqlite = { workspace = true }
-serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

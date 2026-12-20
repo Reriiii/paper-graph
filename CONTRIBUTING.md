@@ -27,6 +27,48 @@ Run `cargo xtask check` before submitting. It checks formatting, Clippy, the wor
 
 Keep implementation and automation in Rust. Follow the [project principles](.specify/memory/constitution.md) and link feature changes to their specification and plan under [specs](specs). Include a regression test for fixes. For retrieval changes, add a small [grounding fixture](fixtures/grounding) with the expected evidence and a case where the assistant should decline.
 
+## Rust quality tools
+
+Run these from the repository root to use the pinned Rust toolchain. The first
+command enables editor analysis and LLVM coverage. The other commands install
+standalone development tools for your user account.
+
+```sh
+rustup component add rust-analyzer rust-src llvm-tools-preview
+cargo install --locked cargo-deny@0.22.3 cargo-machete@0.10.1 typos-cli@1.53.0
+cargo install --locked cargo-nextest@0.9.154 cargo-llvm-cov@0.9.4
+```
+
+On pushes and pull requests, CI runs `cargo xtask check` and a separate job
+for the following checks. Cargo Deny fetches advisory data over the network.
+Review any new license in the feature plan before updating `deny.toml`.
+
+```sh
+cargo deny --locked check advisories licenses sources
+cargo machete
+typos
+```
+
+For a focused run, replace `domain` with the relevant library crate.
+
+```sh
+cargo nextest run --locked -p domain --lib
+cargo llvm-cov --locked -p domain --lib --summary-only
+```
+
+For deeper analysis, list candidate mutations before running a selective
+mutation test, or inspect the size of a native executable.
+
+```sh
+cargo install --locked cargo-mutants@27.1.0 cargo-bloat@0.12.1
+cargo mutants --list -p domain
+cargo bloat -p xtask --bin xtask --crates -n 4
+```
+
+Clippy rejects `dbg!`, `todo!` and `unimplemented!` as well as explicit
+`panic!`, `unwrap()` and `expect()` in production. To inspect indexed accesses
+in a changed library, run `cargo clippy -p extract --lib -- -W clippy::indexing_slicing`.
+
 ## Report a problem
 
 Open a [GitHub issue](https://github.com/Reriiii/paper-graph/issues/new) with your OS, commit or release, steps to reproduce, and the expected and actual behavior. For a document question, include the search mode, provider, question and expected page from a public or synthetic example. Distinguish a missing passage from a wrong answer or a refusal.

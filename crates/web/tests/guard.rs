@@ -21,6 +21,7 @@ async fn send(request: Builder) -> Response {
             GuardConfig { port: 7878 },
             localhost_guard,
         ));
+    #[expect(clippy::expect_used, reason = "invalid test setup must fail the test")]
     let request = request.body(Body::empty()).expect("valid test request");
     let Ok(response) = app.oneshot(request).await;
     response
