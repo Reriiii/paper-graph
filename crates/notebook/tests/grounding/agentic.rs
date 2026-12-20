@@ -473,6 +473,55 @@ async fn grounding_adaptive_repair_revalidates_once_without_leaking_the_bad_draf
 }
 
 #[tokio::test]
+async fn grounding_keyword_reader_uses_only_fts_before_generation() -> Result<(), Box<dyn Error>> {
+    use notebook::agent::{
+        AdaptiveMode,
+        diagnostics::{ReaderContext, with_reader},
+    };
+    let reader = Arc::new(StubLanguageModel::new().with_json(json!({"answer":"","ids":[]})));
+    let (mut service, corpus, _) = setup(reader.clone()).await?;
+    let models = &mut Arc::make_mut(&mut service.settings).models;
+    models.provider = domain::settings::ModelProvider::Nvidia;
+    models.nvidia_model = domain::settings::NvidiaModel::Super;
+    let (tx, _rx) = mpsc::channel(10);
+    with_reader(
+        ReaderContext::Keyword,
+        service.run_agentic(
+            corpus.topic,
+            "Maple".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            AgentOptions {
+                adaptive: AdaptiveMode::Audited,
+                ..options()
+            },
+            &tx,
+        ),
+    )
+    .await?;
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 1);
+    let [InputMessage::User(data)] = calls
+        .first()
+        .ok_or("no reader request")?
+        .request
+        .input
+        .as_slice()
+    else {
+        return Err("expected a single reader message".into());
+    };
+    let payload: serde_json::Value = serde_json::from_str(data)?;
+    let quotes = payload["evidence"].as_array().ok_or("missing excerpts")?;
+    assert_eq!(quotes.len(), 1);
+    assert!(
+        quotes
+            .first()
+            .and_then(|q| q["quote"].as_str())
+            .is_some_and(|s| s.contains("Maple contributed 163"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_fixed_reader_cannot_expand_beyond_selected_text() -> Result<(), Box<dyn Error>> {
     use notebook::agent::{
         AdaptiveMode,
@@ -486,7 +535,7 @@ async fn grounding_fixed_reader_cannot_expand_beyond_selected_text() -> Result<(
     models.nvidia_model = domain::settings::NvidiaModel::Super;
     let (tx, mut rx) = mpsc::channel(10);
     let range = 39..78;
-    with_reader(
+    let (result, events) = notebook::agent::diagnostics::capture(with_reader(
         ReaderContext::Paragraphs(vec![range]),
         service.run_agentic(
             corpus.topic,
@@ -498,8 +547,10 @@ async fn grounding_fixed_reader_cannot_expand_beyond_selected_text() -> Result<(
             },
             &tx,
         ),
-    )
-    .await?;
+    ))
+    .await;
+    result?;
+    assert!(events.iter().any(|event| event["stop"] == "audit_rejected"));
     let calls = reader.requests();
     assert_eq!(calls.len(), 2);
     for call in calls {

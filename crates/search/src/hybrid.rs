@@ -525,7 +525,8 @@ impl Retriever {
         };
         let mut degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
-        let rerank = config.embedding_model == domain::settings::NVIDIA_EMBED;
+        let rerank =
+            !config.keyword_only && config.embedding_model == domain::settings::NVIDIA_EMBED;
         if rerank && !use_graph {
             config.top_n = config.top_n.max(24);
         }

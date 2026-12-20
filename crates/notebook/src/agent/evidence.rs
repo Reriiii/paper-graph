@@ -143,6 +143,31 @@ pub(super) fn initial(all: &[Excerpt], hits: &[RetrievedPassage]) -> Vec<Excerpt
     rows
 }
 
+/// New IDs are sorted first. Subsequent prompt fitting can shorten only
+/// the tail of the result page. Count that final prefix, excluding carryover.
+pub(super) struct LookupPage {
+    pub operation: String,
+    pub matches: usize,
+    pub available_unseen: usize,
+    pub page_size: usize,
+}
+
+impl LookupPage {
+    pub fn counts(&self, window: usize) -> (usize, usize) {
+        let shown = self.page_size.min(window);
+        (shown, self.available_unseen.min(shown))
+    }
+
+    pub fn feedback(&self, window: usize) -> String {
+        let (shown, new) = self.counts(window);
+        format!(
+            "{} matches. Showing {shown}, including {new} new excerpts. {} unseen matches remain.",
+            self.matches,
+            self.available_unseen - new
+        )
+    }
+}
+
 pub(super) fn grep(all: &[Excerpt], seen: &HashSet<usize>, query: &str) -> Vec<Excerpt> {
     let term = query.trim().to_lowercase();
     if term.is_empty() {
@@ -324,6 +349,55 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn reference_window_consumes_overlap_once_and_rejects_gaps() -> Result<(), String> {
+        let a = RetrievedPassage {
+            text: "A魚BC".into(),
+            char_start: 0,
+            char_end: 4,
+            ..sample()
+        };
+        let b = RetrievedPassage {
+            text: "BCdé".into(),
+            char_start: 2,
+            char_end: 6,
+            ..sample()
+        };
+        let range = 1..6;
+        let parts = paragraphs(&[a.clone(), b], vec![range.clone()]).ok_or("missing interval")?;
+        assert_eq!(
+            parts.iter().map(|s| s.text.as_str()).collect::<String>(),
+            "魚BCdé"
+        );
+        assert!(paragraphs(&[a], vec![range]).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn lookup_delivery_excludes_truncated_matches_and_old_context() {
+        let page = LookupPage {
+            operation: "grep".into(),
+            matches: 23,
+            available_unseen: 20,
+            page_size: 16,
+        };
+        assert_eq!(page.counts(32), (16, 16));
+        assert_eq!(page.counts(12), (12, 12));
+        assert!(page.feedback(12).contains("8 unseen matches remain"));
+        let mixed = LookupPage {
+            available_unseen: 3,
+            ..page
+        };
+        assert_eq!(mixed.counts(32), (16, 3));
+        let empty = LookupPage {
+            matches: 0,
+            available_unseen: 0,
+            page_size: 0,
+            ..mixed
+        };
+        assert_eq!(empty.counts(20), (0, 0));
     }
 
     #[test]

@@ -13,6 +13,7 @@ tokio::task_local! {
 #[derive(Clone)]
 pub enum ReaderContext {
     Retrieved,
+    Keyword,
     Paragraphs(Vec<std::ops::Range<i64>>),
 }
 

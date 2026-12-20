@@ -17,6 +17,7 @@ Pre-design and post-design I–V pass. Rust only, validate published citations a
 - Examples share split validation and quote projection. The evaluator writes append-only attempts and successful checkpoints separately.
 - Notebook diagnostics constrain the initial reader to retrieved, reference-backed or complete context. Reject partial sources and over-budget diagnostic windows explicitly. The normal agent retains tools.
 - Agent search telemetry distinguishes candidates, delivery and repetition. No heuristic decides scientific correctness.
+- After the 8B embedding and reranking endpoints both returned HTTP 400 DEGRADED, add an explicit keyword-only comparison without vector or reranking requests. Repeat every arm on a frozen build and preserve the failed trial separately. Keep hybrid failures visible.
 
 ## Complexity Tracking
 

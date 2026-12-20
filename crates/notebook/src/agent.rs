@@ -304,6 +304,9 @@ impl AskService {
                 ids: draft.ids,
             };
             if options.adaptive.audited() && !step.value.chars().any(char::is_alphanumeric) {
+                if diagnostics::fixed() && (!step.value.trim().is_empty() || !step.ids.is_empty()) {
+                    return Err(failed("Malformed reader abstention."));
+                }
                 return Ok(None);
             }
             match evidence::propose(&step, visible) {
@@ -316,8 +319,7 @@ impl AskService {
                     (options.progress)("repair citations");
                     data["citation_error"] = json!(reason);
                 }
-                Err(reason) if !quick => return Err(failed(reason)),
-                Err(reason) if diagnostics::fixed() => return Err(failed(reason)),
+                Err(reason) if !quick || diagnostics::fixed() => return Err(failed(reason)),
                 _ => return Ok(None),
             }
         };
@@ -439,13 +441,14 @@ impl AskService {
         let progress = options.progress;
         progress("retrieve");
         let retrieval = llm::timing::Timer::start("retrieval");
-        let retriever = Retriever::new(
-            self.db.clone(),
-            self.embedder.clone(),
-            RetrievalConfig::from(self.settings.as_ref()),
-        );
-        if let Some(context) = diagnostics::context() {
-            retrieval.finish("fixed_reader");
+        let context = diagnostics::context();
+        let mut config = RetrievalConfig::from(self.settings.as_ref());
+        if matches!(context, Some(diagnostics::ReaderContext::Keyword)) {
+            config.keyword_only = true;
+            config.local_vector_model = None;
+        }
+        let retriever = Retriever::new(self.db.clone(), self.embedder.clone(), config);
+        if let Some(context) = context {
             if scope.len() != 1
                 || options.adaptive != AdaptiveMode::Audited
                 || options.reviewer.is_some()
@@ -459,7 +462,7 @@ impl AskService {
                 .await?
                 .ok_or_else(|| diagnostics::exclude("incomplete_index"))?;
             let visible = match context {
-                diagnostics::ReaderContext::Retrieved => {
+                diagnostics::ReaderContext::Retrieved | diagnostics::ReaderContext::Keyword => {
                     let hits = match retriever
                         .retrieve(topic, scope, question)
                         .await
@@ -483,20 +486,27 @@ impl AskService {
             if visible.is_empty() {
                 return Err(diagnostics::exclude("empty_context"));
             }
+            retrieval.finish("fixed_reader");
             diagnostics::window("window", &visible);
+            let mut audit_feedback = String::new();
             let answer = self
                 .synthesize(
                     topic,
                     question,
                     &visible,
                     options,
-                    Some(&mut String::new()),
+                    Some(&mut audit_feedback),
                     &mut witness::Cache::default(),
                 )
                 .await?;
             return match answer {
                 Some(answer) => Ok(answer),
-                None => recovery::insufficient("missing_fact"),
+                None if audit_feedback.is_empty() => recovery::insufficient("missing_fact"),
+                None => {
+                    llm::timing::Timer::start("insufficient_evidence").finish("audit_rejected");
+                    diagnostics::record(|| json!({"stop":"audit_rejected"}));
+                    Ok(ValidatedAnswer::not_found())
+                }
             };
         }
         let result = retriever.retrieve(topic, scope, question).await;
@@ -605,6 +615,7 @@ impl AskService {
         let mut inspected = HashSet::new();
         let mut recovering = false;
         let mut pending_lookup = !feedback.is_empty() || hits.is_empty();
+        let mut page: Option<evidence::LookupPage> = None;
         let mut lookup_gap = None;
         let mut attempted_lookup = false;
         let mut recovered_at = None;
@@ -621,6 +632,9 @@ impl AskService {
             // The window limits one prompt. Further matches remain searchable.
             visible.truncate(32);
             let (req, mut data) = loop {
+                if let Some(result) = &page {
+                    feedback = result.feedback(visible.len());
+                }
                 let mut data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),"visual_index":visual_index,
                     "feedback":feedback,"recent_searches":searches,"degraded_retrieval":degraded_retrieval,"initial_hits":hits.len(),"vision_available":self.image_verifier.is_some(),"unseen_count":all.iter().filter(|e| !seen.contains(&e.id) && !visible.iter().any(|v| v.id==e.id)).count(),
                     "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
@@ -636,6 +650,15 @@ impl AskService {
                 }
                 visible.truncate(visible.len() * 3 / 4);
             };
+            if let Some(result) = page.take() {
+                let (delivered, delivered_unseen) = result.counts(visible.len());
+                pending_lookup = delivered_unseen == 0;
+                diagnostics::replay(|| {
+                    json!({"stage":"lookup_result","operation":result.operation,
+                    "matches":result.matches,"available_unseen":result.available_unseen,
+                    "delivered":delivered,"delivered_unseen":delivered_unseen})
+                });
+            }
             diagnostics::window("window", &visible);
             // Only new evidence resets the stall detector. Changing an empty
             // query or shuffling old IDs must not consume the whole session.
@@ -796,18 +819,16 @@ impl AskService {
                 };
                 recovery::remember(&mut searches, &step.action, term);
                 found.sort_by_key(|e| seen.contains(&e.id));
-                let new_count = found.iter().filter(|s| !seen.contains(&s.id)).count();
-                diagnostics::replay(|| {
-                    json!({"stage":"lookup_result","operation":step.action,
-                    "matches":found.len(),"unseen":new_count})
+                let matches = found.len();
+                let available_unseen = found.iter().take_while(|s| !seen.contains(&s.id)).count();
+                found.truncate(if reset { 32 } else { 16 });
+                page = Some(evidence::LookupPage {
+                    operation: step.action,
+                    matches,
+                    available_unseen,
+                    page_size: found.len(),
                 });
-                pending_lookup = new_count == 0;
-                feedback = format!(
-                    "{} matches, {new_count} new. Try another strategy if needed.",
-                    found.len()
-                );
                 if !found.is_empty() {
-                    found.truncate(if reset { 32 } else { 16 });
                     if !reset {
                         visible.retain(|v| !found.iter().any(|s| s.id == v.id));
                         found.extend(visible);
