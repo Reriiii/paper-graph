@@ -115,6 +115,8 @@ This diagram captures revision `9aa7e02`. Download the [interactive report](docs
 
 ## Evaluation
 
+The [citation replay and development pilot](specs/029-evidence-diagnostics/results.md) explain how paragraph mapping changed the ordering of two runs. New text diagnostics score published quotes. The historical tables below use their original protocol. [Run the development comparison](specs/029-evidence-diagnostics/quickstart.md) to separate retrieval, reading and service failures.
+
 In a [43-question QASPER diagnostic](specs/024-nvidia-grounded-qa/results.md) across 12 papers, the default NVIDIA pipeline answered 36 questions and declined seven. It cited at least one reference paragraph in 33 of the 36 answers.
 
 | Run | Answer F1 | Evidence F1 | Median time |

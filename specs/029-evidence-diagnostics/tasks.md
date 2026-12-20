@@ -11,14 +11,14 @@
 ## US2 — reader comparison
 - [x] T005 [US2] Test matching and exclusion of ambiguous and unavailable paragraphs.
 - [x] T006 [US2] Isolate fixed reader contexts in notebook diagnostics and test tool isolation.
-- [ ] T007 [US2] Run public development smoke and record paired outcomes and eligibility.
+- [x] T007 [US2] Run public development smoke and record paired outcomes and eligibility. Hybrid failed at indexing. See results.md.
 
 ## US3 — progress
 - [x] T008 [US3] Record sanitized per-attempt results in agentic_eval.
-- [ ] T009 [US3] Test and distinguish candidate counts from delivered evidence in the agent.
+- [x] T009 [US3] Test and distinguish candidate counts from delivered evidence in the agent.
 
 ## Verification
-- [ ] T010 Run offline workspace gates and document limitations and reproduction commands.
+- [x] T010 Run offline workspace gates and document limitations and reproduction commands.
 
 ## Dependencies & Execution Order
 
