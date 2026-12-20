@@ -1,0 +1,18 @@
+[files]
+extend-exclude = [
+    "fixtures/",
+    "docs/architecture.html",
+    "*.vi.md",
+    "specs/028-evidence-routing/replay-audit.md",
+]
+
+[default.extend-identifiers]
+LOCALhost = "LOCALhost"
+PNGs = "PNGs"
+flate2 = "flate2"
+
+[default.extend-words]
+Ba = "Ba"
+caf = "caf"
+unparseable = "unparseable"
+yoy = "yoy"
