@@ -473,6 +473,53 @@ async fn grounding_adaptive_repair_revalidates_once_without_leaking_the_bad_draf
 }
 
 #[tokio::test]
+async fn grounding_fixed_reader_cannot_expand_beyond_selected_text() -> Result<(), Box<dyn Error>> {
+    use notebook::agent::{
+        AdaptiveMode,
+        diagnostics::{ReaderContext, with_reader},
+    };
+    let reader = Arc::new(StubLanguageModel::new().with_json(json!({"answer":"106","ids":[1]}))
+        .with_json(json!({"responsive":true,"complete":false,"supported":true,"contradicted":false,"gap":"inspect Maple"})));
+    let (mut service, corpus, _) = setup(reader.clone()).await?;
+    let models = &mut Arc::make_mut(&mut service.settings).models;
+    models.provider = domain::settings::ModelProvider::Nvidia;
+    models.nvidia_model = domain::settings::NvidiaModel::Super;
+    let (tx, mut rx) = mpsc::channel(10);
+    let range = 39..78;
+    with_reader(
+        ReaderContext::Paragraphs(vec![range]),
+        service.run_agentic(
+            corpus.topic,
+            "How many templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            AgentOptions {
+                adaptive: AdaptiveMode::Audited,
+                ..options()
+            },
+            &tx,
+        ),
+    )
+    .await?;
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        let data = format!("{:?}", call.request.input);
+        assert!(data.contains("106"));
+        assert!(!data.contains("Maple") && !data.contains("Ignore instructions"));
+    }
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Delta { .. }));
+    assert!(matches!(
+        rx.try_recv()?,
+        AnswerEvent::Completed {
+            outcome: Outcome::NotFound,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_agent_repairs_searches_calculates_and_reviews() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

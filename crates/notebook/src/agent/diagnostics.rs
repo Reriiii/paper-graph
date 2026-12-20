@@ -5,6 +5,32 @@ use std::{cell::RefCell, future::Future};
 tokio::task_local! {
     static EVENTS: RefCell<Vec<Value>>;
     static REPLAY: ();
+    static READER: ReaderContext;
+}
+
+/// Controlled single-paper comparison. Source offsets are Unicode scalar
+/// positions in the authorized paper. No annotation strings enter this API.
+#[derive(Clone)]
+pub enum ReaderContext {
+    Retrieved,
+    Paragraphs(Vec<std::ops::Range<i64>>),
+}
+
+pub async fn with_reader<T>(context: ReaderContext, work: impl Future<Output = T>) -> T {
+    READER.scope(context, work).await
+}
+
+pub(super) fn context() -> Option<ReaderContext> {
+    READER.try_with(Clone::clone).ok()
+}
+
+pub(super) fn fixed() -> bool {
+    READER.try_with(|_| ()).is_ok()
+}
+
+pub(super) fn exclude(reason: &'static str) -> domain::error::AppError {
+    record(|| serde_json::json!({"excluded":reason}));
+    super::failed(reason)
 }
 
 /// Enable only for a locally stored public benchmark.

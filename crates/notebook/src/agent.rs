@@ -258,6 +258,9 @@ impl AskService {
         let (proposal, needs_check) = loop {
             let req = request(topic, name, &instructions, &data);
             if !reader.fits_prompt(&req).await {
+                if diagnostics::fixed() {
+                    return Err(diagnostics::exclude("reader_context_too_large"));
+                }
                 if quick {
                     return Ok(None);
                 }
@@ -282,7 +285,9 @@ impl AskService {
             }
             let draft = match generate_typed::<Synthesis>(reader, req, format).await {
                 Ok(response) => response.value,
-                Err(ModelError::InvalidResponse { .. }) if quick => return Ok(None),
+                Err(ModelError::InvalidResponse { .. }) if quick && !diagnostics::fixed() => {
+                    return Ok(None);
+                }
                 Err(error) => return Err(error.into()),
             };
             diagnostics::replay(
@@ -312,6 +317,7 @@ impl AskService {
                     data["citation_error"] = json!(reason);
                 }
                 Err(reason) if !quick => return Err(failed(reason)),
+                Err(reason) if diagnostics::fixed() => return Err(failed(reason)),
                 _ => return Ok(None),
             }
         };
@@ -352,6 +358,9 @@ impl AskService {
             {
                 continue;
             }
+            if diagnostics::fixed() {
+                return Err(diagnostics::exclude("audit_context_too_large"));
+            }
             if quick {
                 return Ok(None);
             }
@@ -375,7 +384,9 @@ impl AskService {
         if let Some(feedback) = handoff.filter(|_| audited) {
             let verdict = match generate_typed::<Audit>(reviewer, req, audit_schema()).await {
                 Ok(response) => response.value,
-                Err(ModelError::InvalidResponse { .. }) => return Ok(None),
+                Err(ModelError::InvalidResponse { .. }) if !diagnostics::fixed() => {
+                    return Ok(None);
+                }
                 Err(error) => return Err(error.into()),
             };
             if verdict.accepts() {
@@ -433,6 +444,61 @@ impl AskService {
             self.embedder.clone(),
             RetrievalConfig::from(self.settings.as_ref()),
         );
+        if let Some(context) = diagnostics::context() {
+            retrieval.finish("fixed_reader");
+            if scope.len() != 1
+                || options.adaptive != AdaptiveMode::Audited
+                || options.reviewer.is_some()
+                || options.decision_reviewer.is_some()
+                || options.lookup.is_some()
+            {
+                return Err(failed("Expected a single-paper audited reader."));
+            }
+            let rows = retriever
+                .ordered_body(topic, scope)
+                .await?
+                .ok_or_else(|| diagnostics::exclude("incomplete_index"))?;
+            let visible = match context {
+                diagnostics::ReaderContext::Retrieved => {
+                    let hits = match retriever
+                        .retrieve(topic, scope, question)
+                        .await
+                        .map_err(|e| failed(&e.to_string()))?
+                    {
+                        search::hybrid::Retrieval::Hits { degraded: true, .. } => {
+                            return Err(failed("Degraded retrieval in comparison."));
+                        }
+                        search::hybrid::Retrieval::Hits { passages, .. } => passages,
+                        search::hybrid::Retrieval::NotRelevant { .. } => Vec::new(),
+                    };
+                    let mut initial = evidence::initial(&evidence::excerpts(&rows), &hits);
+                    initial.truncate(32);
+                    initial
+                }
+                diagnostics::ReaderContext::Paragraphs(ranges) => {
+                    evidence::paragraphs(&rows, ranges)
+                        .ok_or_else(|| diagnostics::exclude("incomplete_paragraphs"))?
+                }
+            };
+            if visible.is_empty() {
+                return Err(diagnostics::exclude("empty_context"));
+            }
+            diagnostics::window("window", &visible);
+            let answer = self
+                .synthesize(
+                    topic,
+                    question,
+                    &visible,
+                    options,
+                    Some(&mut String::new()),
+                    &mut witness::Cache::default(),
+                )
+                .await?;
+            return match answer {
+                Some(answer) => Ok(answer),
+                None => recovery::insufficient("missing_fact"),
+            };
+        }
         let result = retriever.retrieve(topic, scope, question).await;
         retrieval.finish(match &result {
             Ok(search::hybrid::Retrieval::Hits { degraded: true, .. }) => "degraded",

@@ -84,6 +84,50 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt> {
     all
 }
 
+/// Clip the authorized passage text itself, consuming overlap once. A missing
+/// interval invalidates the comparison instead of silently shortening it.
+pub(super) fn paragraphs(
+    rows: &[RetrievedPassage],
+    ranges: Vec<std::ops::Range<i64>>,
+) -> Option<Vec<Excerpt>> {
+    let mut clipped = Vec::new();
+    let mut previous = 0;
+    for range in ranges {
+        if range.start < previous || range.is_empty() {
+            return None;
+        }
+        let mut cursor = range.start;
+        for row in rows {
+            if row.char_end <= cursor || row.char_start > cursor {
+                continue;
+            }
+            let end = range.end.min(row.char_end);
+            let from = usize::try_from(cursor.checked_sub(row.char_start)?).ok()?;
+            let count = usize::try_from(end.checked_sub(cursor)?).ok()?;
+            let text: String = row.text.chars().skip(from).take(count).collect();
+            if text.chars().count() != count {
+                return None;
+            }
+            clipped.push(RetrievedPassage {
+                text,
+                char_start: cursor,
+                char_end: end,
+                ..row.clone()
+            });
+            cursor = end;
+            if cursor == range.end {
+                break;
+            }
+        }
+        if cursor != range.end {
+            return None;
+        }
+        previous = range.end;
+    }
+    let result = excerpts(&clipped);
+    (!result.is_empty()).then_some(result)
+}
+
 pub(super) fn initial(all: &[Excerpt], hits: &[RetrievedPassage]) -> Vec<Excerpt> {
     let mut rows = Vec::new();
     for hit in hits {
