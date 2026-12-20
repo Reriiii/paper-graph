@@ -62,6 +62,13 @@ những đoạn thay thế nhau. Riêng `6c9b3b` đóng góp 19/49 đoạn của
 Không diễn giải tổng số này như số sự kiện khoa học bắt buộc phải tìm đủ.
 Quote cuối bao gồm các lượt từ chối với tập quote rỗng.
 
+**Độ rộng của một hit.** Trên 27 câu đối chứng, cửa sổ đầu chạm 55/74
+đoạn nhưng chỉ phủ trọn 11/74 đoạn (9 ở nhóm đầu và 2 ở nhóm sau). Để
+kiểm tra, lấy hợp các khoảng ký tự của excerpt sau khi cắt mỗi khoảng
+theo biên của đoạn tham chiếu, rồi so độ dài hợp với độ dài đoạn. Phủ đủ
+cả đoạn là điều kiện rất chặt. Một câu duy nhất trong đoạn có thể đã đủ
+để trả lời. Cả hai phép đo đều cần đối chiếu với dữ kiện thực sự được hỏi.
+
 **Kiểm tra lại kết luận về rerank.** So sánh toàn bộ ứng viên với top K
 sau rerank trộn ảnh hưởng của thứ tự với cắt danh sách. Với cùng K ở
 đối chứng 19, số đoạn tăng ở 3 câu và giảm ở 1 câu. Trên 8 câu đối chứng

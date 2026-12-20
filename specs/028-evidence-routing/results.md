@@ -5,6 +5,11 @@ See the [protocol](protocol.md), [commands](quickstart.md) and
 [design](../../docs/nvidia-qa-design.md). This is a public diagnostic and
 a separate two-paper pilot. Neither establishes generalization.
 
+The [follow-up review in Vietnamese](research-audit.vi.md) and
+[offline replay](replay-audit.md) found that the ordering of the two pilot
+arms by Evidence F1 depends on how cited excerpts map to paragraphs.
+The original measurements below remain unchanged.
+
 ## Results
 
 The primary pilot result uses the first attempt. Each missing ID receives
