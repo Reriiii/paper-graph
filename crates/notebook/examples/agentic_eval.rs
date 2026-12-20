@@ -3,6 +3,8 @@
 mod identity;
 #[path = "agentic_eval/images.rs"]
 mod images;
+#[path = "agentic_eval/projection.rs"]
+mod projection;
 use domain::settings::Settings;
 use domain::{
     dto::AnswerEvent,
@@ -367,6 +369,16 @@ async fn run_paper(
                 }
                 prediction.trace["decisions"] = serde_json::Value::Array(diagnostics);
                 prediction.trace["timing"] = timing;
+                if traced.is_some_and(|e| !matches!(e.arm, "route-parse" | "route-vision")) {
+                    let outcome = if prediction.outcome == Outcome::Answered {
+                        "answered"
+                    } else {
+                        "not_found"
+                    };
+                    prediction.predicted_evidence =
+                        projection::project(&prediction.trace, outcome)?;
+                    prediction.trace["projection"] = serde_json::json!("spans-v1");
+                }
                 writeln!(output, "{}", serde_json::to_string(&prediction)?)?;
                 count += 1;
                 output.flush()?;
@@ -408,7 +420,20 @@ async fn main() -> Result<(), RunError> {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(seconds))
         .ok_or("invalid deadline")?;
+    let mut args = args.peekable();
+    let requested = identity::split(&mut args)?;
     let mut mode = args.next();
+    let routing = mode.as_deref().is_some_and(|m| m.starts_with("route-"));
+    let split = if routing {
+        requested.unwrap_or("dev")
+    } else if requested.is_some() {
+        return Err("explicit splits require a route-* mode".into());
+    } else {
+        "test"
+    };
+    if split != "test" && matches!(mode.as_deref(), Some("route-vision" | "route-parse")) {
+        return Err("image fixtures require explicit --split test".into());
+    }
     let variant = match mode.as_deref() {
         Some("route-control") => Some(("route-control", SuperMode::Audited)),
         Some("route-witness") => Some(("route-witness", SuperMode::Audited)),
@@ -461,13 +486,13 @@ async fn main() -> Result<(), RunError> {
         .as_ref()
         .map_or_else(String::new, |id| format!("-{id}"));
     let path = if let Some((label, _)) = variant {
-        let dir = PathBuf::from(if label.starts_with("route-") {
-            "data/benchmarks/028-eval"
+        let dir = if label.starts_with("route-") {
+            PathBuf::from("data/benchmarks/029-eval").join(split)
         } else if label == "decision-review" {
-            "data/benchmarks/027-eval"
+            PathBuf::from("data/benchmarks/027-eval")
         } else {
-            "data/benchmarks/026-eval"
-        });
+            PathBuf::from("data/benchmarks/026-eval")
+        };
         fs::create_dir_all(&dir)?;
         dir.join(format!("{label}-{offset}-{limit}{suffix}.jsonl"))
     } else if nvidia {
@@ -483,11 +508,12 @@ async fn main() -> Result<(), RunError> {
     } else {
         root.join(format!("agent-026-{offset}-{limit}.jsonl"))
     };
-    let corpus = root.join("qasper-test-v0.3.json");
+    let corpus = identity::corpus(split);
     let run = if let Some((arm, _)) = variant.filter(|(arm, _)| arm.starts_with("route-")) {
         let executable = identity::fingerprint(&std::env::current_exe()?)?;
         let dataset = identity::fingerprint(&corpus)?;
-        let identity = serde_json::json!({"arm":arm,"executable":executable,"dataset":dataset});
+        let identity =
+            serde_json::json!({"arm":arm,"split":split,"executable":executable,"dataset":dataset});
         eprintln!("run {identity}");
         Some(identity)
     } else {
@@ -555,7 +581,7 @@ async fn main() -> Result<(), RunError> {
     let topic = TopicRepo::new(db.clone())
         .create(
             TopicName::new(&format!(
-                "QASPER test {}",
+                "QASPER {split} {}",
                 time::OffsetDateTime::now_utc().unix_timestamp_nanos()
             ))?,
             None,

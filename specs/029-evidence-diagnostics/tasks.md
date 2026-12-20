@@ -2,11 +2,11 @@
 
 ## Setup and foundations
 - [x] T001 Freeze dev selection in quickstart.md and separate public data in ignored storage.
-- [ ] T002 Add split and checkpoint validation to agentic_eval and agentic_score.
+- [x] T002 Add split and checkpoint validation to agentic_eval and agentic_score.
 
 ## US1 — citation projection
-- [ ] T003 [US1] Test Unicode, refusal, stale IDs and overlap in the shared example module.
-- [ ] T004 [US1] Project published spans in both examples and replay four archived shards.
+- [x] T003 [US1] Test Unicode, refusal, stale IDs and overlap in the shared example module.
+- [x] T004 [US1] Project published spans in both examples and replay four archived shards.
 
 ## US2 — reader comparison
 - [ ] T005 [US2] Test matching and exclusion of ambiguous and unavailable paragraphs.

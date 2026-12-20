@@ -1,9 +1,11 @@
 //! Score a complete or interrupted QASPER diagnostic. Missing rows score zero.
-//! Usage: agentic_score OFFSET PAPER_COUNT [--timings] [--quotes] [--selected] [--replay] [--against CONTROL.jsonl] PREDICTIONS.jsonl [MORE_SHARDS...]
+//! Usage: agentic_score OFFSET PAPER_COUNT [--split dev|train|test] [--spans] [--timings] [--quotes] [--selected] [--replay] [--against CONTROL.jsonl] PREDICTIONS.jsonl [MORE_SHARDS...]
 #[path = "agentic_eval/identity.rs"]
 mod identity;
 #[path = "agentic_score/paired.rs"]
 mod paired;
+#[path = "agentic_eval/projection.rs"]
+mod projection;
 #[path = "agentic_score/replay.rs"]
 mod replay;
 use serde_json::Value;
@@ -307,11 +309,36 @@ fn check_run(predictions: &Rows, corpus: &std::path::Path) -> Result<(), Err> {
     Ok(())
 }
 
+fn prepare(rows: &mut Rows, split: &str, spans: bool) -> Result<(), Err> {
+    check_run(rows, &identity::corpus(split))?;
+    for (id, row) in rows {
+        let run = &row["trace"]["run"];
+        if run["split"].as_str().unwrap_or("test") != split {
+            return Err("prediction split mismatch".into());
+        }
+        if spans {
+            let mapped = projection::project(
+                &row["trace"],
+                row["outcome"].as_str().ok_or("invalid outcome")?,
+            )
+            .map_err(|e| format!("{id}: {e}"))?;
+            row["predicted_evidence"] = serde_json::json!(mapped);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Err> {
     let mut args = std::env::args().skip(1).peekable();
     let offset: usize = args.next().ok_or("missing offset")?.parse()?;
     let count: usize = args.next().ok_or("missing count")?.parse()?;
-    let corpus = std::path::Path::new("data/benchmarks/qasper/qasper-test-v0.3.json");
+    let split = identity::split(&mut args)?.unwrap_or("test");
+    let spans = args.next_if(|s| s == "--spans").is_some();
+    let corpus = identity::corpus(split);
+    println!(
+        "split={split} projection={}",
+        if spans { "spans" } else { "as_exported" }
+    );
     let docs: Rows = serde_json::from_slice(&fs::read(corpus)?)?;
     if count == 0 || offset.saturating_add(count) > docs.len() {
         return Err("invalid paper range".into());
@@ -325,8 +352,8 @@ fn main() -> Result<(), Err> {
         if selected {
             return Err("paired scoring requires the full paper range".into());
         }
-        let base = rows(&args.next().ok_or("missing control path")?)?;
-        check_run(&base, corpus)?;
+        let mut base = rows(&args.next().ok_or("missing control path")?)?;
+        prepare(&mut base, split, spans)?;
         Some(base)
     } else {
         None
@@ -340,7 +367,7 @@ fn main() -> Result<(), Err> {
             }
         }
     }
-    check_run(&predictions, corpus)?;
+    prepare(&mut predictions, split, spans)?;
     if show_times {
         timings(&predictions);
     }
@@ -466,6 +493,17 @@ mod tests {
         assert!(check_run(&rows, std::path::Path::new("src/lib.rs")).is_err());
         Ok(())
     }
+    #[test]
+    fn legacy_rows_are_test_only_and_unknown_splits_fail() {
+        let mut rows = Rows::from([("a".into(), json!({"trace":{}}))]);
+        assert!(prepare(&mut rows, "dev", false).is_err());
+        assert!(prepare(&mut rows, "test", false).is_ok());
+        let mut args = ["--split".to_owned(), "../test".to_owned()]
+            .into_iter()
+            .peekable();
+        assert!(identity::split(&mut args).is_err());
+    }
+
     #[test]
     fn counts_review_routes_separately_from_generation_and_retries() {
         let mut stats = ReviewStats::default();
