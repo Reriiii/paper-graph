@@ -18,6 +18,7 @@ Pre-design and post-design I–V pass. Rust only, validate published citations a
 - Notebook diagnostics constrain the initial reader to retrieved, reference-backed or complete context. Reject partial sources and over-budget diagnostic windows explicitly. The normal agent retains tools.
 - Agent search telemetry distinguishes candidates, delivery and repetition. No heuristic decides scientific correctness.
 - After the 8B embedding and reranking endpoints both returned HTTP 400 DEGRADED, add an explicit keyword-only comparison without vector or reranking requests. Repeat every arm on a frozen build and preserve the failed trial separately. Keep hybrid failures visible.
+- Archive the five-paper development comparison separately under `pilot/`. The Rust experiment uses the installed Cloudflare CLI with OAuth and curl for Cohere and Google. Only public development paragraphs and questions go to these services. Use cached rankings and the same NVIDIA reader for all comparisons. No production dependency, model default or application credential changes.
 
 ## Complexity Tracking
 
