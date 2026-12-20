@@ -1,5 +1,9 @@
 //! This test executable doubles as an isolated PDF worker.
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::unwrap_used,
+    reason = "the harness-free test worker fails by exiting"
+)]
 
 use extract::{
     pdf::{ExtractError, Limits},
