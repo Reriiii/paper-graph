@@ -1,0 +1,2 @@
+# Verification
+Sign in with cf auth login. Provide NVIDIA_API_KEY and COHERE_API_KEY via the server environment or .env. In a separate public workspace set provider = "nvidia", nvidia_model = "super" and bge_cohere = true under [models]. Build with cargo leptos build. Start paper-graph serve --data-dir pointing at the test workspace. Use Playwright to verify Settings and run a hybrid query with multiple candidates on a ready paper. Expect scoped hits without degraded retrieval. Omit the switch to return to NVIDIA retrieval. Run cargo xtask check for offline checks.
