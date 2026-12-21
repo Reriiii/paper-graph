@@ -17,6 +17,7 @@ use toml::{Table, de::DeTable};
 const CONFIG_FILE: &str = "paper-graph.toml";
 const DATA_DIR_VAR: &str = "PAPER_GRAPH_DATA_DIR";
 const NVIDIA_KEY_VAR: &str = "NVIDIA_API_KEY";
+const COHERE_KEY_VAR: &str = "COHERE_API_KEY";
 const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 const OPENALEX_KEY_VAR: &str = "OPENALEX_API_KEY";
 
@@ -28,7 +29,10 @@ port = 7878 # The HTTP server listens on 127.0.0.1.
 
 [models]
 provider = "nvidia" # NVIDIA_API_KEY. Use "llama_cpp" to keep documents local.
-nvidia_model = "super" # Or "ultra" for Nemotron 3 Ultra. Both use Nemotron 3.5 Embed and Rerank 8B.
+nvidia_model = "super" # Or "ultra" for Nemotron 3 Ultra.
+# Opt in to Cloudflare indexing (including existing papers) and Cohere reranking.
+# Requires a signed-in cf CLI and COHERE_API_KEY.
+bge_cohere = false
 # The answer, utility and embedding aliases below apply only to "openai".
 local_port = 8080
 local_model = "qwen2.5-7b-instruct-q4-k-m"
@@ -86,12 +90,20 @@ pub struct LoadedConfig {
 /// Server-side provider credentials with redacted diagnostic output.
 #[derive(Default)]
 pub struct Secrets {
+    cohere_api_key: Option<String>,
     nvidia_api_key: Option<String>,
     openai_api_key: Option<String>,
     openalex_api_key: Option<String>,
 }
 
 impl Secrets {
+    pub fn cohere_api_key(&self) -> Option<&str> {
+        self.cohere_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+    }
+
     /// Only the active backend may receive this credential.
     pub fn model_key(&self, models: &domain::settings::ModelSettings) -> Option<&str> {
         use domain::settings::ModelProvider;
@@ -203,6 +215,9 @@ fn load_with(
     let mut warnings = Vec::new();
     warn_unknown_keys(document.get_ref(), &known, "", &mut warnings);
     let secrets = load_secrets(env, &working_dir.join(".env"), &mut warnings)?;
+    if settings.models.uses_bge() && secrets.cohere_api_key().is_none() {
+        warnings.push("COHERE_API_KEY is missing. Cohere reranking is unavailable.".into());
+    }
 
     Ok(LoadedConfig {
         settings,
@@ -340,6 +355,7 @@ fn load_secrets(
         Err(source) => return Err(io_error(dotenv_path, source)),
     };
     Ok(Secrets {
+        cohere_api_key: env_secret(COHERE_KEY_VAR).or(dotenv.cohere_api_key),
         nvidia_api_key: env_secret(NVIDIA_KEY_VAR).or(dotenv.nvidia_api_key),
         openai_api_key: openai_api_key.or(dotenv.openai_api_key),
         openalex_api_key: openalex_api_key.or(dotenv.openalex_api_key),
@@ -353,6 +369,7 @@ fn parse_dotenv(content: &str, warnings: &mut Vec<String>) -> Secrets {
             continue;
         }
         match dotenv_assignment(line) {
+            Some((COHERE_KEY_VAR, value)) => secrets.cohere_api_key = value.map(str::to_owned),
             Some((NVIDIA_KEY_VAR, value)) => secrets.nvidia_api_key = value.map(str::to_owned),
             Some((OPENAI_KEY_VAR, value)) => secrets.openai_api_key = value.map(str::to_owned),
             Some((OPENALEX_KEY_VAR, value)) => secrets.openalex_api_key = value.map(str::to_owned),
@@ -448,6 +465,26 @@ mod tests {
             toml::from_str::<Settings>("[models]\nprovider='nvidia'\nnvidia_model='invalid'")
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn external_retrieval_keeps_reader_and_secrets_separate()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let s: Settings =
+            toml::from_str("[models]\nprovider='nvidia'\nnvidia_model='super'\nbge_cohere=true")?;
+        assert_eq!(
+            s.models.local_vector_model(),
+            Some(domain::settings::BGE_M3)
+        );
+        assert_eq!(s.models.answer(), domain::settings::NVIDIA_SUPER);
+        let keys = parse_dotenv(
+            "COHERE_API_KEY=private-ranker\nNVIDIA_API_KEY=private-reader",
+            &mut Vec::new(),
+        );
+        assert_eq!(keys.cohere_api_key(), Some("private-ranker"));
+        assert_eq!(keys.model_key(&s.models), Some("private-reader"));
+        assert!(!format!("{keys:?}").contains("private-"));
         Ok(())
     }
 

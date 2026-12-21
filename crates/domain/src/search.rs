@@ -30,6 +30,6 @@ pub struct SearchFilter {
 pub struct SearchResponse {
     /// Matching passages in descending relevance order.
     pub hits: Vec<SearchHit>,
-    /// Hybrid mode fell back to keyword search because embeddings were unavailable.
+    /// Hybrid search could not use vectors or the configured reranker.
     pub degraded: bool,
 }

@@ -10,6 +10,15 @@ pub const EMBEDDING_DIMS: usize = 512;
 /// Byte length of a stored passage embedding.
 pub const EMBEDDING_BYTES: usize = EMBEDDING_DIMS * COMPONENT_BYTES;
 
+/// The legacy column and other named spaces use the original width.
+pub fn dimensions(model: &str) -> usize {
+    if model == domain::settings::BGE_M3 {
+        1024
+    } else {
+        EMBEDDING_DIMS
+    }
+}
+
 /// Encodes a passage embedding as little-endian `f32` components in order.
 ///
 /// # Errors
@@ -17,16 +26,18 @@ pub const EMBEDDING_BYTES: usize = EMBEDDING_DIMS * COMPONENT_BYTES;
 /// Returns [`StoreError::Corrupt`] if the vector has the wrong length or
 /// contains a non-finite component.
 pub fn encode(values: &[f32]) -> Result<Vec<u8>, StoreError> {
-    if values.len() != EMBEDDING_DIMS {
+    encode_named("", values)
+}
+
+pub(crate) fn encode_named(model: &str, values: &[f32]) -> Result<Vec<u8>, StoreError> {
+    let dims = dimensions(model);
+    if values.len() != dims {
         return Err(StoreError::Corrupt {
-            what: format!(
-                "embedding has {} components, expected {EMBEDDING_DIMS}",
-                values.len()
-            ),
+            what: format!("embedding has {} components, expected {dims}", values.len()),
         });
     }
 
-    let mut blob = Vec::with_capacity(EMBEDDING_BYTES);
+    let mut blob = Vec::with_capacity(dims * COMPONENT_BYTES);
     for (index, value) in values.iter().enumerate() {
         if !value.is_finite() {
             return Err(StoreError::Corrupt {
@@ -45,17 +56,24 @@ pub fn encode(values: &[f32]) -> Result<Vec<u8>, StoreError> {
 /// Returns [`StoreError::Corrupt`] if the BLOB has the wrong length or
 /// contains a non-finite component.
 pub fn decode(blob: &[u8]) -> Result<Vec<f32>, StoreError> {
-    if blob.len() != EMBEDDING_BYTES {
+    decode_named("", blob)
+}
+
+/// Decode a vector in the selected model space.
+///
+/// # Errors
+/// Returns a corruption error for invalid dimensions or non-finite data.
+pub fn decode_named(model: &str, blob: &[u8]) -> Result<Vec<f32>, StoreError> {
+    let dims = dimensions(model);
+    let bytes = dims * COMPONENT_BYTES;
+    if blob.len() != bytes {
         return Err(StoreError::Corrupt {
-            what: format!(
-                "embedding BLOB has {} bytes, expected {EMBEDDING_BYTES}",
-                blob.len()
-            ),
+            what: format!("embedding BLOB has {} bytes, expected {bytes}", blob.len()),
         });
     }
 
     let (chunks, _) = blob.as_chunks::<COMPONENT_BYTES>();
-    let mut values = Vec::with_capacity(EMBEDDING_DIMS);
+    let mut values = Vec::with_capacity(dims);
     for (index, chunk) in chunks.iter().enumerate() {
         let value = f32::from_le_bytes(*chunk);
         if !value.is_finite() {

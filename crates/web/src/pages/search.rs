@@ -339,7 +339,7 @@ fn SearchResults(response: SearchResponse, on_open: Callback<PassageId>) -> impl
         .collect_view();
     view! {
         {response.degraded.then(|| view! {
-            <p role="status">"Semantic search is unavailable. Showing keyword results."</p>
+            <p role="status">"Semantic search or reranking is unavailable. Showing the available matches."</p>
         })}
         {if empty {
             view! { <p>"No passages matched your search."</p> }.into_any()

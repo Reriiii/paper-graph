@@ -293,7 +293,7 @@ impl Pipeline {
                         {
                             return Err(error);
                         }
-                        tracing::warn!(paper_id = %paper, "Local embedding failed. Keyword indexing is available.");
+                        tracing::warn!(paper_id = %paper, model = %self.embed_config.model, "Embedding failed. Keyword indexing is available.");
                     }
                 } else {
                     embed_paper(

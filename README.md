@@ -75,6 +75,8 @@ nvidia_model = "super"
 | --- | --- |
 | Index passages and embed queries | Nemotron 3.5 Embed 8B · 512 dimensions |
 | Rerank passages from the selected papers | Nemotron 3.5 Rerank 8B |
+
+To keep Nemotron for answers and use the retrieval pair from experiment 029, enable [Cloudflare BGE-M3 and Cohere Rerank](docs/configuration.md#cloudflare-bge-m3-and-cohere-rerank). This sends existing passages to Cloudflare when indexing starts.
 | Read, answer, and review citations in separate requests | Nemotron 3.5 Super VL 120B |
 
 Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values.

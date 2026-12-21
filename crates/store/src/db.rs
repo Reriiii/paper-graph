@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_topic_evidence_graph.sql"),
     include_str!("../migrations/0003_local_passage_vectors.sql"),
+    include_str!("../migrations/0004_bge_vectors.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 static NEXT_INCIDENT: AtomicU64 = AtomicU64::new(1);
@@ -243,10 +244,10 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn fresh_database_has_version_three_and_all_tables() -> Result<(), StoreError> {
+    async fn fresh_database_has_version_four_and_all_tables() -> Result<(), StoreError> {
         Db::open_in_memory()?
             .call(|connection| {
-                assert_eq!(schema_version(connection)?, 3);
+                assert_eq!(schema_version(connection)?, SCHEMA_VERSION);
                 let tables: i64 = connection.query_one(
                     "SELECT count(*) FROM pragma_table_list
                      WHERE schema = 'main' AND type = 'table' AND strict = 1",
@@ -264,6 +265,28 @@ mod tests {
                 Ok(())
             })
             .await
+    }
+
+    #[test]
+    fn migration_keeps_existing_vectors_and_isolates_bge() -> Result<(), StoreError> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE passage (id INTEGER PRIMARY KEY); INSERT INTO passage VALUES (1);",
+        )?;
+        db.execute_batch(include_str!("../migrations/0003_local_passage_vectors.sql"))?;
+        db.execute_batch("INSERT INTO passage_local_vector VALUES (1,'old',zeroblob(2048)); PRAGMA user_version=3;")?;
+        migrate(&mut db, 3)?;
+        let model = domain::settings::BGE_M3;
+        let insert = "INSERT INTO passage_local_vector VALUES(1,?1,zeroblob(?2))";
+        assert!(db.execute(insert, (model, 2048)).is_err());
+        db.execute(insert, (model, 4096))?;
+        let old: Vec<u8> = db.query_row(
+            "SELECT vector FROM passage_local_vector WHERE model='old'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(old, vec![0_u8; 2048]);
+        Ok(())
     }
 
     fn assert_graph_schema(connection: &Connection) -> Result<(), StoreError> {
@@ -317,7 +340,7 @@ mod tests {
 
         Db::open(&path)?
             .call(move |connection| {
-                assert_eq!(schema_version(connection)?, 3);
+                assert_eq!(schema_version(connection)?, SCHEMA_VERSION);
                 assert_graph_schema(connection)?;
                 let rows = connection
                     .prepare(
@@ -551,7 +574,7 @@ mod tests {
         let reopened = Db::open(&path)?;
         let topic: String = reopened
             .call(|connection| {
-                assert_eq!(schema_version(connection)?, 3);
+                assert_eq!(schema_version(connection)?, SCHEMA_VERSION);
                 Ok(connection
                     .query_one("SELECT name FROM topic WHERE id = 1", [], |row| row.get(0))?)
             })
@@ -594,7 +617,7 @@ mod tests {
             error,
             StoreError::NewerSchema {
                 found: 99,
-                supported: 3
+                supported: SCHEMA_VERSION
             }
         ));
         assert_eq!(std::fs::read(&path)?, original);
@@ -621,7 +644,7 @@ mod tests {
             error,
             StoreError::NewerSchema {
                 found: 99,
-                supported: 3
+                supported: SCHEMA_VERSION
             }
         ));
         assert_eq!(std::fs::read(&path)?, original_db);

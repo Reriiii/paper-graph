@@ -160,7 +160,10 @@ json_server! {
         let answer_model_ok = available(s.models.answer());
         let utility_model_ok = available(s.models.utility());
         let local_embedding = s.models.local_vector_model();
-        let embedding_model_ok = if s.models.is_nvidia(){available(domain::settings::NVIDIA_EMBED)}else if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
+        let embedding_model_ok = if s.models.uses_bge() {
+            // The NVIDIA catalog cannot verify Cloudflare access.
+            false
+        } else if s.models.is_nvidia(){available(domain::settings::NVIDIA_EMBED)}else if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
             use llm::traits::LanguageModel;
             match llm::local::LocalLlama::new(port) {
                 Ok(client) => client.list_models().await.is_ok_and(|models| models.iter().any(|model| model.id == alias)),
@@ -183,6 +186,8 @@ json_server! {
             Some(if s.models.is_nvidia(){"NVIDIA key not configured."}else{"OpenAI key not configured."}.into())
         } else if answer_models.is_none() {
             Some("Could not check model availability.".into())
+        } else if s.models.uses_bge() {
+            Some(format!("NVIDIA reader {}. Cloudflare and Cohere are checked during hybrid search.",if answer_model_ok {"listed"} else {"unavailable"}))
         } else if s.models.is_nvidia() && answer_model_ok && embedding_model_ok {
             Some("NVIDIA lists the chat and embedding models. Reranking uses a separate service and is checked during retrieval.".into())
         } else {

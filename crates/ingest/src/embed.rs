@@ -2,7 +2,7 @@
 
 use domain::{enums::UsageOperation, ids::PaperId};
 use llm::traits::{CallContext, Embedder, EmbeddingRequest, ModelError, check_embeddings};
-use store::{embedding::EMBEDDING_DIMS, passages::PassageRepo};
+use store::{embedding, passages::PassageRepo};
 
 use crate::{chunk::estimate_tokens, pipeline::StageError};
 
@@ -11,7 +11,7 @@ const MAX_BATCH_TOKENS: usize = 100_000;
 
 /// Model selection for the embedding stage.
 pub struct EmbedConfig {
-    /// Configured embedding model, which must support 512 dimensions.
+    /// Model used to select the index and vector width.
     pub model: String,
 }
 
@@ -65,7 +65,11 @@ async fn embed_paper_in_index(
         })
         .peekable();
     let mut embedded = 0;
-    let (batch_inputs, batch_tokens) = if local && config.model == domain::settings::NVIDIA_EMBED {
+    let (batch_inputs, batch_tokens) = if local
+        && matches!(
+            config.model.as_str(),
+            domain::settings::NVIDIA_EMBED | domain::settings::BGE_M3
+        ) {
         (16, 12_000)
     } else if local {
         (4, 2400)
@@ -96,7 +100,7 @@ async fn embed_paper_in_index(
                 topic_id: None,
             },
             inputs: inputs.iter().map(|(_, text)| text.clone()).collect(),
-            dimensions: EMBEDDING_DIMS,
+            dimensions: embedding::dimensions(&config.model),
         };
         let response = match embedder.embed(&request).await {
             Ok(response) => response,

@@ -371,7 +371,9 @@ impl PassageRepo {
         let batch = inputs
             .iter()
             .zip(vectors)
-            .map(|((id, text), vector)| Ok((*id, text.clone(), embedding::encode(&vector)?)))
+            .map(|((id, text), vector)| {
+                Ok((*id, text.clone(), embedding::encode_named(&model, &vector)?))
+            })
             .collect::<Result<Vec<_>, StoreError>>()?;
         self.db.call(move |db| {
             let tx = db.transaction()?;

@@ -53,6 +53,25 @@ Set `NVIDIA_API_KEY` on the server and restart. Open **Settings** to verify the 
 
 For cost estimates, add each active model ID as a quoted key under `[prices]` with `input` and `output` rates in USD per million tokens. Use your account's rates. Missing NVIDIA prices count as zero and reranking may return no usage counts. The monthly limit cannot cap unpriced usage. See [NVIDIA diagnostics](../specs/024-nvidia-grounded-qa/quickstart.md) for details.
 
+### Cloudflare BGE-M3 and Cohere Rerank
+
+Use this option on a workspace whose sources you can share with both providers. Install the Cloudflare CLI, run `cf auth login` as the user running the server, and set `COHERE_API_KEY` and `NVIDIA_API_KEY` in the server environment or its private `.env`. Edit the existing section in `paper-graph.toml` and restart.
+
+```toml
+[models]
+provider = "nvidia"
+nvidia_model = "super"
+bge_cohere = true
+```
+
+At startup and import, the app sends missing passage text to Cloudflare through the signed-in CLI. Hybrid search and chat send the query to Cloudflare and the query with scoped candidates to Cohere. NVIDIA handles generation and review. Keyword search stays local. OpenAI and llama.cpp ignore this option.
+
+Cloudflare supplies 1,024-dimensional vectors. The app combines semantic and keyword results before Cohere ranks the candidates with `rerank-v5.0-pro`. A failed query embedding leaves keyword matches available. A failed rerank preserves their fused order. Verify access with a hybrid search after indexing. The NVIDIA catalog check cannot verify the other two services.
+
+The app checks the shared budget before requests. Retrieval calls record zero tokens, so the spending estimate and limit do not cover Cloudflare and Cohere charges. Check usage with those providers.
+
+Set `bge_cohere = false` and restart to resume the previous NVIDIA index. Existing vectors remain separate. Back up the workspace before upgrading if you need to reopen it with an older binary. Schema version 4 requires an updated binary even with this option off.
+
 ### OpenAI
 
 Set `provider = "openai"` under `[models]` to select this provider.

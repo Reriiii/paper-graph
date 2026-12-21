@@ -290,6 +290,9 @@ pub const NVIDIA_SUPER: &str = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 pub const NVIDIA_EMBED: &str = "nvidia/nemotron-3.5-embed-8b";
 pub const NVIDIA_RERANK: &str = "nvidia/nemotron-3.5-rerank-8b";
 
+pub const BGE_M3: &str = "@cf/baai/bge-m3";
+pub const COHERE_RERANK: &str = "rerank-v5.0-pro";
+
 /// Backend used for generation and retrieval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -328,6 +331,8 @@ pub struct ModelSettings {
     /// Active backend. All providers retain their own configuration.
     pub provider: ModelProvider,
     pub nvidia_model: NvidiaModel,
+    /// Explicitly enable Cloudflare and Cohere for NVIDIA workspaces.
+    pub bge_cohere: bool,
     /// Loopback port for llama.cpp.
     pub local_port: NonZeroU16,
     /// llama.cpp alias used for both answer and utility generation.
@@ -357,6 +362,7 @@ impl Default for ModelSettings {
         Self {
             provider: ModelProvider::default(),
             nvidia_model: NvidiaModel::default(),
+            bge_cohere: false,
             local_port: NonZeroU16::MIN.saturating_add(8079),
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             local_embedding_port: None,
@@ -381,10 +387,18 @@ impl ModelSettings {
         self.provider == ModelProvider::Nvidia
     }
 
+    pub fn uses_bge(&self) -> bool {
+        self.is_nvidia() && self.bge_cohere
+    }
+
     /// Model-specific index, separate from the legacy OpenAI column.
     pub fn local_vector_model(&self) -> Option<&str> {
         if self.is_nvidia() {
-            return Some(NVIDIA_EMBED);
+            return Some(if self.bge_cohere {
+                BGE_M3
+            } else {
+                NVIDIA_EMBED
+            });
         }
         (self.is_local() && self.local_embedding_port.is_some())
             .then_some(self.local_embedding_model.as_str())
@@ -550,6 +564,7 @@ mod tests {
             "models": {
                 "provider": "openai",
                 "nvidia_model": "ultra",
+                "bge_cohere": false,
                 "local_port": 8080,
                 "local_model": "qwen2.5-7b-instruct-q4-k-m",
                 "local_embedding_model": "qwen3-embedding-0.6b-q8",

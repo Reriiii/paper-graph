@@ -307,7 +307,7 @@ mod startup {
         tokio::fs::create_dir_all(data_dir.join("files")).await?;
         tokio::fs::create_dir_all(data_dir.join("tmp")).await?;
         let db = Db::open(&data_dir.join("paper-graph.db"))?;
-        let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
+        let sink = Arc::new(StoreUsageSink::new(UsageRepo::new(db.clone())));
         let api_key = secrets.model_key(&settings.models);
         let pricing = Pricing::from(&settings);
         let model_key_configured = api_key.is_some();
@@ -324,14 +324,24 @@ mod startup {
             } else if settings.models.is_nvidia() {
                 let client = Arc::new(Metered::new(
                     llm::nvidia::Nvidia::new(api_key)?,
-                    Arc::new(sink),
+                    sink.clone(),
                     pricing.clone(),
                 ));
-                (client.clone(), client)
+                let embedder: Arc<dyn Embedder> = if settings.models.uses_bge() {
+                    tracing::info!("Retrieval uses Cloudflare BGE-M3 and Cohere Rerank v5.0 Pro");
+                    Arc::new(Metered::new(
+                        llm::bge::BgeCohere::new(secrets.cohere_api_key())?,
+                        sink,
+                        pricing.clone(),
+                    ))
+                } else {
+                    client.clone()
+                };
+                (client, embedder)
             } else {
                 let client = Arc::new(Metered::new(
                     OpenAi::new(api_key.map(str::to_owned)),
-                    Arc::new(sink),
+                    sink,
                     pricing.clone(),
                 ));
                 let embedder: Arc<dyn Embedder> = if model_key_configured {
@@ -394,7 +404,9 @@ mod startup {
         runner.recover().await?;
         if state.model_key_configured && !state.settings.models.is_nvidia() {
             runner.backfill_embeddings().await?;
-        } else if (state.model_key_configured || state.settings.models.is_local())
+        } else if (state.model_key_configured
+            || state.settings.models.is_local()
+            || state.settings.models.uses_bge())
             && let Some(name) = state.settings.models.local_vector_model()
         {
             let queued = runner.backfill_vectors(Some(name)).await?;
@@ -439,7 +451,7 @@ mod startup {
                     .unwrap_or(&models.embedding_model),
             ),
         ] {
-            if role == "embedding" && models.is_local() {
+            if role == "embedding" && (models.is_local() || models.uses_bge()) {
                 continue;
             }
             if !available.iter().any(|model| model.id == name) {

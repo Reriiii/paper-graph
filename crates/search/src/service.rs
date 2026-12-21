@@ -68,8 +68,7 @@ impl SearchService {
         }
         TopicRepo::new(self.db.clone()).get(topic).await?;
 
-        let nvidia = self.config.embedding_model == domain::settings::NVIDIA_EMBED;
-        let wait = if nvidia {
+        let wait = if self.config.rerank_model.is_some() {
             Duration::from_secs(15)
         } else {
             EMBEDDING_WAIT
@@ -112,14 +111,20 @@ impl SearchService {
                         .is_some_and(|score| f64::from(score) >= self.config.refusal_threshold)
             })
             .collect();
-        if nvidia
+        if let Some(model) = self.config.rerank_model
             && mode == SearchMode::Hybrid
             && let Some(embedder) = &self.embedder
         {
             candidates.truncate(24.max(limit as usize));
             degraded |= !tokio::time::timeout(
                 wait,
-                crate::hybrid::rerank_passages(embedder.as_ref(), topic, query, &mut candidates),
+                crate::hybrid::rerank_passages(
+                    embedder.as_ref(),
+                    model,
+                    topic,
+                    query,
+                    &mut candidates,
+                ),
             )
             .await
             .unwrap_or(false);
