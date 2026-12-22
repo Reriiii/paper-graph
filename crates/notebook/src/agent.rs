@@ -19,6 +19,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc, time::Instant};
 
+// Keep the replay protocol independent from interactive chat.
+mod experiment;
+pub use experiment::{AdaptiveMode, AgentOptions as ExperimentOptions, LookupPolicy, diagnostics};
+
 /// Run policy supplied by a trusted caller, separate from document data.
 pub struct AgentOptions {
     /// Absolute cutoff shared by retrieval, reader and reviewer.
@@ -28,6 +32,30 @@ pub struct AgentOptions {
     pub reviewer: Option<(Arc<dyn LanguageModel>, String)>,
     /// Receives stage names only, for notebook progress reporting.
     pub progress: fn(&'static str),
+}
+
+/// Only programmatic evaluations can request the experimental protocol.
+pub enum AgentPolicy {
+    Standard(AgentOptions),
+    Experiment(ExperimentOptions),
+}
+impl From<AgentOptions> for AgentPolicy {
+    fn from(options: AgentOptions) -> Self {
+        Self::Standard(options)
+    }
+}
+impl From<ExperimentOptions> for AgentPolicy {
+    fn from(options: ExperimentOptions) -> Self {
+        Self::Experiment(options)
+    }
+}
+impl AgentPolicy {
+    pub(crate) fn deadline(&self) -> Instant {
+        match self {
+            Self::Standard(o) => o.deadline,
+            Self::Experiment(o) => o.deadline,
+        }
+    }
 }
 
 #[derive(Deserialize)]

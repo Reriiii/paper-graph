@@ -52,6 +52,12 @@ nvidia_model = "super"
 
 Set `NVIDIA_API_KEY` on the server and restart. Open **Settings** to verify the active model and key status.
 
+With `nvidia_model = "super"`, visual inspection is optional. Set `PAPER_GRAPH_NVIDIA_VISION=1` in the server environment and restart to enable it for this server. Remove it and restart to disable it. The default is off. Enable this only for workspaces whose pages may be shared with NVIDIA.
+
+The PDF worker renders the selected image or full page locally. With NVIDIA vision enabled, the server sends the image and question to NVIDIA. A second request sends the image, question and proposed transcription for verification. Both requests use the metered client and can incur charges. Follow the page citation to check the original. Documents indexed without page snapshots may need reprocessing.
+
+A configured local vision reader takes priority. In NVIDIA workspaces, you can also set `KAGGLE_VISION_URL`, `KAGGLE_VISION_MODEL` and `KAGGLE_INFERENCE_KEY` on the server. This selects your HTTPS chat completions endpoint ahead of NVIDIA vision. It receives the selected image or page and question twice for independent readings. The two answers must agree. Leave the vision variables unset to keep images local. Pinning the text reader does not select the vision service.
+
 | Role | Model ID |
 | --- | --- |
 | Reader, reviewer, and supporting tasks with `"super"` | `nvidia/nemotron-3.5-super-vl-120b-a12b` |
@@ -70,7 +76,9 @@ In an NVIDIA workspace the **Reader** button starts on **Auto**. Open **Retrieva
 
 Select a model or OCR mode to preview it. **Confirm** applies the highlighted choice. **Cancel**, the back arrow, closing the dialog or pressing Escape keeps the saved choice. For an unindexed embedding, review the passage count before confirming. Only the separate **Prepare** button sends passages for indexing.
 
-**Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto checks before a turn and does not replay failed answers on another service.
+**Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. For ordinary chat, Auto checks providers after local document checks when retrieval is still needed. Graph pairs use a separate preflight. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto does not replay failed answers on another service.
+
+The NVIDIA client keeps up to 32 numeric query vectors or reranking results in memory for five minutes. Reuse requires the same topic, model, query and, for reranking, the same ordered excerpts. A new single-source conversation can also reuse one matching positive review for 60 seconds. That in-memory entry includes the request text and is removed on replacement, a later expiry check or shutdown.
 
 | Role | Auto order | What the provider receives |
 |---|---|---|

@@ -75,6 +75,9 @@ Labelled table rows stay together across prompt trimming and citation validation
 Figure and chart captions identify text only. Every generated claim requires
 review. Explicit agent evaluations keep their separate policy.
 
+The [NVIDIA model allocation proposal](nvidia-qa-design.md) applies these
+boundaries to the current agent, with experiments for recovery and review.
+
 ## Decision
 
 Keep a modular Rust application and one request coordinator. Each question part

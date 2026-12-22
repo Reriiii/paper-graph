@@ -161,6 +161,17 @@ pub struct Retriever {
     config: RetrievalConfig,
 }
 
+type RankObserver = fn(&str, &'static str, &[RetrievedPassage]);
+tokio::task_local! {
+    static OBSERVER: RankObserver;
+}
+
+/// Observe ordered candidates only during an explicit local evaluation.
+/// No implicit propagation to other tasks, including concurrent web requests.
+pub async fn observe_ranks<T>(observer: RankObserver, work: impl Future<Output = T>) -> T {
+    OBSERVER.scope(observer, work).await
+}
+
 impl Retriever {
     /// Read the complete ordered text of one selected, ready paper for a local
     /// operator. A partial scan cannot establish the size of a collection.
@@ -280,6 +291,42 @@ impl Retriever {
                 )?)
             })
             .await
+    }
+
+    /// List printed visual labels from selected ready papers for tool discovery.
+    /// These locations are navigation hints only. Re-resolve each request with page_snapshot.
+    ///
+    /// # Errors
+    /// Propagates database failures.
+    pub async fn visual_labels(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+    ) -> Result<Vec<(i64, i64, String)>, StoreError> {
+        if scope.is_empty() {
+            return Ok(Vec::new());
+        }
+        let filter = CandidateFilter::new(topic, scope, None, None);
+        self.db.call(move |conn|{
+            let mut q=conn.prepare(
+                "SELECT p.paper_id,p.page_start,substr(p.text,1,512) FROM passage p
+                 JOIN paper b ON b.id=p.paper_id JOIN topic_paper t ON b.id=t.paper_id
+                 WHERE t.topic_id=?1 AND b.status='ready' AND p.paper_id IN (SELECT value FROM json_each(?2))
+                 AND p.in_references=0 AND p.section=?3 AND p.page_start=p.page_end
+                 AND substr(p.text,1,length(?4)+1)=?4||char(10) ORDER BY p.paper_id,p.ordinal LIMIT 64")?;
+            let rows=q.query_map(params![filter.topic,filter.paper_ids,domain::dto::IMAGE_REGION_SECTION,domain::dto::PAGE_SNAPSHOT_LABEL],
+                |row|Ok((row.get(0)?,row.get(1)?,row.get::<_,String>(2)?)))?;
+            let mut labels=Vec::new();
+            for item in rows {
+                let (paper,page,text)=item?;
+                for line in text.lines().skip(1).take(8) {
+                    if let Some((kind,label))=line.split_once(' ') && let Some(key)=domain::dto::visual_caption_key(kind,label) {
+                        labels.push((paper,page,key));
+                    }
+                }
+            }
+            Ok(labels)
+        }).await
     }
 
     /// Resolve the one page snapshot at an explicit location or a unique printed caption.
@@ -526,6 +573,7 @@ impl Retriever {
             Ok((ranked, assisted, comparison_papers))
         }).await?;
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
+        let _ = OBSERVER.try_with(|sink| sink(original_query, "hybrid", &ranked.passages));
         let fused = std::time::Instant::now();
         let candidates = ranked.passages.len();
         if let Some(model) = rerank
@@ -543,6 +591,13 @@ impl Retriever {
         if rerank.is_some() {
             ranked.passages.truncate(self.config.top_n);
         }
+        let _ = OBSERVER.try_with(|sink| {
+            sink(
+                original_query,
+                "selected",
+                if relevant { &ranked.passages } else { &[] },
+            )
+        });
         tracing::debug!(
             embedding_ms = embedded.duration_since(started).as_millis() as u64,
             local_rank_ms = fused.duration_since(embedded).as_millis() as u64,

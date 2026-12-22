@@ -30,9 +30,13 @@ Even with C selected, Chat ranks passages for each question. It can combine keyw
 
 The introduction might rank highly because it repeats the benchmark name. The score might appear only in a table whose headings the PDF reader separated from the values. Without the headings, Chat may lack evidence that a number belongs to the test set.
 
-## An answer can be partial
+## How Chat checks an answer
 
-Paper Graph checks citation IDs against the supplied passages. With NVIDIA, the reader can search for new evidence, open excerpts, and calculate values. The same model reviews the draft in a separate request. It can approve the answer, request a revision, or decline. If the search stalls, Chat can try one more synthesis and support check. See the [NVIDIA workflow](../specs/024-nvidia-grounded-qa/quickstart.md#application-behavior).
+For a supported single-paper comparison, Chat checks the group, headings and scores locally. A tie, ambiguous name or missing condition can prevent a confident answer. [Optional visual inspection](configuration.md#nvidia) can help with a selected figure or page.
+
+In interactive NVIDIA chat, the reader and reviewer share one opportunity to look for additional evidence or revise a claim. The server checks the cited passages before publication. For structured comparisons it also checks whether the competing rows fit within the ten-excerpt limit. The [evaluation tools](../specs/029-evidence-diagnostics/quickstart.md) can test additional recovery and partial-answer policies separately.
+
+An insufficient-evidence message can indicate a missing fact, conflicting evidence, limited coverage or an unavailable image. Provider failures and spending limits are separate outcomes. The model can still overlook useful evidence or approve an incorrect interpretation.
 
 If no claims pass, Chat can decline the question. A refusal leaves open the possibility that the paper contains the answer elsewhere.
 

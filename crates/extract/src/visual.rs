@@ -17,6 +17,16 @@ const MAX_IMAGE_PIXELS: u64 = 12_000_000;
 const MAX_REGIONS_PER_PAGE: usize = 128;
 pub(crate) const MAX_IMAGE_DATA_BYTES: usize = 8 * 1024 * 1024;
 
+/// Wrap an existing bounded PNG as inline data, without invoking an image decoder.
+pub fn inline_png(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > MAX_IMAGE_DATA_BYTES / 2 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    let mut uri = "data:image/png;base64,".to_owned();
+    STANDARD.encode_string(bytes, &mut uri);
+    Some(uri)
+}
+
 /// Find a single substantial image based on its placement on the original page.
 pub(crate) fn dominant_image(pdf: &PdfDocument, index: usize) -> Option<PdfImageHandle<'_>> {
     let mut images = pdf.page_image_handles(index).ok()?;

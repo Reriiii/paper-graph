@@ -200,6 +200,8 @@ text_enum! {
 text_enum! {
     /// An individual citation validation flag on an assistant answer.
     pub enum AnswerFlag {
+        /// A reviewed subset of the question could be answered with citations.
+        PartialAnswer => "partial_answer",
         /// Citation markers that did not match retrieved sources were removed.
         InvalidCitationsRemoved => "invalid_citations_removed",
         /// At least one paragraph has no valid citation.

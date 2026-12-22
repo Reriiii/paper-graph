@@ -102,6 +102,21 @@ pub struct ModelInfo {
 /// Text generation without tools. Implementations must keep instructions and
 /// input in separate channels and treat all input as untrusted data.
 pub trait LanguageModel: Send + Sync {
+    /// Read a locally rendered image. Text-only clients must not forward pixels.
+    fn inspect_image<'a>(
+        &'a self,
+        context: CallContext,
+        _image: &'a str,
+        _question: &'a str,
+        _verify: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<(String, Usage), ModelError>> {
+        Box::pin(async move {
+            Err(ModelError::UnknownModel {
+                model: context.model,
+            })
+        })
+    }
+
     /// Check a fully assembled prompt before generation. Backends without a
     /// tokenizer retain a conservative input cap and their own output limits.
     fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {

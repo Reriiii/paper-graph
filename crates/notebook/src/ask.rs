@@ -1,5 +1,6 @@
 //! Question answering with topic isolation, streaming, and durable citation snapshots.
 use crate::{
+    agent::AgentPolicy,
     chart_answer::{chart_gap_question, country_max_condition},
     count_difference::{count_operands, is_count_comparison},
     prompt::AnswerSources,
@@ -62,7 +63,7 @@ pub type AutoSelection = Box<
 enum TurnScope {
     Regular(Vec<PaperId>, Option<AutoSelection>),
     GraphPair([PaperId; 2]),
-    Agent(Vec<PaperId>, crate::agent::AgentOptions),
+    Agent(Vec<PaperId>, AgentPolicy),
 }
 
 /// Outcome before the final answer is committed to the conversation.
@@ -176,6 +177,7 @@ async fn emit(tx: &Sender<AnswerEvent>, event: AnswerEvent) -> Result<(), AppErr
 }
 
 async fn verified_visual_answer(
+    topic: TopicId,
     verifier: &dyn ImageVerifier,
     passage: RetrievedPassage,
     property: VisualProperty,
@@ -190,8 +192,8 @@ async fn verified_visual_answer(
     };
     output.progress(AnswerStage::Opening);
     let Some(text) = verifier
-        .verify(passage.paper_id, page, visual, property, question)
-        .await
+        .inspect(topic, passage.paper_id, page, visual, property, question)
+        .await?
         .and_then(|observed| property.answer(&observed))
     else {
         return Ok(None);
@@ -477,10 +479,11 @@ impl AskService {
         topic: TopicId,
         question: String,
         scope: Vec<PaperId>,
-        options: crate::agent::AgentOptions,
+        options: impl Into<AgentPolicy>,
         tx: &Sender<AnswerEvent>,
     ) -> Result<(), AppError> {
-        if options.deadline <= std::time::Instant::now() {
+        let options = options.into();
+        if options.deadline() <= std::time::Instant::now() {
             return Err(ModelError::Timeout.into());
         }
         if tx.is_closed() {
@@ -673,7 +676,7 @@ impl AskService {
         }
         let interactive = agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none();
         if interactive {
-            agent = Some(crate::agent::AgentOptions {
+            agent = Some(AgentPolicy::Standard(crate::agent::AgentOptions {
                 deadline: started + std::time::Duration::from_secs(300),
                 reviewer: self
                     .settings
@@ -682,7 +685,7 @@ impl AskService {
                     .and_then(|c| c.reviewer)
                     .map(|model| (self.model.clone(), model.id().to_owned())),
                 progress: |_| {},
-            });
+            }));
         }
         let snapshot = repo.source_snapshot(topic, &scope).await?;
         repo.append_message(
@@ -713,7 +716,7 @@ impl AskService {
         output.step(AnswerStage::Searching);
         let deadline = agent.as_ref().map_or_else(
             || std::time::Instant::now() + std::time::Duration::from_secs(300),
-            |options| options.deadline,
+            AgentPolicy::deadline,
         );
         let mut resolved = self.clone();
         let mut local = select.is_some();
@@ -739,16 +742,24 @@ impl AskService {
                 resolved.check_chat_index(topic, &scope).await?;
                 output.progress(AnswerStage::Searching);
             }
-            if let Some(options) = agent {
-                resolved
-                    .investigate(topic, &scope, &query, &options, interactive, |stage| {
-                        output.progress(stage);
-                    })
-                    .await
-            } else {
-                resolved
-                    .answer(topic, &scope, question, history, purpose, &mut output)
-                    .await
+            match agent {
+                Some(AgentPolicy::Experiment(options)) => {
+                    resolved
+                        .investigate_experiment(topic, &scope, &query, &options)
+                        .await
+                }
+                Some(AgentPolicy::Standard(options)) => {
+                    resolved
+                        .investigate(topic, &scope, &query, &options, interactive, |stage| {
+                            output.progress(stage);
+                        })
+                        .await
+                }
+                None => {
+                    resolved
+                        .answer(topic, &scope, question, history, purpose, &mut output)
+                        .await
+                }
             }
         };
         let result = tokio::select! {
@@ -914,9 +925,15 @@ impl AskService {
                 .await
                 .map_err(|error| retrieval_error(SearchError::Store(error)))?;
             if let Some(passage) = passage {
-                if let Some(answer) =
-                    verified_visual_answer(verifier.as_ref(), passage, property, question, output)
-                        .await?
+                if let Some(answer) = verified_visual_answer(
+                    topic,
+                    verifier.as_ref(),
+                    passage,
+                    property,
+                    question,
+                    output,
+                )
+                .await?
                 {
                     return Ok(Some(answer));
                 }
@@ -1006,6 +1023,7 @@ impl AskService {
                 .await
                 .map_err(|error| retrieval_error(SearchError::Store(error)))?
             && let Some(answer) = verified_visual_answer(
+                topic,
                 verifier.as_ref(),
                 passage,
                 target.property,
@@ -1034,9 +1052,15 @@ impl AskService {
                     .page_count
                     == Some(1)
                 && let Some(passage) = retriever.page_snapshot(topic, scope, Some(1), None).await?
-                && let Some(answer) =
-                    verified_visual_answer(verifier.as_ref(), passage, property, question, output)
-                        .await?
+                && let Some(answer) = verified_visual_answer(
+                    topic,
+                    verifier.as_ref(),
+                    passage,
+                    property,
+                    question,
+                    output,
+                )
+                .await?
             {
                 return Ok(Some(answer));
             }

@@ -105,6 +105,20 @@ impl AppState {
                 client,
                 model,
             }) as Arc<dyn notebook::visual::ImageVerifier>)
+        } else if settings.models.is_nvidia()
+            && settings.models.answer() == domain::settings::NVIDIA_SUPER
+            && std::env::var("PAPER_GRAPH_NVIDIA_VISION").as_deref() == Ok("1")
+        {
+            let worker =
+                std::env::current_exe().map_err(|_| domain::error::AppError::ModelUnavailable {
+                    reason: "The PDF worker is unavailable.".into(),
+                })?;
+            Some(Arc::new(notebook::visual::NvidiaPageVerifier {
+                files: FileStore::new(self.db.clone(), self.data_dir.join("files")),
+                worker,
+                limits: Limits::from_settings(&settings.ingest),
+                model: self.model.clone(),
+            }) as Arc<dyn notebook::visual::ImageVerifier>)
         } else {
             None
         };
