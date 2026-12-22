@@ -86,6 +86,26 @@ review. Explicit agent evaluations keep their separate policy.
 The [NVIDIA model allocation proposal](nvidia-qa-design.md) applies these
 boundaries to the current agent, with experiments for recovery and review.
 
+## Comparing selected papers in 044
+
+Ask “Which method in Table 2 has the highest accuracy?” to rank a named
+column in one paper. Use the printed column label, including units. For
+“In each paper, which panel in Figure 3 has the lowest mean?” select exactly
+two papers. Each ranking uses its own complete indexed body. Results are
+reported separately with links to the winning and competing rows or panels.
+The comparison does not establish that the papers used the same test protocol.
+
+The local table path checks consistent headers and percent notation. The
+chart path checks distinct panel names, one legend, equal point counts and
+the expected panel count. Missing peers, ties, inconsistent units or a proof
+larger than ten excerpts block publication. These checks cannot detect every
+row omitted by PDF extraction.
+
+In interactive NVIDIA review, each cited table is looked up within its paper.
+Explicit requests covering both papers require support from both. The reviewer
+receives the original claim and its peer evidence with source-specific markers.
+See the [044 evaluation protocol](../specs/044-answer-reliability/evaluation.md).
+
 ## Decision
 
 Keep a modular Rust application and one request coordinator. Each question part
