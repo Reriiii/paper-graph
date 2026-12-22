@@ -67,6 +67,73 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let other = TopicRepo::new(app.state.db.clone())
+        .create(TopicName::new("Other")?, None)
+        .await?;
+    let index = |topic, ids: Vec<PaperId>, prepare| {
+        json!({
+            "topic_id":topic, "paper_ids":ids, "embedding":"bge", "prepare":prepare
+        })
+    };
+    for request in [
+        index(other, vec![paper], true),
+        index(topic, vec![], true),
+        index(topic, vec![paper, paper], true),
+    ] {
+        assert!(
+            !app.post_json("/api/chat_index", &request)
+                .await?
+                .status
+                .is_success()
+        );
+    }
+    for (passages, ranker, expected) in [
+        (5, "off", "embedding"),
+        (500, "off", "retrieval"),
+        (10, "cohere", "reranker"),
+    ] {
+        let result = events(
+            &app,
+            json!({"topic_id":topic,"question":"Solar flare?", "scope_paper_ids":[paper],
+            "retrieval":{"embedding":"bge","reranker":ranker,"passages":passages}}),
+        )
+        .await?;
+        assert!(matches!(
+            result.as_slice(),
+            [AnswerEvent::Failed {
+                error: AppError::Validation { field, .. }
+            }] if field == expected
+        ));
+    }
+    for (prepare, remaining) in [(false, 1), (true, 0), (true, 0)] {
+        assert_eq!(
+            app.post_json("/api/chat_index", &index(topic, vec![paper], prepare))
+                .await?
+                .json::<usize>()?,
+            remaining
+        );
+    }
+    let repo = PassageRepo::new(app.state.db.clone());
+    assert_eq!(
+        repo.missing_model_count(topic, &[], domain::settings::BGE_M3)
+            .await?,
+        1
+    );
+    assert_eq!(
+        repo.missing_model_count(topic, &[paper], domain::settings::NVIDIA_EMBED)
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
     use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;
@@ -94,7 +161,9 @@ async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
             error: AppError::Validation { .. }
         }]
     ));
-    let first = events(&app, request(NVIDIA_SUPER)).await?;
+    let mut custom = request(NVIDIA_SUPER);
+    custom["retrieval"] = json!({"embedding":"nvidia","reranker":"off","passages":5});
+    let first = events(&app, custom).await?;
     let Some(AnswerEvent::Started {
         conversation_id, ..
     }) = first.first()
@@ -135,6 +204,11 @@ async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
         .iter()
         .filter_map(|m| m.activity.as_ref())
         .collect::<Vec<_>>();
+    assert_eq!(
+        logs[0].retrieval.map(|c| c.reranker),
+        Some(domain::settings::ChatReranker::Off)
+    );
+    assert_eq!(logs[1].retrieval, app.state.settings.chat_retrieval());
     assert_eq!(
         logs.iter().map(|a| a.model.as_str()).collect::<Vec<_>>(),
         [NVIDIA_SUPER, NVIDIA_CHAT]

@@ -9,8 +9,8 @@ use super::{
 use crate::{
     api::{
         ask::{
-            ask, delete_conversation, get_conversation, list_conversations, read_stream,
-            set_conversation_scope,
+            ask, chat_index, delete_conversation, get_conversation, list_conversations,
+            read_stream, set_conversation_scope,
         },
         graph::graph_comparison_candidates,
         notes::save_note,
@@ -27,7 +27,7 @@ use domain::{
     enums::{AnswerFlag, MessageRole, NoteKind, Outcome},
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
-    settings::{ASK_MODELS, NvidiaModel},
+    settings::{ASK_MODELS, ChatEmbedding, ChatReranker, ChatRetrieval, NvidiaModel},
 };
 use leptos::{html, prelude::*};
 use leptos_router::hooks::use_query_map;
@@ -40,7 +40,7 @@ enum Command {
     Delete(ConversationId),
     SetSources(SourceChoice),
     Recover,
-    Send,
+    Send(Option<ChatRetrieval>),
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +90,8 @@ impl Receipt {
 struct Drafts {
     selected: Option<ConversationId>,
     model: String,
+    new_retrieval: Option<ChatRetrieval>,
+    retrieval: BTreeMap<ConversationId, ChatRetrieval>,
     new_question: String,
     new_scope: Vec<PaperId>,
     new_scope_mode: Option<ConversationScope>,
@@ -287,6 +289,24 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         })
     });
     let selected = Memo::new(move |_| drafts.with(|state| state.selected));
+    let retrieval = Memo::new(move |_| {
+        drafts.with(|state| match state.selected {
+            Some(id) => state.retrieval.get(&id).copied(),
+            None => state.new_retrieval,
+        })
+    });
+    let set_retrieval = Callback::new(move |choice: Option<ChatRetrieval>| {
+        drafts.update(|state| match (state.selected, choice) {
+            (None, _) => state.new_retrieval = choice,
+            (Some(id), Some(value)) => {
+                state.retrieval.insert(id, value);
+            }
+            (Some(id), None) => {
+                state.retrieval.remove(&id);
+            }
+        });
+        persist();
+    });
     Effect::new(move |_| {
         messages.track();
         evidence.clear(false);
@@ -406,6 +426,9 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         receipt.origin.is_none() && state.new_question == receipt.submitted;
                     state.clear_submitted(&receipt);
                     if clear_new_scope {
+                        if let Some(choice) = state.new_retrieval.take() {
+                            state.retrieval.insert(receipt.conversation, choice);
+                        }
                         state.new_scope.clear();
                         state.new_scope_mode = None;
                         state.graph_pair = None;
@@ -470,6 +493,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         delete_conversation(id).await.map_err(|error| error.to_string())?;
                         drafts.try_update(|state| {
                             state.questions.remove(&id);
+                            state.retrieval.remove(&id);
                             if state.receipt.as_ref().is_some_and(|receipt| receipt.conversation == id) {
                                 state.receipt = None;
                             }
@@ -498,7 +522,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         }
                     }
                     Command::SetSources(_) => {}
-                    Command::Send => {
+                    Command::Send(retrieval) => {
                         let origin = active.get_untracked();
                         let text = question.get_untracked();
                         let ids = scope.get_untracked();
@@ -515,7 +539,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         pending_turn.set(Some(text.clone()));
                         progress.set("Finding passages…".into());
                         scroll_to_latest(conversation);
-                        let streamed = match ask(topic, origin, text.clone(), selection, (!model.is_empty()).then(|| model.to_owned()), pair).await {
+                        let streamed = match ask(topic, origin, text.clone(), selection, (!model.is_empty()).then(|| model.to_owned()), pair, retrieval).await {
                             Ok(stream) => read_stream(stream, move |event| match event {
                                 AnswerEvent::Started { conversation_id, message_id } => {
                                     drafts.try_update(|state| state.receipt = Some(Receipt {
@@ -554,13 +578,13 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             pending_turn.try_set(None);
             preview.try_set(String::new());
             progress.try_set(String::new());
-            if matches!(command, Command::Send | Command::Recover) {
+            if matches!(command, Command::Send(_) | Command::Recover) {
                 scroll_to_latest(conversation);
             }
             if !drafts.is_disposed()
                 && matches!(
                     command,
-                    Command::Send | Command::Delete(_) | Command::Recover
+                    Command::Send(_) | Command::Delete(_) | Command::Recover
                 )
             {
                 history.refetch();
@@ -616,8 +640,37 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     #[cfg(not(all(feature = "hydrate", target_arch = "wasm32")))]
     let _ = Command::Restore;
 
-    let busy = action.pending();
     let paid = paid_status(action.version());
+    let custom = move || {
+        paid.get()
+            .and_then(|s| s.chat_retrieval)
+            .and(retrieval.get())
+    };
+    let index_target = Memo::new(move |_| {
+        let choice = retrieval.get()?;
+        let default = paid.get()?.chat_retrieval?;
+        (default.embedding != choice.embedding && !scope.with(Vec::is_empty))
+            .then(|| (choice.embedding, scope.get()))
+    });
+    let prepare = Action::new(move |target: &(ChatEmbedding, Vec<PaperId>)| {
+        let (embedding, ids) = target.clone();
+        async move { chat_index(topic, ids, embedding, true).await }
+    });
+    Effect::new(move |_| {
+        index_target.track();
+        prepare.value().set(None);
+    });
+    let busy = Signal::derive(move || action.pending().get() || prepare.pending().get());
+    let missing = Resource::new(
+        move || (index_target.get(), prepare.version().get()),
+        move |(target, _)| async move {
+            let Some((embedding, ids)) = target else {
+                return Ok(0);
+            };
+            chat_index(topic, ids, embedding, false).await
+        },
+    );
+    let needs_index = move || index_target.get().is_some() && !matches!(missing.get(), Some(Ok(0)));
     let blocked = move || {
         paid.with(|status| {
             status.as_ref().and_then(|status| {
@@ -639,6 +692,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     };
     let can_send = move || {
         !busy.get()
+            && !needs_index()
             && active.get() == selected.get()
             && !awaiting_read.get()
             && !scope.with(Vec::is_empty)
@@ -800,7 +854,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         </section>
         <form class="ask-composer" on:submit=move |event| {
             event.prevent_default();
-            if untrack(can_send) { action.dispatch(Command::Send); }
+            if untrack(can_send) { action.dispatch(Command::Send(untrack(custom))); }
         }>
             <div class="ask-input-row">
                 <label>
@@ -854,6 +908,10 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             (_, count) => format!("{count} sources"),
                         }}</span>
                     </button>
+                    {move || paid.get().and_then(|status| status.chat_retrieval.map(|defaults| view! {
+                        <RetrievalControls defaults cohere=status.cohere_key_configured retrieval set_retrieval
+                            locked=sources_locked/>
+                    }))}
                     <Show when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some()))
                         fallback=move || view! {
                     <label class="chat-model"><span class="sr-only">"Model"</span>
@@ -885,6 +943,26 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         </span>
                     </Show>
                 </div>
+                <Show when=move || index_target.get().is_some()>
+                    <div class="chat-index" role="status">
+                        {move || match missing.get() {
+                            Some(Ok(0)) => "Embedding index ready for the selected sources.".to_owned(),
+                            Some(Ok(count)) => {
+                                let provider = index_target.get().map(|(model, _)| embedding_name(model)).unwrap_or_default();
+                                format!("{count} passages need indexing. Preparing sends their text to {provider} and may use credits.")
+                            }
+                            Some(Err(e)) => e.to_string(),
+                            None => "Checking index…".into(),
+                        }}
+                        <Show when=move || matches!(missing.get(), Some(Ok(n)) if n > 0)>
+                        <button type="button" disabled=move || sources_locked.get() || blocked().is_some()
+                            on:click=move |_| if let Some(target) = index_target.get_untracked() { prepare.dispatch(target); }>
+                            {move || if prepare.pending().get() { "Preparing…" } else { "Prepare index" }}
+                        </button>
+                        {move || prepare.value().get().and_then(Result::err).map(|e| view! { <p>{e.to_string()}</p> })}
+                        </Show>
+                    </div>
+                </Show>
                 {move || match graph_pair.get() {
                     Some(GraphLaunch::Pair(pair)) => Some(view! {
                         <p class="graph-chat-sources">{pair.map(|id| sources.title(id).unwrap_or_else(|| format!("Paper {id}"))).join(" · ")}</p>
@@ -917,6 +995,89 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         chat.into_any(),
         Some(workspace),
     )
+}
+
+fn embedding_name(model: ChatEmbedding) -> &'static str {
+    match model {
+        ChatEmbedding::Nvidia => "NVIDIA Nemotron 3.5 Embed 8B",
+        ChatEmbedding::Bge => "Cloudflare BGE-M3",
+    }
+}
+
+fn reranker_name(model: ChatReranker) -> &'static str {
+    match model {
+        ChatReranker::Nvidia => "NVIDIA Nemotron 3.5 Rerank 8B",
+        ChatReranker::Cohere => "Cohere Rerank v5.0 Pro",
+        ChatReranker::Off => "Reranking off",
+    }
+}
+
+#[component]
+fn RetrievalControls(
+    defaults: ChatRetrieval,
+    cohere: bool,
+    retrieval: Memo<Option<ChatRetrieval>>,
+    set_retrieval: Callback<Option<ChatRetrieval>>,
+    locked: Signal<bool>,
+) -> impl IntoView {
+    let current = move || retrieval.get().unwrap_or(defaults);
+    let update = move |next| set_retrieval.run((next != defaults).then_some(next));
+    let mut depths = ChatRetrieval::DEPTHS.to_vec();
+    if !depths.contains(&defaults.passages) {
+        depths.push(defaults.passages);
+        depths.sort_unstable();
+    }
+    view! {
+        <details class="chat-retrieval" class:custom=move || retrieval.get().is_some()>
+            <summary title="Retrieval settings" aria-label="Retrieval settings">
+                <Icon glyph=Glyph::Filter/><span>"Retrieval"</span>
+            </summary>
+            <fieldset disabled=move || locked.get()>
+                <legend class="sr-only">"Retrieval for this conversation"</legend>
+                <label>"Embedding"
+                    <select aria-label="Embedding" on:change=move |ev| {
+                        let embedding = if event_target_value(&ev) == ChatEmbedding::Bge.id() { ChatEmbedding::Bge } else { ChatEmbedding::Nvidia };
+                        update(ChatRetrieval { embedding, ..untrack(current) });
+                    }>
+                        {[ChatEmbedding::Nvidia, ChatEmbedding::Bge].map(|model| view! {
+                            <option value=model.id() prop:selected=move || current().embedding == model>{embedding_name(model)}</option>
+                        })}
+                    </select>
+                </label>
+                <label>"Reranking"
+                    <select aria-label="Reranking" on:change=move |ev| {
+                        let id = event_target_value(&ev);
+                        let reranker = if Some(id.as_str()) == ChatReranker::Cohere.id() { ChatReranker::Cohere }
+                            else if id == "off" { ChatReranker::Off } else { ChatReranker::Nvidia };
+                        update(ChatRetrieval { reranker, ..untrack(current) });
+                    }>
+                        {[ChatReranker::Nvidia, ChatReranker::Cohere, ChatReranker::Off].map(|model| {
+                            let unavailable = model == ChatReranker::Cohere && !cohere;
+                            view! {
+                                <option value=model.id().unwrap_or("off") disabled=unavailable prop:selected=move || current().reranker == model>
+                                    {reranker_name(model)}{if unavailable { " (key required)" } else { "" }}
+                                </option>
+                            }
+                        })}
+                    </select>
+                </label>
+                <label>"Passages per search"
+                    <select aria-label="Passages per search" on:change=move |ev| {
+                        if let Ok(passages) = event_target_value(&ev).parse() {
+                            update(ChatRetrieval { passages, ..untrack(current) });
+                        }
+                    }>
+                        {depths.into_iter().map(|n| view! {
+                            <option value=n.to_string() prop:selected=move || current().passages == n>{n}</option>
+                        }).collect_view()}
+                    </select>
+                </label>
+                <p>"For this chat in this tab. Selected services receive queries or source text and may use credits."</p>
+                <button type="button" disabled=move || retrieval.get().is_none()
+                    on:click=move |_| set_retrieval.run(None)>"Reset to workspace defaults"</button>
+            </fieldset>
+        </details>
+    }
 }
 
 #[component]
@@ -1183,6 +1344,9 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
         view! {
             <details class="answer-activity">
                 <summary><span>"Activity · "{model}</span><span class="activity-time">{total.clone()}</span></summary>
+                {log.retrieval.map(|c| view! {
+                    <p>{format!("Requested {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
+                })}
                 <ol>
                     {activity_rows(log.steps)}
                     <li><span>{outcome}</span><span class="activity-time">{total}</span></li>

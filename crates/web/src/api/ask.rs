@@ -5,6 +5,7 @@ use domain::{
     dto::AnswerEvent,
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
+    settings::{ChatEmbedding, ChatRetrieval},
 };
 use futures::StreamExt;
 use leptos::{
@@ -60,6 +61,32 @@ json_server! {
     }
 }
 
+json_server! {
+    fn chat_index(topic_id: TopicId, paper_ids: Vec<PaperId>, embedding: ChatEmbedding, prepare: bool) -> i64;
+    "chat_index" {
+        let app = state()?;
+        if !app.settings.models.is_nvidia() || (prepare && !app.model_key_configured) {
+            return Err(AppError::validation("embedding", "Configure NVIDIA Chat first."));
+        }
+        let mut ids = paper_ids;
+        ids.sort_unstable();
+        if ids.is_empty() || ids.windows(2).any(|pair| pair[0] == pair[1])
+            || store::papers::PaperRepo::new(app.db.clone()).ready_body_ids(topic_id, &ids).await? != ids
+        {
+            return Err(AppError::validation("scope", "Choose ready sources in this topic."));
+        }
+        let passages = PassageRepo::new(app.db);
+        if prepare {
+            let config = ingest::embed::EmbedConfig { model: embedding.id().into() };
+            for &id in &ids {
+                ingest::embed::embed_paper_local(app.embedder.as_ref(), &passages, id, &config)
+                    .await.map_err(|error| AppError::validation("embedding", error.user_message()))?;
+            }
+        }
+        Ok(passages.missing_model_count(topic_id, &ids, embedding.id()).await?)
+    }
+}
+
 /// Ask a scoped question and stream progress.
 #[server(input=Json,output=Streaming,endpoint="ask")]
 pub async fn ask(
@@ -69,10 +96,32 @@ pub async fn ask(
     scope_paper_ids: Option<Vec<PaperId>>,
     model: Option<String>,
     graph_pair: Option<[PaperId; 2]>,
+    retrieval: Option<ChatRetrieval>,
 ) -> Result<ByteStream, ServerFnError> {
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
+        if let Some(choice) = retrieval {
+            let settings = Arc::make_mut(&mut service.settings);
+            if !settings.models.is_nvidia()
+                || (!ChatRetrieval::DEPTHS.contains(&choice.passages)
+                    && choice.passages != settings.retrieval.passages_per_answer)
+            {
+                return Err(AppError::validation(
+                    "retrieval",
+                    "Choose supported chat retrieval settings.",
+                ));
+            }
+            if choice.reranker == domain::settings::ChatReranker::Cohere
+                && !app.cohere_key_configured
+            {
+                return Err(AppError::validation(
+                    "reranker",
+                    "Configure the Cohere API key or choose another reranker.",
+                ));
+            }
+            settings.retrieval.chat = Some(choice);
+        }
         if let Some(model) = model {
             let nvidia = NvidiaModel::from_id(&model);
             let openai = ASK_MODELS.iter().any(|option| option.id == model);
