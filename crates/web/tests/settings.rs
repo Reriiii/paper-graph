@@ -14,7 +14,9 @@ async fn validates_persists_and_reports_public_settings() -> TestResult {
     assert_eq!(before["openai_key_configured"], false);
     assert_eq!(before["graph"]["assisted_chat"], false);
     assert_eq!(before["nvidia_key_configured"], false);
-    assert_eq!(before.as_object().map(|o| o.len()), Some(7));
+    assert_eq!(before["cohere_key_configured"], false);
+    assert!(before["chat_retrieval"].is_null());
+    assert_eq!(before.as_object().map(|o| o.len()), Some(9));
     let path = app.state.data_dir.join("paper-graph.toml");
     std::fs::write(&path, "[server]\nport = 8123\nunknown = 42\n")?;
     for bad in [
