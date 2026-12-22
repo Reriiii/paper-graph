@@ -258,7 +258,7 @@ pub(super) fn ModelPicker(
     };
     view! {
         <button type="button" class="model-trigger" aria-label="Retrieval settings" aria-haspopup="dialog"
-            disabled=move ||locked.get() on:click=move |_|open(if untrack(needs){Embedding}else{Settings})>
+            disabled=move ||locked.get() on:click=move |_|open(Settings)>
             <Icon glyph=Glyph::Filter/><span>{move ||if needs(){"Prepare index"}else{"Retrieval"}}</span>
         </button>
         <button type="button" class="model-trigger reader-trigger" aria-label="Reader model" aria-haspopup="dialog"
