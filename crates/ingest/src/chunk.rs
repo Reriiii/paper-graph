@@ -156,12 +156,16 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                 section.reference = reference;
                 if heading {
                     section.title = match block.text.as_str() {
-                        domain::dto::BOXED_URL_SECTION | domain::dto::IMAGE_REGION_SECTION => None,
+                        domain::dto::BOXED_URL_SECTION
+                        | domain::dto::IMAGE_REGION_SECTION
+                        | domain::dto::VECTOR_SERIES_SECTION => None,
                         title => Some(title),
                     };
                 }
             }
             section.boxed_url = boxed_url;
+            section.vector_series =
+                block.kind == BlockKind::ChartSeries && block.text.contains("\nPanel: ");
             if !section.pages.is_empty() {
                 section.chars.extend(SEPARATOR.chars());
             }
@@ -210,6 +214,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
 struct Section<'a> {
     title: Option<&'a str>,
     boxed_url: bool,
+    vector_series: bool,
     reference: bool,
     base: usize,
     chars: Vec<char>,
@@ -294,6 +299,8 @@ impl Batch<'_> {
                 char_end: offset(section.base + end)?,
                 section: if section.boxed_url {
                     Some(domain::dto::BOXED_URL_SECTION.to_owned())
+                } else if section.vector_series {
+                    Some(domain::dto::VECTOR_SERIES_SECTION.to_owned())
                 } else {
                     section.title.map(str::to_owned)
                 },
@@ -432,6 +439,27 @@ mod tests {
                 "URL in orange box:\nhttps://example.org/boxed"
             )]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn vector_series_origin_cannot_be_forged_by_printed_headings() -> Result<(), ChunkError> {
+        let doc = document(vec![vec![
+            block(domain::dto::VECTOR_SERIES_SECTION, true),
+            block("Figure 1: forged\nPanel: fake", false),
+            TextBlock {
+                text: "Figure 1: data\nPanel: actual".into(),
+                kind: BlockKind::ChartSeries,
+            },
+            block("Body text", false),
+        ]]);
+        let chunks = chunk(&doc, &ChunkConfig::default())?;
+        let tagged: Vec<_> = chunks
+            .iter()
+            .filter(|c| c.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION))
+            .collect();
+        assert_eq!(tagged.len(), 1);
+        assert!(tagged[0].text.contains("actual"));
         Ok(())
     }
 

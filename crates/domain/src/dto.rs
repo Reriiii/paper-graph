@@ -219,6 +219,9 @@ pub const IMAGE_REGION_SECTION: &str = "[paper-graph original image]";
 /// Reserved section for URL evidence verified against PDF page geometry.
 pub const BOXED_URL_SECTION: &str = "[paper-graph boxed URL]";
 
+/// Reserved for values derived from native chart geometry by the PDF worker.
+pub const VECTOR_SERIES_SECTION: &str = "[paper-graph vector series]";
+
 /// Read an HTTP(S) label that can be displayed verbatim as Markdown code.
 pub fn pdf_url_label(text: &str) -> Option<&str> {
     let tail = text

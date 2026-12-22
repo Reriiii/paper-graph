@@ -6,6 +6,7 @@ mod chart;
 pub(crate) mod layout;
 #[cfg(any(feature = "ocr", feature = "ocr-ort"))]
 mod ocr;
+mod vector_chart;
 
 /// Whether this binary includes the local OCR backend.
 pub const OCR_ENABLED: bool = cfg!(any(feature = "ocr", feature = "ocr-ort"));
@@ -510,7 +511,8 @@ fn parse_pdf(
                 .ok_or(ExtractError::TextTooLarge)?;
             regions
         };
-        for series in chart {
+        let vector_series = vector_chart::recover(&pdf, (number - 1) as usize, &blocks);
+        for series in chart.into_iter().chain(vector_series) {
             if blocks_left == 0 || series.text.len() > remaining {
                 break;
             }
