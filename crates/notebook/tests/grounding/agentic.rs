@@ -400,6 +400,11 @@ async fn interactive_chat_stops_after_one_recovery() -> Result<(), Box<dyn Error
         )
         .await?;
     assert_eq!(reader.requests().len(), 2);
+    let requests = reader.requests();
+    let actions =
+        |i: usize| &requests[i].schema.as_ref().unwrap().schema["properties"]["action"]["enum"];
+    assert!(actions(0).as_array().unwrap().contains(&json!("grep")));
+    assert_eq!(actions(1), &json!(["calculate", "answer", "abstain"]));
     let mut declined = false;
     while let Ok(event) = rx.try_recv() {
         if let AnswerEvent::Completed {
