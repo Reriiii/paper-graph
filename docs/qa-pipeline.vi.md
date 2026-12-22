@@ -1,6 +1,6 @@
 # Thiết kế pipeline hỏi đáp dựa trên bằng chứng
 
-Đề xuất ngày 22/12/2026 cho chat tương tác, đối chiếu với v0.3.0 (`2407061`). Đây là kế hoạch thử nghiệm theo [quyết định kiến trúc 001](qa-architecture.md). Chưa thay đổi hành vi ứng dụng.
+Đề xuất ngày 22/12/2026 cho chat tương tác, đối chiếu với v0.3.0 (`2407061`). Kế hoạch thử nghiệm dựa trên [quyết định kiến trúc 001](qa-architecture.md). [Báo cáo triển khai 038](../specs/038-verify-chat-evidence/results.vi.md) ghi rõ phần đã áp dụng, kết quả kiểm chứng và các lỗi còn lại.
 
 Xem [kết quả thực nghiệm trên 5 câu AirQA và 1 câu kiểm soát](../specs/037-qa-pilot/results.vi.md) và giới hạn của từng phép so sánh trước khi chọn cấu hình.
 
