@@ -804,6 +804,15 @@ impl AskService {
             answer.text = "Select one paper so I can verify the complete set of entries.".into();
             return Ok(Some(answer));
         }
+        // Prefer complete numeric evidence even when a local vision reader is available.
+        if purpose.is_none()
+            && query == question
+            && let Some(answer) =
+                crate::agent::pdf_comparison(&retriever, topic, scope, question).await?
+        {
+            output.progress(AnswerStage::Calculating);
+            return Ok(Some(answer));
+        }
         let mut missing_embedded_count = false;
         if purpose.is_none()
             && let Some((page, color)) = boxed_url_question(question)
@@ -925,7 +934,16 @@ impl AskService {
         if purpose.is_none()
             && collection.is_none()
             && let Some(verifier) = &self.image_verifier
-            && let Some(target) = visual_page_question(question)
+            && let Some(target) = if let Some(target) = visual_page_question(question) {
+                Some(target)
+            } else if query == question
+                && let Some(part) = crate::visual::diagram_part(question)
+                && let Some(body) = retriever.ordered_body(topic, scope).await?
+            {
+                crate::visual::diagram_target(&part, &body)
+            } else {
+                None
+            }
             && let Some(passage) = retriever
                 .page_snapshot(topic, scope, target.page, target.caption)
                 .await

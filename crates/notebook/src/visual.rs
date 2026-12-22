@@ -280,6 +280,86 @@ pub(crate) fn visual_page_question(question: &str) -> Option<VisualPageQuestion>
     visual_target(question, false)
 }
 
+pub(crate) fn diagram_part(question: &str) -> Option<String> {
+    let (body, tail) = question.split_once('?')?;
+    if question.len() > 1024
+        || body.len() > 260
+        || tail.contains('?')
+        || !(tail.trim().is_empty()
+            || tail
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("your answer should be "))
+    {
+        return None;
+    }
+    let lower = body.to_ascii_lowercase();
+    let (location, ask) = lower.strip_prefix("in the ")?.split_once(", what ")?;
+    let (part, _) = location.split_once(" of the ")?;
+    ((2..=5).contains(&part.split_whitespace().count())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b" -".contains(&b))
+        && ask
+            .split_whitespace()
+            .any(|w| matches!(w, "components" | "blocks" | "labels")))
+    .then(|| part.to_owned())
+}
+
+pub(crate) fn diagram_target(
+    part: &str,
+    rows: &[search::hybrid::RetrievedPassage],
+) -> Option<VisualPageQuestion> {
+    let phrase = part.split_whitespace().collect::<Vec<_>>();
+    if phrase.is_empty() {
+        return None;
+    }
+    let mut target = None;
+    for (i, row) in rows.iter().enumerate() {
+        let mut words = row.text.split_whitespace();
+        let (Some(kind), Some(label)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Some(key) = visual_caption_key(kind, label) else {
+            continue;
+        };
+        if !key.starts_with("figure ")
+            || !label.ends_with([':', '.'])
+            || row.page_start != row.page_end
+            || row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION)
+        {
+            continue;
+        }
+        let mut caption = row.text.to_ascii_lowercase();
+        // A caption interrupted by the PDF layout may finish in the next passage.
+        if !caption.trim_end().ends_with(['.', '!', '?'])
+            && let Some(next) = rows.get(i + 1)
+            && next.page_start == row.page_start
+            && next.page_end == row.page_end
+            && next.paper_id == row.paper_id
+            && !next.text.contains(':')
+        {
+            caption.push(' ');
+            caption.push_str(&next.text.to_ascii_lowercase());
+        }
+        let words = caption
+            .split(|c: char| !c.is_ascii_alphabetic() && c != '-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        if words.windows(phrase.len()).any(|w| w == phrase) {
+            if target.is_some() {
+                return None;
+            }
+            target = Some(VisualPageQuestion {
+                page: Some(row.page_start.try_into().ok()?),
+                caption: Some(key),
+                property: VisualProperty::Fact,
+            });
+        }
+    }
+    target
+}
+
 /// Only use this fallback after verifying the PDF has exactly one physical page.
 pub(crate) fn sole_page_property(question: &str) -> Option<VisualProperty> {
     let target = visual_target(question, true)?;
@@ -418,6 +498,41 @@ fn visual_target(question: &str, implicit: bool) -> Option<VisualPageQuestion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_diagram_requires_a_unique_caption_on_one_page() {
+        let part =
+            diagram_part("In the Signal Mixer of the assembly, what are the two blocks?").unwrap();
+        let row = |id, text: &str| search::hybrid::RetrievedPassage {
+            paper_id: PaperId::new(1),
+            passage_id: domain::ids::PassageId::new(id),
+            paper_title: "Example".into(),
+            year: None,
+            page_start: 3,
+            page_end: 3,
+            section: None,
+            char_start: 0,
+            char_end: 200,
+            score: 1.,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+            text: text.into(),
+        };
+        let mut rows = [
+            row(1, "Figure 4: Diagram of the"),
+            row(2, "signal mixer."),
+            row(3, "Figure 5: Signal mixer overview."),
+        ];
+        let target = diagram_target(&part, &rows[..2]).unwrap();
+        assert_eq!(
+            (target.page, target.caption.as_deref()),
+            (Some(3), Some("figure 4"))
+        );
+        assert!(diagram_target(&part, &rows).is_none());
+        rows[1].page_start = 4;
+        assert!(diagram_target(&part, &rows[..2]).is_none());
+    }
 
     #[test]
     fn page_evidence_routes_single_visual_targets() {
