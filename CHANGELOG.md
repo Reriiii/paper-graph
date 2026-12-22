@@ -1,5 +1,27 @@
 # Paper Graph releases
 
+## v0.4.0 — 2026-12-23
+
+Paper Graph can now answer supported comparisons directly from the selected paper. Open a citation to check the row, caption or surrounding passage that supports the result.
+
+### What changed
+
+- PDF processing recovers more table rows, vector chart series and numbered equations. Reprocessing can reuse named embeddings for unchanged passages in the same paper.
+- Chat checks competing values and group membership before ranking rows. It can decline when the evidence is incomplete or ambiguous. Supported local comparisons work in English and Vietnamese.
+- Interactive NVIDIA chat shares one recovery attempt between the reader and reviewer. It rechecks citations and source revisions before saving. Activity shows how much time each step took.
+- Optional image verification supports local vision, a configured Kaggle endpoint or explicitly enabled NVIDIA Super. Review [provider settings](docs/configuration.md) before sharing page images.
+- The [earlier evaluation tools](specs/029-evidence-diagnostics/results.md) remain available separately from the interactive chat policy.
+
+### Verification and limits
+
+On [12 selected AirQA regression cases](specs/043-verify-table-comparisons/results.vi.md), eight answers linked to 37 matching passage highlights and four questions were declined. All 12 ran locally. Two other questions needed hosted review and took 74 and 134 seconds. These results cover known cases. Complex PDF layouts can still separate values from their headers.
+
+### Getting started and upgrading
+
+Follow the [source build instructions](README.md#run-locally) and see the [new system diagram](docs/paper-graph-core.svg) and [chat flow](docs/qa-architecture.md). Supply your own credentials, model weights and optional OCR runtime.
+
+Stop the server and back up the workspace data directory before upgrading. Reprocess older PDFs to extract the new structured evidence. Hosted indexing may send changed passages to your provider and use credits.
+
 ## v0.3.0 — 2026-12-22
 
 Paper Graph now lets you choose how each conversation finds and checks evidence. Open **Chat settings** to select a reader, embedding model, reranker, reviewer and synthesis model. Expand **Activity** on a reply to see the selected models, evidence steps, timing and citations.

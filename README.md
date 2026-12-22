@@ -5,7 +5,7 @@
 
 **Ask questions across research papers and check each answer against the original PDF.**
 
-[![Source release v0.3.0](https://img.shields.io/badge/release-v0.3.0-2563eb?logo=github&logoColor=white)](https://github.com/Reriiii/paper-graph/releases/tag/v0.3.0)
+[![Source release v0.4.0](https://img.shields.io/badge/release-v0.4.0-2563eb?logo=github&logoColor=white)](https://github.com/Reriiii/paper-graph/releases/tag/v0.4.0)
 [![NVIDIA Nemotron](https://img.shields.io/badge/NVIDIA-Nemotron-76b900?logo=nvidia&logoColor=white)](#model-setup)
 [![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-b45309?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![MIT license](https://img.shields.io/badge/license-MIT-0f766e)](LICENSE)
@@ -20,16 +20,16 @@ Paper Graph is a research notebook that runs on your computer. Group papers by t
 
 ## Core architecture
 
-[![Paper Graph hosted chat. Auto selects models for each role. SQLite stores passages, page references and model indexes. Scoped search feeds a reader and reviewer. Activity records the steps leading to a cited answer or refusal.](docs/paper-graph-core.svg)](docs/paper-graph-core.svg)
+[![Paper Graph indexes PDF text, tables and charts in SQLite. Chat checks selected papers locally, verifies images when enabled or retrieves passages for review. It checks citations and source revisions before saving.](docs/paper-graph-core.svg)](docs/paper-graph-core.svg)
 
-*Hosted chat in v0.3.0 · [View full size](docs/paper-graph-core.svg) · [Model routing](docs/configuration.md#retrieval-in-chat) · [How it works](#how-it-works)*
+*Paper Graph v0.4.0 · [View full size](docs/paper-graph-core.svg) · [Model routing](docs/configuration.md#retrieval-in-chat) · [Chat flow](docs/qa-architecture.md#interactive-chat-in-v040)*
 
 ## Run locally
 
 Install [Rust with rustup](https://rustup.rs/) and Git. On Windows, install Visual Studio Build Tools with **Desktop development with C++**. The [toolchain file](rust-toolchain.toml) pins Rust and the WebAssembly target.
 
 ```sh
-git clone --branch v0.3.0 https://github.com/Reriiii/paper-graph.git
+git clone --branch v0.4.0 https://github.com/Reriiii/paper-graph.git
 cd paper-graph
 cargo install cargo-leptos --locked
 cargo leptos watch
@@ -101,8 +101,9 @@ Local Qwen mode keeps inference on your machine. DOI and arXiv imports still con
 ## How it works
 
 1. **Index papers.** [Ingestion](crates/ingest) runs the [PDF parser](crates/extract) in a child process. [SQLite](crates/store) stores passages, page locations, and [embeddings](crates/llm). The [topic graph](crates/graph) shows citations, shared references, and similarity between papers.
-2. **Retrieve evidence.** Auto looks for an available embedding model with an index covering all selected sources. It uses keyword search if none qualifies. [Hybrid search](crates/search/src/hybrid.rs) combines BM25 and cosine similarity with reciprocal rank fusion. An optional reranker scores up to 24 candidates. Chat settings let you choose 5, 10 or 20 passages.
-3. **Read and review.** The [reader](crates/notebook/src/agent.rs) can [search selected text, open excerpts and calculate values](crates/notebook/src/agent/evidence.rs). A separate reviewer checks claims against citations and can request revisions. Stalled turns can trigger synthesis and a final support check. These roles follow the reader by default and can be pinned independently. Expand **Activity** to inspect the saved steps and timing.
+2. **Check the selected papers.** Chat can answer supported table comparisons and chart questions directly from indexed evidence. It checks competing values and can decline ambiguous comparisons. An optional visual verifier reads the selected image twice. [Check where images are sent](docs/configuration.md) before enabling it.
+3. **Retrieve evidence when needed.** Auto looks for an available embedding model with an index covering all selected sources. It uses keyword search if none qualifies. [Hybrid search](crates/search/src/hybrid.rs) combines BM25 and cosine similarity with reciprocal rank fusion. An optional reranker scores up to 24 candidates. Chat settings let you choose 5, 10 or 20 passages.
+4. **Check the answer.** In interactive NVIDIA chat, the [reader](crates/notebook/src/agent.rs) proposes a claim with citations and the reviewer checks its evidence. They share one opportunity to find missing evidence or correct the answer. Chat checks the source revision before saving. Expand **Activity** for timings and open a citation to inspect its page.
 
 The [Rust web app](crates/web) runs on Axum and Leptos. You can also browse [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) to trace datasets, metrics, and results to indexed passages without a model call.
 
@@ -116,6 +117,8 @@ This diagram captures revision `9aa7e02`. Download the [interactive report](docs
 </details>
 
 ## Evaluation
+
+The [v0.4.0 regression report](specs/043-verify-table-comparisons/results.vi.md) covers 12 known AirQA cases. Eight local answers matched all 37 cited passages to highlights. Four questions lacked evidence and were declined. Two additional hosted questions took 74 and 134 seconds. These checks measure regression coverage on selected cases and cannot predict accuracy on unseen papers.
 
 The [v0.3.0 verification report](specs/036-improve-grounded-answers/results.md) covers scoped search, chat and OCR on a small sample. One of three live chat requests hit the 150-second test deadline.
 
