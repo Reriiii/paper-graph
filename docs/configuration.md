@@ -70,6 +70,12 @@ With the NVIDIA provider, open **Retrieval** beside the answer model. Choices st
 | Embedding | NVIDIA Nemotron 3.5 Embed 8B or Cloudflare BGE-M3 | The query goes to the embedding provider. Preparing its index also sends the missing passages. |
 | Reranking | NVIDIA Nemotron 3.5 Rerank 8B, Cohere Rerank v5.0 Pro or off | The reranker receives the query and candidate text. Off keeps the fused keyword and vector order. |
 | Passages per search | 5, 10, 20 or the configured default | Limits the initial results passed to the reader. The reader may request additional evidence. |
+| Reviewer | Same as reader, Nemotron 3.5 Super or Nemotron 3 Ultra | Checks proposed answers against evidence on NVIDIA. Review stays enabled. |
+| Synthesis | Same choices as Reviewer | If reading stalls, the selected NVIDIA model gets the question and collected evidence to draft an answer for review. |
+
+Choose the reader beside Send. **Same as reader** follows that selection on each turn. A separate choice stays fixed for the conversation in this tab. **Activity** records the requested roles and shows when synthesis ran. Utility tasks such as graph descriptions follow workspace settings. Local vision and the Groq benchmark adapter are outside this NVIDIA chat workflow.
+
+**Check models** makes a small live request per configured model with fixed sample text and a 20-second deadline per model. It tests structured generation, query embedding and reranking, and may use credits. Opening Retrieval alone sends no test requests. **Active** means the last sample returned usable output. It does not guarantee future availability or readiness of a document index. **Degraded** means the provider reported a deployment problem. Recheck after a failure or select a different model. A check never changes model selections.
 
 Cloudflare requires a signed-in `cf` CLI on the server. Cohere requires `COHERE_API_KEY`. The answer and review still use NVIDIA. Provider calls may use credits.
 
