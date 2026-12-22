@@ -4,7 +4,7 @@
 Harden the Rust notebook approval path, cap wasted hosted generation retries, feed real failures into Auto, and improve retrieval of numbered and Vietnamese evidence. Leave saved answers and source data intact.
 
 ## Technical context
-Rust workspace with existing Leptos, SQLite FTS5, Tokio and typed model adapters. Keep API contracts stable. No new libraries or model credentials.
+Rust workspace with existing Leptos, SQLite FTS5, Tokio and typed model adapters. Add a backward-compatible relaxed flag to SearchResponse so the search page can explain wider matches. No new libraries or model credentials.
 
 ## Constitution check
 Before research and after design, I–V pass. Rust only, reviewer and source snapshots retained, no broadened scopes or file access, fixture regressions and focused changes in existing crates.

@@ -74,9 +74,13 @@ Select a model or OCR mode to preview it. **Confirm** applies the highlighted ch
 | Reader | NVIDIA Super or Ultra, Groq GPT-OSS 120B, OpenRouter GPT-OSS 120B, Kaggle Qwen3 8B | Question and evidence |
 | Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review, or question and evidence if reading stalls |
 | Embedding | NVIDIA Embed 8B, Cloudflare BGE-M3, Cloudflare BGE Large EN, Kaggle Qwen3 Embedding, then keyword search | Query for an existing index. Only explicit preparation sends missing passages |
-| Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Kaggle BGE, then off | Query and candidates. Cohere remains a manual option |
+| Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Cohere Rerank v5.0 Pro, Kaggle BGE, then off | Query and candidate passages. Configured providers may charge for reranking |
 
 Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
+
+When a hosted chat request times out, encounters a service outage or reaches a rate limit, Auto skips that reader for the next 60 seconds. A longer rate-limit delay can extend this period up to one hour. Pinned models stay pinned. NVIDIA chat retries a transient HTTP failure at most once and skips the retry if the requested delay exceeds four seconds.
+
+On the Search page, **Keyword only** first looks for all query terms. If an unquoted search has no hits, it tries accent folding and, for questions containing a question mark, matches individual keywords. The result banner identifies these broader matches. A quoted phrase keeps the original search rules. Source text and highlights always use the stored passage.
 
 A ready index must cover every selected source. Without one, Auto uses keyword search and skips automatic reranking. A pinned reranker can still score keyword results. Choosing an embedding manually shows the missing count in that menu. **Don’t show this again** hides the cost reminder in this browser across topics and sessions when local storage is available. Preparing still requires a click. Back up the workspace before upgrading. Schema 6 copies existing named vectors to support the additional index.
 
