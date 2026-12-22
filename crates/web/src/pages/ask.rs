@@ -1143,7 +1143,7 @@ fn RetrievalControls(
                 <div class="chat-roles">
                     <strong>{move || format!("Reader · {}", reader().label())}</strong>
                     <p>"Change the reader next to Send. Review checks the answer. Synthesis runs only if reading stalls."</p>
-                    {["Reviewer", "Synthesis"].map(|role| {
+                    {["Reviewer", "Synthesis"].into_iter().map(|role| {
                         let review = role == "Reviewer";
                         let selected = move || if review { current().reviewer } else { current().synthesis };
                         view! {
@@ -1161,14 +1161,14 @@ fn RetrievalControls(
                                 </select>
                             </label>
                         }
-                    })}
+                    }).collect_view()}
                 </div>
                 <p>"For this chat in this tab. Selected services receive queries or source text and may use credits."</p>
                 <button type="button" disabled=move || retrieval.get().is_none()
                     on:click=move |_| set_retrieval.run(None)>"Reset to workspace defaults"</button>
             </fieldset>
         </details>
-    }
+    }.into_any()
 }
 
 #[component]

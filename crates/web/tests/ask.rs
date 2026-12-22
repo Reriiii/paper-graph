@@ -150,6 +150,10 @@ async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
     let (topic, paper) = seed(&app).await?;
     let page = app.get(&format!("/topics/{topic}/ask")).await?;
     assert!(page.text()?.contains(NVIDIA_SUPER) && page.text()?.contains(NVIDIA_CHAT));
+    for control in ["Check models", "Reviewer", "Synthesis"] {
+        assert!(page.text()?.contains(control));
+    }
+    assert!(app.stub_model.requests().is_empty());
     let request = |model| {
         json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
         "scope_paper_ids":[paper],"model":model})
