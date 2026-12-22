@@ -287,7 +287,7 @@ pub(crate) fn sole_page_property(question: &str) -> Option<VisualProperty> {
 }
 
 fn visual_target(question: &str, implicit: bool) -> Option<VisualPageQuestion> {
-    if question.len() > 260 {
+    if question.len() > 1024 {
         return None;
     }
     let lower = question.trim().trim_end_matches('?').to_ascii_lowercase();
@@ -295,7 +295,8 @@ fn visual_target(question: &str, implicit: bool) -> Option<VisualPageQuestion> {
         Some((body, tail)) if is_format_instruction(tail) => body,
         _ => lower.as_str(),
     };
-    if lower.contains(['?', ';'])
+    if lower.len() > 260
+        || lower.contains(['?', ';'])
         || [
             " and how ",
             " and what ",
@@ -420,6 +421,12 @@ mod tests {
 
     #[test]
     fn page_evidence_routes_single_visual_targets() {
+        let long = format!(
+            "Which label is shown in Figure 2? Respond only in the following format {}",
+            "word ".repeat(48)
+        );
+        assert!(visual_page_question(&long).is_some());
+        assert!(visual_page_question(&format!("{long}? What else?")).is_none());
         assert_eq!(
             visual_page_question("What percentage does the chart on page 14 show for 2010?"),
             Some(VisualPageQuestion {

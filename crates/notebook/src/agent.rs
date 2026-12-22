@@ -1,6 +1,7 @@
 //! Opt-in, single-turn evidence search with model review.
 mod comparison;
 mod evidence;
+mod panels;
 
 use crate::{ask::AskService, validate::ValidatedAnswer};
 use domain::{
@@ -301,6 +302,15 @@ impl AskService {
         // A complete local comparison uses the whole authorized paper. Ranking
         // cannot add evidence and would send an unnecessary remote query.
         let lower = question.to_ascii_lowercase();
+        if interactive
+            && let [paper] = scope
+            && let Some(ask) = panels::request(&lower)
+            && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
+            && let Some(answer) = panels::compare(ask, &evidence::excerpts(&body))
+        {
+            on_stage(AnswerStage::Calculating);
+            return Ok(answer);
+        }
         if interactive
             && let [paper] = scope
             && let Some(group) = comparison::group(&lower)

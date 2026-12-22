@@ -23,7 +23,11 @@ pub(super) struct Excerpt<'a> {
 impl Excerpt<'_> {
     pub fn typed_data(&self) -> Value {
         let mut data = self.data();
-        let key = if let Some(id) = self.row_id {
+        let key = if self.row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION) {
+            data["kind"] = json!("chart_series");
+            data["row_id"] = json!(self.row_id);
+            caption(&self.row.text)
+        } else if let Some(id) = self.row_id {
             data["row_id"] = json!(id);
             data["kind"] = json!("table_row");
             caption(&self.row.text)
@@ -99,10 +103,17 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
 pub(super) fn group_rows(all: &mut [Excerpt<'_>]) {
     for parts in all.chunk_by_mut(|a, b| a.row.passage_id == b.row.passage_id) {
         if let Some(first) = parts.first()
-            && let Some((header, fields)) = first.row.text.trim().split_once('\n')
-            && fields.contains(" | ")
-            && !fields.contains('\n')
-            && caption(header).is_some_and(|key| key.starts_with("table "))
+            && (first.row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION)
+                || first
+                    .row
+                    .text
+                    .trim()
+                    .split_once('\n')
+                    .is_some_and(|(header, fields)| {
+                        fields.contains(" | ")
+                            && !fields.contains('\n')
+                            && caption(header).is_some_and(|key| key.starts_with("table "))
+                    }))
         {
             let id = first.id;
             for part in parts {
@@ -251,6 +262,9 @@ pub(super) fn prefer_caption<'a>(
         return None;
     }
     let mut matches = all.iter().enumerate().filter(|(_, s)| {
+        if s.row_id.is_some() {
+            return false;
+        }
         let Some(key) = caption(s.text) else {
             return false;
         };
