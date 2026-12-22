@@ -175,7 +175,7 @@ async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<
     settings.models.provider = ModelProvider::Nvidia;
     settings.models.nvidia_model = NvidiaModel::Ultra;
     let mut choice = settings.chat_retrieval().ok_or("missing chat settings")?;
-    choice.synthesis = Some(NvidiaModel::Super);
+    choice.synthesis = Some(domain::settings::ChatModel::Super);
     settings.retrieval.chat = Some(choice);
     let (tx, mut rx) = mpsc::channel(10);
     service

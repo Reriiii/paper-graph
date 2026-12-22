@@ -68,7 +68,10 @@ async fn embed_paper_in_index(
     let (batch_inputs, batch_tokens) = if local
         && matches!(
             config.model.as_str(),
-            domain::settings::NVIDIA_EMBED | domain::settings::BGE_M3
+            domain::settings::NVIDIA_EMBED
+                | domain::settings::BGE_M3
+                | domain::settings::BGE_LARGE
+                | domain::settings::KAGGLE_EMBED
         ) {
         (16, 12_000)
     } else if local {

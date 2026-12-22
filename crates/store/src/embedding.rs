@@ -12,7 +12,10 @@ pub const EMBEDDING_BYTES: usize = EMBEDDING_DIMS * COMPONENT_BYTES;
 
 /// The legacy column and other named spaces use the original width.
 pub fn dimensions(model: &str) -> usize {
-    if model == domain::settings::BGE_M3 {
+    if matches!(
+        model,
+        domain::settings::BGE_M3 | domain::settings::BGE_LARGE
+    ) {
         1024
     } else {
         EMBEDDING_DIMS

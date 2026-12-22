@@ -20,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_local_passage_vectors.sql"),
     include_str!("../migrations/0004_bge_vectors.sql"),
     include_str!("../migrations/0005_answer_activity.sql"),
+    include_str!("../migrations/0006_bge_large.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 static NEXT_INCIDENT: AtomicU64 = AtomicU64::new(1);
@@ -288,12 +289,30 @@ mod tests {
         let insert = "INSERT INTO passage_local_vector VALUES(1,?1,zeroblob(?2))";
         assert!(db.execute(insert, (model, 2048)).is_err());
         db.execute(insert, (model, 4096))?;
+        assert!(
+            db.execute(insert, (domain::settings::BGE_LARGE, 2048))
+                .is_err()
+        );
+        db.execute(insert, (domain::settings::BGE_LARGE, 4096))?;
         let old: Vec<u8> = db.query_row(
             "SELECT vector FROM passage_local_vector WHERE model='old'",
             [],
             |r| r.get(0),
         )?;
         assert_eq!(old, vec![0_u8; 2048]);
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_activity_workspaces_without_replaying_the_column() -> Result<(), StoreError> {
+        let mut db = Connection::open_in_memory()?;
+        for sql in &MIGRATIONS[..5] {
+            db.execute_batch(sql)?;
+        }
+        db.pragma_update(None, "user_version", 5)?;
+        migrate(&mut db, 5)?;
+        assert_eq!(schema_version(&db)?, SCHEMA_VERSION);
+        db.prepare("SELECT activity FROM message")?;
         Ok(())
     }
 

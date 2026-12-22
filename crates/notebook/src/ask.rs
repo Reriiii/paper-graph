@@ -481,6 +481,7 @@ impl AskService {
 
     async fn check_chat_index(&self, topic: TopicId, scope: &[PaperId]) -> Result<(), AppError> {
         if let Some(choice) = self.settings.retrieval.chat
+            && choice.embedding != domain::settings::ChatEmbedding::Keyword
             && Some(choice.embedding.id()) != self.settings.models.local_vector_model()
             && PassageRepo::new(self.db.clone())
                 .missing_model_count(topic, scope, choice.embedding.id())
@@ -626,7 +627,7 @@ impl AskService {
         };
         let activity = output.activity.take().map(|(start, steps)| AnswerActivity {
             retrieval: self.settings.chat_retrieval(),
-            model: self.settings.models.answer().to_owned(),
+            model: self.settings.reader().to_owned(),
             steps,
             elapsed_ms: start.elapsed().as_millis() as u64,
         });

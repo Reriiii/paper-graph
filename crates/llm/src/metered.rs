@@ -65,14 +65,24 @@ impl From<&Settings> for Pricing {
         let mut prices = settings.prices.clone();
         // Catalog trials have no invoice data. Explicit per-model prices take precedence.
         if settings.models.is_nvidia() {
-            use domain::settings::{
-                BGE_M3, COHERE_RERANK, NVIDIA_EMBED, NVIDIA_RERANK, NvidiaModel,
-            };
-            for id in NvidiaModel::CHOICES
+            use domain::settings::{ChatEmbedding, ChatModel, ChatReranker};
+            for id in ChatModel::CHOICES
                 .into_iter()
-                .map(NvidiaModel::id)
-                .chain([BGE_M3, COHERE_RERANK, NVIDIA_EMBED, NVIDIA_RERANK])
+                .map(ChatModel::id)
+                .chain(ChatEmbedding::CHOICES.map(ChatEmbedding::id))
+                .chain(
+                    ChatReranker::CHOICES
+                        .into_iter()
+                        .filter_map(ChatReranker::id),
+                )
             {
+                if id == ChatModel::Groq.id() || id == ChatModel::OpenRouter.id() {
+                    prices.entry(id.into()).or_insert(Price {
+                        input: 0.15,
+                        output: 0.60,
+                    });
+                    continue;
+                }
                 prices.entry(id.into()).or_insert(Price {
                     input: 0.0,
                     output: 0.0,

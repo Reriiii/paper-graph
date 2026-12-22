@@ -64,7 +64,8 @@ impl From<&Settings> for RetrievalConfig {
             top_n: usize::try_from(depth).unwrap_or(10),
             refusal_threshold: settings.retrieval.refusal_threshold,
             embedding_model: index.unwrap_or(&settings.models.embedding_model).to_owned(),
-            keyword_only: settings.models.is_local() && index.is_none(),
+            keyword_only: (settings.models.is_local() && index.is_none())
+                || chat.is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Keyword),
             local_vector_model: index.map(str::to_owned),
         }
     }
@@ -633,7 +634,10 @@ pub(crate) async fn embed_query(
     let work = embedder.embed_query(&request);
     let mut response = if matches!(
         model,
-        domain::settings::NVIDIA_EMBED | domain::settings::BGE_M3
+        domain::settings::NVIDIA_EMBED
+            | domain::settings::BGE_M3
+            | domain::settings::BGE_LARGE
+            | domain::settings::KAGGLE_EMBED
     ) {
         tokio::time::timeout(std::time::Duration::from_secs(8), work)
             .await

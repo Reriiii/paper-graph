@@ -147,7 +147,7 @@ impl AskService {
         progress("synthesize");
         let mut data = json!({"question":question,
             "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
-        let name = self.settings.models.answer();
+        let name = self.settings.reader();
         let reader = self.model.as_ref();
         let synthesis = self
             .settings
@@ -302,7 +302,7 @@ impl AskService {
         let mut searches = Vec::new();
         let mut stalled = 0;
         let reader = self.model.as_ref();
-        let name = self.settings.models.answer();
+        let name = self.settings.reader();
         let (reviewer, review_name) = options
             .reviewer
             .as_ref()

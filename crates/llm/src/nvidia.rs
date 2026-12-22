@@ -6,7 +6,10 @@ use crate::traits::{
 };
 use domain::{
     enums::UsageOperation,
-    settings::{NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK, NVIDIA_SUPER},
+    settings::{
+        ChatModel, KAGGLE_EMBED, KAGGLE_RERANK, NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK,
+        NVIDIA_SUPER,
+    },
 };
 use futures::{
     StreamExt,
@@ -24,6 +27,7 @@ const RANK: &str = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-r
 pub struct Nvidia {
     client: reqwest::Client,
     key: Option<reqwest::header::HeaderValue>,
+    routes: std::collections::HashMap<&'static str, (String, reqwest::header::HeaderValue)>,
 }
 
 fn invalid() -> ModelError {
@@ -93,7 +97,69 @@ impl Nvidia {
             .timeout(Duration::from_secs(220))
             .build()
             .map_err(transport)?;
-        Ok(Self { client, key })
+        Ok(Self {
+            client,
+            key,
+            routes: Default::default(),
+        })
+    }
+
+    /// Only server configuration can supply a Kaggle endpoint. A dedicated
+    /// inference token never doubles as a provider or Kaggle CLI credential.
+    pub fn configure_chat(&mut self, env: &std::collections::BTreeMap<String, String>) {
+        for (id, url, key) in [
+            (
+                ChatModel::Groq.id(),
+                "https://api.groq.com/openai/v1/chat/completions",
+                "GROQ_API_KEY",
+            ),
+            (
+                ChatModel::OpenRouter.id(),
+                "https://openrouter.ai/api/v1/chat/completions",
+                "OPENROUTER_API_KEY",
+            ),
+            (
+                ChatModel::Kaggle.id(),
+                "KAGGLE_CHAT_URL",
+                "KAGGLE_INFERENCE_KEY",
+            ),
+            (KAGGLE_EMBED, "KAGGLE_EMBED_URL", "KAGGLE_INFERENCE_KEY"),
+            (KAGGLE_RERANK, "KAGGLE_RERANK_URL", "KAGGLE_INFERENCE_KEY"),
+        ] {
+            let Some(token) = env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let url = if url.starts_with("KAGGLE_") {
+                let Some(endpoint) = env.get(url) else {
+                    continue;
+                };
+                let Ok(parsed) = reqwest::Url::parse(endpoint) else {
+                    continue;
+                };
+                if parsed.scheme() != "https"
+                    || !parsed.username().is_empty()
+                    || parsed.password().is_some()
+                    || parsed.query().is_some()
+                    || parsed.fragment().is_some()
+                {
+                    continue;
+                }
+                endpoint.as_str()
+            } else {
+                url
+            };
+            if let Ok(mut header) =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            {
+                header.set_sensitive(true);
+                self.routes.insert(id, (url.into(), header));
+            }
+        }
+    }
+
+    async fn routed(&self, model: &str, body: &Value) -> Result<Vec<u8>, ModelError> {
+        let (url, key) = self.routes.get(model).ok_or(ModelError::MissingApiKey)?;
+        self.send(url, key, Some(body), false).await
     }
 
     async fn post(&self, url: &'static str, body: &Value) -> Result<Vec<u8>, ModelError> {
@@ -106,6 +172,16 @@ impl Nvidia {
         body: Option<&Value>,
     ) -> Result<Vec<u8>, ModelError> {
         let key = self.key.as_ref().ok_or(ModelError::MissingApiKey)?;
+        self.send(url, key, body, true).await
+    }
+
+    async fn send(
+        &self,
+        url: &str,
+        key: &reqwest::header::HeaderValue,
+        body: Option<&Value>,
+        nvidia: bool,
+    ) -> Result<Vec<u8>, ModelError> {
         let mut retries = 0;
         loop {
             let req = match body {
@@ -127,7 +203,7 @@ impl Nvidia {
             match status {
                 200 => {}
                 401 | 403 => return Err(ModelError::Unauthorized),
-                429 | 502..=504 if body.is_some() && retries < 4 => {
+                429 | 502..=504 if nvidia && body.is_some() && retries < 4 => {
                     let delay = retry_after.unwrap_or(Duration::from_secs(4 << retries));
                     if delay > Duration::from_secs(120) {
                         return Err(ModelError::RateLimited { retry_after });
@@ -139,7 +215,8 @@ impl Nvidia {
                 }
                 429 => return Err(ModelError::RateLimited { retry_after }),
                 _ => {
-                    if status == 400
+                    if nvidia
+                        && status == 400
                         && let Ok(Some(chunk)) = r.chunk().await
                         && let Some(deployment) = deployment_status(&chunk)
                     {
@@ -148,7 +225,7 @@ impl Nvidia {
                             reason: "NVIDIA deployment unavailable. Retry later.".into(),
                         });
                     }
-                    tracing::warn!(status, "NVIDIA request rejected");
+                    tracing::warn!(status, "Model request rejected");
                     return Err(unavailable());
                 }
             }
@@ -169,7 +246,7 @@ impl Nvidia {
         format: Option<JsonSchema>,
     ) -> Result<(String, Usage), ModelError> {
         let model = request.context.model;
-        if !matches!(model.as_str(), NVIDIA_CHAT | NVIDIA_SUPER) {
+        if ChatModel::from_id(&model).is_none() {
             return Err(ModelError::UnknownModel { model });
         }
         let mut messages = vec![json!({"role":"system","content":request.instructions})];
@@ -181,7 +258,22 @@ impl Nvidia {
         if let Some(s) = format {
             body["response_format"] = json!({"type":"json_schema","json_schema":{"name":s.name,"strict":s.strict,"schema":s.schema}});
         }
-        decode_chat(&self.post(CHAT, &body).await?, &model)
+        let bytes = if matches!(model.as_str(), NVIDIA_CHAT | NVIDIA_SUPER) {
+            self.post(CHAT, &body).await?
+        } else {
+            let (_, remote) = model.split_once('/').ok_or_else(invalid)?;
+            body["model"] = json!(remote);
+            if model == ChatModel::Kaggle.id() {
+                body["chat_template_kwargs"] = json!({"enable_thinking":false});
+            } else {
+                body["reasoning_effort"] = json!("low");
+                if model == ChatModel::Groq.id() {
+                    body["include_reasoning"] = json!(false);
+                }
+            }
+            self.routed(&model, &body).await?
+        };
+        decode_chat(&bytes, &model)
     }
 
     async fn vectors(
@@ -189,10 +281,19 @@ impl Nvidia {
         req: &EmbeddingRequest,
         role: &str,
     ) -> Result<EmbeddingResponse, ModelError> {
-        require(&req.context.model, NVIDIA_EMBED)?;
-        let body = json!({"model":NVIDIA_EMBED,"input_type":role,"input":req.inputs,"dimensions":req.dimensions,"encoding_format":"float","truncate":"END"});
-        let result: Vectors =
-            serde_json::from_slice(&self.post(EMBED, &body).await?).map_err(|_| invalid())?;
+        let bytes = if req.context.model == KAGGLE_EMBED {
+            let mut inputs = req.inputs.clone();
+            if role == "query" {
+                for text in &mut inputs {
+                    *text = format!("Instruct: Retrieve relevant passages\nQuery: {text}");
+                }
+            }
+            self.routed(KAGGLE_EMBED, &json!({"model":"Qwen/Qwen3-Embedding-0.6B","input":inputs,"dimensions":req.dimensions,"encoding_format":"float"})).await?
+        } else {
+            require(&req.context.model, NVIDIA_EMBED)?;
+            self.post(EMBED,&json!({"model":NVIDIA_EMBED,"input_type":role,"input":req.inputs,"dimensions":req.dimensions,"encoding_format":"float","truncate":"END"})).await?
+        };
+        let result: Vectors = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let embeddings = ordered(
             req.inputs.len(),
             result.data.into_iter().map(|v| (v.index, v.embedding)),
@@ -202,7 +303,7 @@ impl Nvidia {
         }
         let response = EmbeddingResponse {
             embeddings,
-            usage: result.usage.usage(NVIDIA_EMBED),
+            usage: result.usage.usage(&req.context.model),
         };
         check_embeddings(req, &response)?;
         Ok(response)
@@ -369,6 +470,10 @@ impl Embedder for Nvidia {
         passages: &'a [&'a str],
     ) -> BoxFuture<'a, Result<Rankings, ModelError>> {
         Box::pin(async move {
+            if ctx.model == KAGGLE_RERANK {
+                let bytes = self.routed(KAGGLE_RERANK, &json!({"model":"BAAI/bge-reranker-base","query":query,"documents":passages})).await?;
+                return crate::bge::decode_scores(&bytes, passages.len(), KAGGLE_RERANK);
+            }
             require(&ctx.model, NVIDIA_RERANK)?;
             let items: Vec<_> = passages.iter().map(|text| json!({"text":text})).collect();
             let body = json!({"model":NVIDIA_RERANK,"query":{"text":query},"passages":items,"truncate":"END"});

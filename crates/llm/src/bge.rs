@@ -3,7 +3,7 @@ use crate::traits::{
     CallContext, Embedder, EmbeddingRequest, EmbeddingResponse, ModelError, Rankings, Usage,
     check_embeddings,
 };
-use domain::settings::{BGE_M3, COHERE_RERANK};
+use domain::settings::{BGE_LARGE, BGE_M3, BGE_RERANK, COHERE_RERANK};
 use futures::future::BoxFuture;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use serde::Deserialize;
@@ -53,7 +53,7 @@ fn decode_vectors(
     let vectors: Vectors = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let response = EmbeddingResponse {
         embeddings: vectors.data,
-        usage: usage(BGE_M3),
+        usage: usage(&request.context.model),
     };
     check_embeddings(request, &response)?;
     for row in &response.embeddings {
@@ -66,16 +66,23 @@ fn decode_vectors(
 
 #[derive(Deserialize)]
 struct Scores {
+    #[serde(alias = "response")]
     results: Vec<Score>,
 }
 
 #[derive(Deserialize)]
 struct Score {
+    #[serde(alias = "id")]
     index: usize,
+    #[serde(alias = "score")]
     relevance_score: f32,
 }
 
-fn decode_scores(bytes: &[u8], count: usize) -> Result<Rankings, ModelError> {
+pub(crate) fn decode_scores(
+    bytes: &[u8],
+    count: usize,
+    model: &str,
+) -> Result<Rankings, ModelError> {
     let reply: Scores = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     if reply.results.len() != count {
         return Err(invalid());
@@ -90,7 +97,7 @@ fn decode_scores(bytes: &[u8], count: usize) -> Result<Rankings, ModelError> {
     }
     Ok(Rankings {
         scores,
-        usage: usage(COHERE_RERANK),
+        usage: usage(model),
     })
 }
 
@@ -119,7 +126,7 @@ impl BgeCohere {
     }
 
     async fn vectors(request: &EmbeddingRequest) -> Result<EmbeddingResponse, ModelError> {
-        if request.context.model != BGE_M3 {
+        if !matches!(request.context.model.as_str(), BGE_M3 | BGE_LARGE) {
             return Err(ModelError::UnknownModel {
                 model: request.context.model.clone(),
             });
@@ -127,9 +134,13 @@ impl BgeCohere {
         if request.inputs.is_empty() || request.inputs.len() > 16 || request.dimensions != 1024 {
             return Err(invalid());
         }
-        // The command line contains only constants. Keep the file alive until cf exits.
+        let data = Self::cloudflare(&request.context.model, json!({"text":request.inputs})).await?;
+        decode_vectors(&data, request)
+    }
+
+    async fn cloudflare(model: &str, payload: serde_json::Value) -> Result<Vec<u8>, ModelError> {
         let dir = tempfile::tempdir().map_err(|_| unavailable())?;
-        let body = serde_json::to_vec(&json!({"text":request.inputs})).map_err(|_| invalid())?;
+        let body = serde_json::to_vec(&payload).map_err(|_| invalid())?;
         tokio::fs::write(dir.path().join("request.json"), body)
             .await
             .map_err(|_| unavailable())?;
@@ -143,7 +154,7 @@ impl BgeCohere {
                 "-Command",
                 concat!(
                     "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; ",
-                    "cf ai run '@cf/baai/bge-m3' --body '@request.json'; exit $LASTEXITCODE"
+                    "cf ai run $env:PG_CF_MODEL --body '@request.json'; exit $LASTEXITCODE"
                 ),
             ]);
             c
@@ -151,10 +162,11 @@ impl BgeCohere {
         #[cfg(not(windows))]
         let mut command = {
             let mut c = Command::new("cf");
-            c.args(["ai", "run", BGE_M3, "--body", "@request.json"]);
+            c.args(["ai", "run", model, "--body", "@request.json"]);
             c
         };
         command.env_clear();
+        command.env("PG_CF_MODEL", model);
         for name in [
             "PATH",
             "PATHEXT",
@@ -197,7 +209,7 @@ impl BgeCohere {
         if !child.wait().await.map_err(|_| unavailable())?.success() {
             return Err(unavailable());
         }
-        decode_vectors(&bytes, request)
+        Ok(bytes)
     }
 }
 
@@ -210,7 +222,7 @@ pub struct HostedRetrieval {
 impl HostedRetrieval {
     fn client(&self, model: &str) -> &dyn Embedder {
         match model {
-            BGE_M3 | COHERE_RERANK => self.bge_cohere.as_ref(),
+            BGE_M3 | BGE_LARGE | BGE_RERANK | COHERE_RERANK => self.bge_cohere.as_ref(),
             _ => self.nvidia.as_ref(),
         }
     }
@@ -260,6 +272,15 @@ impl Embedder for BgeCohere {
         passages: &'a [&'a str],
     ) -> BoxFuture<'a, Result<Rankings, ModelError>> {
         Box::pin(async move {
+            if context.model == BGE_RERANK {
+                let contexts: Vec<_> = passages.iter().map(|text| json!({"text":text})).collect();
+                let data = Self::cloudflare(
+                    BGE_RERANK,
+                    json!({"query":query,"contexts":contexts,"top_k":passages.len()}),
+                )
+                .await?;
+                return decode_scores(&data, passages.len(), BGE_RERANK);
+            }
             if context.model != COHERE_RERANK {
                 return Err(ModelError::UnknownModel {
                     model: context.model.clone(),
@@ -311,7 +332,7 @@ impl Embedder for BgeCohere {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            decode_scores(&bytes, passages.len())
+            decode_scores(&bytes, passages.len(), COHERE_RERANK)
         })
     }
 }
@@ -327,10 +348,17 @@ mod tests {
             json!({"results":[{"index":1,"relevance_score":0.8},{"index":i,"relevance_score":0.1}]})
                 .to_string()
         };
-        assert_eq!(decode_scores(rows(0).as_bytes(), 2)?.scores, [0.1, 0.8]);
-        assert!(decode_scores(rows(1).as_bytes(), 2).is_err());
-        assert!(decode_scores(rows(2).as_bytes(), 2).is_err());
-        assert!(decode_scores(rows(0).as_bytes(), 3).is_err());
+        assert_eq!(
+            decode_scores(rows(0).as_bytes(), 2, COHERE_RERANK)?.scores,
+            [0.1, 0.8]
+        );
+        assert!(decode_scores(rows(1).as_bytes(), 2, COHERE_RERANK).is_err());
+        assert!(decode_scores(rows(2).as_bytes(), 2, COHERE_RERANK).is_err());
+        assert!(decode_scores(rows(0).as_bytes(), 3, COHERE_RERANK).is_err());
+        assert_eq!(
+            decode_scores(br#"{"response":[{"id":0,"score":0.8}]}"#, 1, BGE_RERANK)?.scores,
+            [0.8]
+        );
         Ok(())
     }
 
