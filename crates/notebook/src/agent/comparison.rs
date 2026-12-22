@@ -40,20 +40,24 @@ fn cells<'a>(mut words: &'a [&str], count: usize) -> Option<(Vec<u128>, &'a [&'a
     Some((values, words))
 }
 
-fn winner<'a>(caption: &str, row: &'a str, question: &str, choices: &str) -> Option<&'a str> {
-    let title = caption.to_ascii_lowercase();
-    let mut metrics = title
+fn metric(caption: &str) -> Option<(&str, bool)> {
+    let mut metrics = caption
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter_map(|m| match m {
             "mae" | "mse" | "rmse" | "wer" | "cer" => Some((m, false)),
             "accuracy" | "recall" | "precision" | "f1" | "bleu" => Some((m, true)),
             _ => None,
         });
-    let (metric, larger) = metrics.next()?;
-    if metrics.next().is_some()
-        || !question
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| w == metric)
+    let first = metrics.next()?;
+    metrics.next().is_none().then_some(first)
+}
+
+fn winner<'a>(caption: &str, row: &'a str, question: &str, choices: &str) -> Option<&'a str> {
+    let title = caption.to_ascii_lowercase();
+    let (metric, larger) = metric(&title)?;
+    if !question
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == metric)
     {
         return None;
     }
@@ -230,6 +234,147 @@ fn labelled<'a>(
         found = Some((parts, winner(header, &flat, ask, choices)?.to_owned()));
     }
     found
+}
+
+fn number(word: &str) -> Option<usize> {
+    [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    ]
+    .iter()
+    .position(|s| *s == word)
+    .or_else(|| word.parse().ok())
+}
+
+pub(super) struct Group<'a> {
+    count: usize,
+    label: &'a str,
+    key: String,
+    dataset: &'a str,
+}
+
+pub(super) fn group(lower: &str) -> Option<Group<'_>> {
+    let (ask, format) = lower.split_once('?')?;
+    if !format.trim().is_empty()
+        && (!format.trim().starts_with("your answer should be ") || format.contains('?'))
+    {
+        return None;
+    }
+    let (scope, dataset) = ask
+        .strip_prefix("among ")?
+        .split_once(", which performs best on ")?;
+    let (names, table) = scope.split_once(" in table ")?;
+    let (n, label) = names.split_once(' ')?;
+    let count = number(n)?;
+    if !(2..=10).contains(&count) || !label.ends_with(" baselines") || dataset.is_empty() {
+        return None;
+    }
+    let key = format!("table {}", number(table)?);
+    Some(Group {
+        count,
+        label,
+        key,
+        dataset,
+    })
+}
+
+// The comparison set comes from a parenthesized definition in the paper.
+// A lower score from a method outside that group is not a candidate.
+pub(super) fn compare_group(query: Group<'_>, all: &[Excerpt<'_>]) -> ValidatedAnswer {
+    let verify = || {
+        let mut definition = None;
+        let mut selected = None;
+        let needle = format!("{} (", query.label);
+        for parts in all.chunk_by(|a, b| a.row.passage_id == b.row.passage_id) {
+            let text = parts.first()?.row.text.trim();
+            let lower = text.to_ascii_lowercase();
+            for (offset, _) in lower.match_indices(&needle) {
+                if offset > 0
+                    && lower
+                        .get(..offset)?
+                        .ends_with(|c: char| c.is_alphanumeric() || c == '-')
+                {
+                    continue;
+                }
+                let (names, _) = text.get(offset + needle.len()..)?.split_once(')')?;
+                let names = names
+                    .split(',')
+                    .map(|s| s.trim().trim_start_matches("and "))
+                    .collect::<Vec<_>>();
+                if names.len() != query.count
+                    || names
+                        .iter()
+                        .enumerate()
+                        .any(|(i, name)| name.is_empty() || names.iter().take(i).any(|n| n == name))
+                {
+                    continue;
+                }
+                if let Some((prev, _)) = &definition
+                    && *prev != names
+                {
+                    return None;
+                }
+                definition = Some((names, parts));
+            }
+            let Some((title, line)) = text.split_once('\n') else {
+                continue;
+            };
+            if caption(title).as_ref() != Some(&query.key) || !line.contains(" | ") {
+                continue;
+            }
+            let mut fields = line.split(" | ");
+            let (axis, dataset) = fields.next()?.split_once(": ")?;
+            if !["method", "dataset", "model", "task", "system", "benchmark"]
+                .contains(&axis.to_ascii_lowercase().as_str())
+                || !dataset.eq_ignore_ascii_case(query.dataset)
+            {
+                continue;
+            }
+            if selected.replace((title, fields, parts)).is_some() {
+                return None;
+            }
+        }
+        let (names, definition) = definition?;
+        let (title, fields, row) = selected?;
+        let (_, larger) = metric(&title.to_ascii_lowercase())?;
+        let mut scores: Vec<(u128, &str)> = Vec::new();
+        for field in fields {
+            let (name, value) = field.split_once(": ")?;
+            if names.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                if scores
+                    .iter()
+                    .any(|(_, prev)| name.eq_ignore_ascii_case(prev))
+                {
+                    return None;
+                }
+                scores.push((decimal(value)?, name));
+            }
+        }
+        if scores.len() != query.count {
+            return None;
+        }
+        scores.sort_by_key(|(v, _)| *v);
+        if larger {
+            scores.reverse();
+        }
+        let [(best, name), (next, _), ..] = scores.as_slice() else {
+            return None;
+        };
+        if best == next
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        {
+            return None;
+        }
+        let visible: Vec<_> = definition.iter().chain(row).collect();
+        let step = Decision {
+            action: "answer".into(),
+            value: (*name).to_owned(),
+            ids: visible.iter().map(|s| s.id).collect(),
+        };
+        Some(propose(&step, &visible).ok()?.answer)
+    };
+    verify().unwrap_or_else(ValidatedAnswer::not_found)
 }
 
 // None leaves ordinary prose questions on their reviewed path. Once a

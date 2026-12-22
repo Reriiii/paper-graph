@@ -300,9 +300,18 @@ impl AskService {
         );
         // A complete local comparison uses the whole authorized paper. Ranking
         // cannot add evidence and would send an unnecessary remote query.
+        let lower = question.to_ascii_lowercase();
         if interactive
             && let [paper] = scope
-            && let Some((ask, choices)) = comparison::parse(&question.to_ascii_lowercase())
+            && let Some(group) = comparison::group(&lower)
+            && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
+        {
+            on_stage(AnswerStage::Calculating);
+            return Ok(comparison::compare_group(group, &evidence::excerpts(&body)));
+        }
+        if interactive
+            && let [paper] = scope
+            && let Some((ask, choices)) = comparison::parse(&lower)
             && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
         {
             on_stage(AnswerStage::Calculating);

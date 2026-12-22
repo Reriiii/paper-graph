@@ -143,6 +143,35 @@ async fn a_caption_cut_mid_sentence_needs_its_continuation() -> Result<(), Box<d
 }
 
 #[tokio::test]
+async fn named_group_uses_membership_and_a_complete_row() -> Result<(), Box<dyn Error>> {
+    let question = "Among three coastal baselines in table two, which performs best on Sand Bay?";
+    let source = "We compared coastal baselines (Elm, Ash, Fir) to all other methods.\n\nTable 2: Test MSE\nMethod: Sand Bay | Elm: 9.1 | Ash: 2.3 | Fir: 3.1 | AshXL: 0.1";
+    for (text, valid) in [
+        (source.to_owned(), true),
+        (source.replace("3.1", "2.3"), false),
+        (source.replace("Fir:", "Oak:"), false),
+        (source.replace("MSE", "MSE and F1"), false),
+        (
+            format!("{source}\n\nOther coastal baselines (Elm, Ash, Oak)."),
+            false,
+        ),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (outcome, cites) = interactive(reader.clone(), &text, question).await?;
+        assert_eq!(outcome == Outcome::Answered, valid);
+        assert!(reader.requests().is_empty());
+        if valid {
+            assert_eq!(cites.len(), 2);
+            assert!(cites.iter().any(|c| c.quote.contains("Elm, Ash, Fir")));
+            assert!(cites.iter().any(|c| c.quote.contains("Ash: 2.3")));
+        } else {
+            assert!(cites.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn labelled_row_is_one_unit_for_reader_review_and_citations() -> Result<(), Box<dyn Error>> {
     let source = format!(
         "Table 4: Accuracy\nDataset: {} | Fir: 89 | Ash: 81",
