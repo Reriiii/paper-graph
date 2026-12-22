@@ -18,7 +18,7 @@ use {
     domain::{
         chat::{ConversationScope, MessageView},
         dto::CitationView,
-        settings::{ASK_MODELS, ModelProvider, NvidiaModel},
+        settings::{ASK_MODELS, ChatModel, ChatReranker, ModelProvider},
     },
     std::sync::Arc,
     store::{conversations::ConversationRepo, passages::PassageRepo},
@@ -65,7 +65,8 @@ json_server! {
     fn chat_index(topic_id: TopicId, paper_ids: Vec<PaperId>, embedding: ChatEmbedding, prepare: bool) -> i64;
     "chat_index" {
         let app = state()?;
-        if !app.settings.models.is_nvidia() || (prepare && !app.model_key_configured) {
+        if !app.settings.models.is_nvidia() || !ChatEmbedding::CHOICES.contains(&embedding)
+            || (prepare && embedding == ChatEmbedding::Nvidia && !app.model_key_configured) {
             return Err(AppError::validation("embedding", "Configure NVIDIA Chat first."));
         }
         let mut ids = paper_ids;
@@ -108,7 +109,8 @@ pub async fn ask(
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
-        if let Some(choice) = retrieval {
+        use super::health::probes;
+        if let Some(mut choice) = retrieval {
             let settings = Arc::make_mut(&mut service.settings);
             if !settings.models.is_nvidia()
                 || (!ChatRetrieval::DEPTHS.contains(&choice.passages)
@@ -127,18 +129,45 @@ pub async fn ask(
                     "Configure the Cohere API key or choose another reranker.",
                 ));
             }
+            if choice.embedding == ChatEmbedding::Auto {
+                let ids = if let Some(id) = conversation_id {
+                    let saved = ConversationRepo::new(app.db.clone()).get(id).await?;
+                    if saved.summary.topic_id != topic_id {
+                        return Err(AppError::not_found("conversation"));
+                    }
+                    saved.scope_paper_ids
+                } else {
+                    scope_paper_ids.clone().unwrap_or_default()
+                };
+                choice.embedding = probes::embedding(&app, topic_id, &ids).await?;
+            }
+            if choice.reranker == ChatReranker::Auto {
+                choice.reranker = if choice.embedding == ChatEmbedding::Keyword {
+                    ChatReranker::Off
+                } else {
+                    probes::ranking(&app).await
+                };
+            }
             settings.retrieval.chat = Some(choice);
         }
         if let Some(model) = model {
-            let nvidia = NvidiaModel::from_id(&model);
+            let hosted = ChatModel::from_id(&model);
             let openai = ASK_MODELS.iter().any(|option| option.id == model);
-            let settings = &mut Arc::make_mut(&mut service.settings).models;
-            match (settings.provider, nvidia) {
-                (ModelProvider::Nvidia, Some(choice)) => settings.nvidia_model = choice,
-                (ModelProvider::OpenAi, _) if openai => settings.answer_model = model,
+            let settings = Arc::make_mut(&mut service.settings);
+            match (settings.models.provider, hosted) {
+                (ModelProvider::Nvidia, None) if model == "auto" => {
+                    settings.retrieval.reader = Some(probes::reader(&app).await?);
+                    service.key_configured = true;
+                }
+                (ModelProvider::Nvidia, Some(choice)) => {
+                    settings.retrieval.reader = Some(choice);
+                    service.key_configured |=
+                        !matches!(choice, ChatModel::Super | ChatModel::Ultra);
+                }
+                (ModelProvider::OpenAi, _) if openai => settings.models.answer_model = model,
                 // Saved tab preferences can outlive a provider change.
                 (ModelProvider::LlamaCpp, _) => {}
-                _ if openai || nvidia.is_some() => {}
+                _ if openai || hosted.is_some() || model == "auto" => {}
                 _ => {
                     return Err(AppError::validation(
                         "model",

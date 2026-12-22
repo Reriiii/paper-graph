@@ -1,4 +1,4 @@
-//! Explicit, metered chat model checks. No workspace content is needed.
+//! Short-lived, metered model checks. No workspace content is needed.
 #[cfg(feature = "ssr")]
 use super::library::state;
 use super::library::{WireError, json_server};
@@ -14,23 +14,28 @@ pub struct ModelCheck {
 }
 
 json_server! {
-    fn check_chat_models() -> Vec<ModelCheck>;
-    "check_chat_models" {
+    fn check_chat_model(id: String) -> ModelCheck;
+    "check_chat_model" {
         let app = state()?;
         if !app.settings.models.is_nvidia() {
             return Err(AppError::validation("provider", "These models require NVIDIA Chat."));
         }
-        Ok(probes::check(&app).await)
+        let id = probes::candidates().find(|candidate| *candidate == id)
+            .ok_or_else(|| AppError::validation("model", "Unknown model."))?;
+        Ok(probes::check(&app,id).await)
     }
 }
 
 #[cfg(feature = "ssr")]
-mod probes {
+pub(crate) mod probes {
     use super::ModelCheck;
     use crate::server::AppState;
     use domain::{
         enums::UsageOperation,
-        settings::{BGE_M3, COHERE_RERANK, NVIDIA_EMBED, NVIDIA_RERANK, NvidiaModel},
+        settings::{
+            BGE_LARGE, BGE_M3, BGE_RERANK, COHERE_RERANK, ChatEmbedding, ChatModel, ChatReranker,
+            KAGGLE_EMBED, KAGGLE_RERANK, NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK, NVIDIA_SUPER,
+        },
     };
     use llm::traits::{
         CallContext, EmbeddingRequest, GenerationRequest, InputMessage, JsonSchema, ModelError,
@@ -39,47 +44,125 @@ mod probes {
     use serde_json::json;
     use std::time::{Duration, Instant};
 
-    pub(super) async fn check(app: &AppState) -> Vec<ModelCheck> {
-        let ids = NvidiaModel::CHOICES
+    use tokio::sync::Mutex;
+    type Entry = std::sync::Arc<Mutex<Option<(Instant, ModelCheck)>>>;
+    #[derive(Default)]
+    pub struct Cache(Mutex<std::collections::BTreeMap<&'static str, Entry>>);
+
+    pub(super) fn candidates() -> impl Iterator<Item = &'static str> {
+        ChatModel::CHOICES
             .into_iter()
-            .map(NvidiaModel::id)
-            .chain([NVIDIA_EMBED, BGE_M3, NVIDIA_RERANK, COHERE_RERANK]);
-        futures::future::join_all(ids.map(|id| async move {
-            let start = Instant::now();
-            let result = tokio::time::timeout(Duration::from_secs(20), run(app, id)).await;
-            let status = match result.unwrap_or(Err(ModelError::Timeout)) {
-                Ok(true) => "Active",
-                Ok(false) | Err(ModelError::InvalidResponse { .. }) => "Invalid response",
-                Err(ModelError::MissingApiKey) => "Key missing",
-                Err(ModelError::Unauthorized) => "Access denied",
-                Err(ModelError::BudgetExceeded { .. }) => "Budget reached",
-                Err(ModelError::RateLimited { .. }) => "Rate limited",
-                Err(ModelError::Timeout) => "Timed out",
-                Err(ModelError::Unavailable { reason })
-                    if reason.starts_with("NVIDIA deployment") =>
-                {
-                    "Degraded"
-                }
-                Err(_) => "Unavailable",
-            };
-            ModelCheck {
-                id: id.into(),
-                status: status.into(),
-                elapsed_ms: start.elapsed().as_millis() as u64,
+            .map(ChatModel::id)
+            .chain(ChatEmbedding::CHOICES.map(ChatEmbedding::id))
+            .chain(
+                ChatReranker::CHOICES
+                    .into_iter()
+                    .filter_map(ChatReranker::id),
+            )
+    }
+
+    pub(crate) async fn reader(app: &AppState) -> Result<ChatModel, domain::error::AppError> {
+        let mut choices = ChatModel::CHOICES;
+        if app.settings.models.nvidia_model == domain::settings::NvidiaModel::Ultra {
+            choices.swap(0, 1);
+        }
+        for m in choices {
+            if check(app, m.id()).await.status == "Active" {
+                return Ok(m);
             }
-        }))
-        .await
+        }
+        Err(domain::error::AppError::validation(
+            "model",
+            "No reader responded. Open the reader menu to check access and budget.",
+        ))
+    }
+
+    pub(crate) async fn embedding(
+        app: &AppState,
+        topic: domain::ids::TopicId,
+        scope: &[domain::ids::PaperId],
+    ) -> Result<ChatEmbedding, domain::error::AppError> {
+        let repo = store::passages::PassageRepo::new(app.db.clone());
+        for candidate in ChatEmbedding::CHOICES {
+            if repo
+                .missing_model_count(topic, scope, candidate.id())
+                .await?
+                == 0
+                && check(app, candidate.id()).await.status == "Active"
+            {
+                return Ok(candidate);
+            }
+        }
+        Ok(ChatEmbedding::Keyword)
+    }
+
+    pub(crate) async fn ranking(app: &AppState) -> ChatReranker {
+        for candidate in [
+            ChatReranker::Nvidia,
+            ChatReranker::Bge,
+            ChatReranker::Kaggle,
+        ] {
+            if let Some(id) = candidate.id()
+                && check(app, id).await.status == "Active"
+            {
+                return candidate;
+            }
+        }
+        ChatReranker::Off
+    }
+
+    pub(crate) async fn check(app: &AppState, id: &'static str) -> ModelCheck {
+        let entry = app
+            .model_checks
+            .0
+            .lock()
+            .await
+            .entry(id)
+            .or_default()
+            .clone();
+        let mut last = entry.lock().await;
+        if let Some((when, result)) = last.as_ref()
+            && when.elapsed() < Duration::from_secs(60)
+        {
+            return result.clone();
+        }
+        let start = Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(12), run(app, id)).await;
+        let status = match result.unwrap_or(Err(ModelError::Timeout)) {
+            Ok(true) => "Active",
+            Ok(false) | Err(ModelError::InvalidResponse { .. }) => "Invalid response",
+            Err(ModelError::MissingApiKey) if id.starts_with("kaggle/") => "Not connected",
+            Err(ModelError::MissingApiKey) => "Key missing",
+            Err(ModelError::Unauthorized) => "Access denied",
+            Err(ModelError::BudgetExceeded { .. }) => "Budget reached",
+            Err(ModelError::RateLimited { .. }) => "Rate limited",
+            Err(ModelError::Timeout) => "Timed out",
+            Err(ModelError::Unavailable { reason }) if reason.starts_with("NVIDIA deployment") => {
+                "Degraded"
+            }
+            Err(_) => "Unavailable",
+        };
+        let result = ModelCheck {
+            id: id.into(),
+            status: status.into(),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        };
+        *last = Some((Instant::now(), result.clone()));
+        result
     }
 
     async fn run(app: &AppState, id: &str) -> Result<bool, ModelError> {
         if (id == COHERE_RERANK && !app.cohere_key_configured)
-            || (!matches!(id, COHERE_RERANK | BGE_M3) && !app.model_key_configured)
+            || (matches!(
+                id,
+                NVIDIA_CHAT | NVIDIA_SUPER | NVIDIA_EMBED | NVIDIA_RERANK
+            ) && !app.model_key_configured)
         {
             return Err(ModelError::MissingApiKey);
         }
         let context = CallContext {
             model: id.into(),
-            operation: if NvidiaModel::from_id(id).is_some() {
+            operation: if ChatModel::from_id(id).is_some() {
                 UsageOperation::Answer
             } else {
                 UsageOperation::Embed
@@ -87,7 +170,7 @@ mod probes {
             topic_id: None,
         };
         match id {
-            NVIDIA_EMBED | BGE_M3 => {
+            NVIDIA_EMBED | BGE_M3 | BGE_LARGE | KAGGLE_EMBED => {
                 let request = EmbeddingRequest {
                     context,
                     inputs: vec!["solar energy".into()],
@@ -98,7 +181,7 @@ mod probes {
                 let mut values = response.embeddings.iter().flatten();
                 Ok(values.clone().all(|n| n.is_finite()) && values.any(|n| *n != 0.0))
             }
-            NVIDIA_RERANK | COHERE_RERANK => {
+            NVIDIA_RERANK | COHERE_RERANK | BGE_RERANK | KAGGLE_RERANK => {
                 let scores = app
                     .embedder
                     .rerank(&context, "solar energy", &["Solar panels", "Baking bread"])

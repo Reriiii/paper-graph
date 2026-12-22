@@ -44,6 +44,11 @@ fn write_settings(dir: &Path, s: &Settings) -> Result<(), AppError> {
     };
     for (name, key, value) in [
         (
+            "ingest",
+            "ocr_disabled",
+            toml::Value::Boolean(s.ingest.ocr_disabled),
+        ),
+        (
             "budget",
             "monthly_limit_usd",
             toml::Value::Float(s.budget.monthly_limit_usd),
@@ -86,8 +91,26 @@ fn write_settings(dir: &Path, s: &Settings) -> Result<(), AppError> {
 }
 
 json_server! {
+    /// Inspect the trusted local installation, without sending paths to chat.
+    fn ocr_status()->(bool,String);
+    "ocr_status" {
+        let app=state()?;
+        let settings=app.current_settings().await?;
+        let status=if !extract::pdf::OCR_ENABLED {
+            "Not built with OCR"
+        } else if let Some(dir)=settings.ingest.ocr_model_dir.as_deref() {
+            if ["ch_PP-OCRv4_det_infer.onnx","en_PP-OCRv4_rec_infer.onnx","en_dict.txt"]
+                .iter().all(|file|Path::new(dir).join(file).is_file()) {
+                "Files installed"
+            } else { "Missing files" }
+        } else { "Not configured" };
+        Ok((settings.ingest.ocr_disabled,status.to_owned()))
+    }
+}
+
+json_server! {
     /// Serialize updates so one edit cannot silently discard a simultaneous edit.
-    fn update_settings(answer_model:Option<String>,utility_model:Option<String>,monthly_limit_usd:Option<f64>,similarity_defaults:Option<GraphSettings>)->();
+    fn update_settings(answer_model:Option<String>,utility_model:Option<String>,monthly_limit_usd:Option<f64>,similarity_defaults:Option<GraphSettings>,ocr_disabled:Option<bool>)->();
     "update_settings" {
         let app=state()?;
         let mut current=app.runtime_settings.write().await;
@@ -95,6 +118,7 @@ json_server! {
         if let Some(model)=answer_model{s.models.answer_model=model.trim().to_owned();}
         if let Some(model)=utility_model{s.models.utility_model=model.trim().to_owned();}
         if let Some(limit)=monthly_limit_usd{s.budget.monthly_limit_usd=limit;}
+        if let Some(value)=ocr_disabled{s.ingest.ocr_disabled=value;}
         if let Some(graph)=similarity_defaults{
             s.graph.similar_top_k=graph.similar_top_k;
             s.graph.default_similarity_threshold=graph.default_similarity_threshold;
@@ -106,6 +130,7 @@ json_server! {
             Ok::<_,AppError>(Arc::new(s))
         }).await.map_err(|_|AppError::validation("settings","Could not save settings."))??;
         app.pricing.set_budget(&updated);
+        app.ocr_disabled.store(updated.ingest.ocr_disabled,std::sync::atomic::Ordering::Relaxed);
         *current=Some(updated);
         Ok(())
     }

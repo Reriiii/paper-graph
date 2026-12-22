@@ -293,6 +293,8 @@ impl TestAppBuilder {
             data_dir.path().join("tmp"),
         );
         let state = AppState {
+            model_checks: Arc::default(),
+            ocr_disabled: Arc::default(),
             pricing,
             description_lock: Arc::default(),
             runtime_settings: Arc::default(),

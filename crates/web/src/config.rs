@@ -20,6 +20,14 @@ const NVIDIA_KEY_VAR: &str = "NVIDIA_API_KEY";
 const COHERE_KEY_VAR: &str = "COHERE_API_KEY";
 const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 const OPENALEX_KEY_VAR: &str = "OPENALEX_API_KEY";
+const CHAT_ENV: [&str; 6] = [
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "KAGGLE_INFERENCE_KEY",
+    "KAGGLE_CHAT_URL",
+    "KAGGLE_EMBED_URL",
+    "KAGGLE_RERANK_URL",
+];
 
 const DEFAULT_CONFIG: &str = r#"# Local settings for paper-graph.
 # Configure provider API keys in the environment or a .env file in the working directory.
@@ -90,6 +98,7 @@ pub struct LoadedConfig {
 /// Server-side provider credentials with redacted diagnostic output.
 #[derive(Default)]
 pub struct Secrets {
+    pub chat: std::collections::BTreeMap<String, String>,
     cohere_api_key: Option<String>,
     nvidia_api_key: Option<String>,
     openai_api_key: Option<String>,
@@ -355,6 +364,14 @@ fn load_secrets(
         Err(source) => return Err(io_error(dotenv_path, source)),
     };
     Ok(Secrets {
+        chat: CHAT_ENV
+            .into_iter()
+            .filter_map(|k| {
+                env_secret(k)
+                    .or_else(|| dotenv.chat.get(k).cloned())
+                    .map(|v| (k.to_owned(), v))
+            })
+            .collect(),
         cohere_api_key: env_secret(COHERE_KEY_VAR).or(dotenv.cohere_api_key),
         nvidia_api_key: env_secret(NVIDIA_KEY_VAR).or(dotenv.nvidia_api_key),
         openai_api_key: openai_api_key.or(dotenv.openai_api_key),
@@ -373,6 +390,9 @@ fn parse_dotenv(content: &str, warnings: &mut Vec<String>) -> Secrets {
             Some((NVIDIA_KEY_VAR, value)) => secrets.nvidia_api_key = value.map(str::to_owned),
             Some((OPENAI_KEY_VAR, value)) => secrets.openai_api_key = value.map(str::to_owned),
             Some((OPENALEX_KEY_VAR, value)) => secrets.openalex_api_key = value.map(str::to_owned),
+            Some((name, Some(value))) if CHAT_ENV.contains(&name) => {
+                secrets.chat.insert(name.to_owned(), value.to_owned());
+            }
             Some(_) => {}
             None => warnings.push(format!("malformed .env line {}", index + 1)),
         }

@@ -86,6 +86,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
             Some(utility.get_untracked()),
             Some(budget),
             Some(graph),
+            None,
         )
         .await
         .map_err(|e| e.to_string())?;

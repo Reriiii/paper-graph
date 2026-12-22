@@ -19,11 +19,12 @@ async fn live_checks_use_synthetic_requests_and_isolate_failures() -> TestResult
                 .with_error(ModelError::RateLimited { retry_after: None }),
         )
         .build()?;
-    let checks = app
-        .post_json("/api/check_chat_models", &json!({}))
-        .await?
-        .json::<Vec<Value>>()?;
-    assert_eq!(checks.len(), 6);
+    assert!(
+        !app.post_json("/api/check_chat_model", &json!({"id":"unknown"}))
+            .await?
+            .status
+            .is_success()
+    );
     for (id, expected) in [
         (NVIDIA_SUPER, "Active"),
         (NVIDIA_CHAT, "Rate limited"),
@@ -32,10 +33,18 @@ async fn live_checks_use_synthetic_requests_and_isolate_failures() -> TestResult
         (NVIDIA_RERANK, "Unavailable"),
         (COHERE_RERANK, "Key missing"),
     ] {
-        let result = checks
-            .iter()
-            .find(|item| item["id"] == id)
-            .ok_or("missing result")?;
+        let payload = json!({"id":id});
+        let result = app
+            .post_json("/api/check_chat_model", &payload)
+            .await?
+            .json::<Value>()?;
+        assert_eq!(result["id"], id);
+        assert_eq!(
+            result,
+            app.post_json("/api/check_chat_model", &payload)
+                .await?
+                .json::<Value>()?
+        );
         assert_eq!(result["status"], expected);
         assert!(result["elapsed_ms"].is_u64());
     }
@@ -51,13 +60,42 @@ async fn live_checks_use_synthetic_requests_and_isolate_failures() -> TestResult
 }
 
 #[tokio::test]
+async fn ocr_changes_apply_to_new_extractions() -> TestResult {
+    let app = TestApp::builder().build()?;
+    for disabled in [true, false] {
+        assert!(
+            app.post_json("/api/update_settings", &json!({"ocr_disabled":disabled}))
+                .await?
+                .status
+                .is_success()
+        );
+        let (saved, status) = app
+            .post_json("/api/ocr_status", &json!({}))
+            .await?
+            .json::<(bool, String)>()?;
+        assert_eq!(saved, disabled);
+        assert!(!status.is_empty());
+        assert_eq!(
+            app.state
+                .ocr_disabled
+                .load(std::sync::atomic::Ordering::Relaxed),
+            disabled
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn validates_persists_and_reports_public_settings() -> TestResult {
     let app = TestApp::builder().openai_key_configured(false).build()?;
     assert!(
-        !app.post_json("/api/check_chat_models", &json!({}))
-            .await?
-            .status
-            .is_success()
+        !app.post_json(
+            "/api/check_chat_model",
+            &json!({"id":domain::settings::NVIDIA_CHAT})
+        )
+        .await?
+        .status
+        .is_success()
     );
     assert!(app.stub_model.requests().is_empty());
     let before = app

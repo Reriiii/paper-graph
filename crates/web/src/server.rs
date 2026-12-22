@@ -41,6 +41,8 @@ use crate::{
 /// Dependencies shared by server-rendered pages and server functions.
 #[derive(Clone)]
 pub struct AppState {
+    pub ocr_disabled: Arc<std::sync::atomic::AtomicBool>,
+    pub model_checks: Arc<crate::api::health::probes::Cache>,
     /// Shared with the metered embedding and generation clients.
     pub pricing: llm::metered::Pricing,
     /// Serialize paid generation for an uncached graph explanation.
@@ -120,7 +122,8 @@ impl AppState {
         let settings = &self.settings.ingest;
         let limits = Limits::from_settings(settings);
         let command = ChildCommand::current()?;
-        if settings.ocr_model_dir.is_some() && !extract::pdf::OCR_ENABLED {
+        if !settings.ocr_disabled && settings.ocr_model_dir.is_some() && !extract::pdf::OCR_ENABLED
+        {
             return Err(std::io::Error::other(
                 "OCR is configured. Build with the paper-graph ocr feature to use it.",
             ));
@@ -157,6 +160,7 @@ impl AppState {
                     .to_owned(),
             },
         )
+        .with_ocr_disabled(self.ocr_disabled.clone())
         .with_local_vectors(self.settings.models.local_vector_model().is_some())
         .with_graph_limit(usize::try_from(self.settings.graph.similar_top_k).unwrap_or(5)))
     }
@@ -369,6 +373,8 @@ mod tests {
         let db = Db::open_in_memory()?;
         let topics = TopicRepo::new(db.clone());
         let app = build_router(AppState {
+            model_checks: Arc::default(),
+            ocr_disabled: Arc::default(),
             pricing: llm::metered::Pricing::from(&settings),
             description_lock: Arc::default(),
             runtime_settings: Arc::default(),

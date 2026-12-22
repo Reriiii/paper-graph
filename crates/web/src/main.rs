@@ -322,11 +322,9 @@ mod startup {
                     embedder,
                 )
             } else if settings.models.is_nvidia() {
-                let client = Arc::new(Metered::new(
-                    llm::nvidia::Nvidia::new(api_key)?,
-                    sink.clone(),
-                    pricing.clone(),
-                ));
+                let mut hosted = llm::nvidia::Nvidia::new(api_key)?;
+                hosted.configure_chat(&secrets.chat);
+                let client = Arc::new(Metered::new(hosted, sink.clone(), pricing.clone()));
                 let embedder = Arc::new(llm::bge::HostedRetrieval {
                     nvidia: client.clone(),
                     bge_cohere: Arc::new(Metered::new(
@@ -381,6 +379,10 @@ mod startup {
             data_dir.join("tmp"),
         );
         let state = AppState {
+            model_checks: Arc::default(),
+            ocr_disabled: Arc::new(std::sync::atomic::AtomicBool::new(
+                settings.ingest.ocr_disabled,
+            )),
             pricing,
             description_lock: Arc::default(),
             runtime_settings: Arc::default(),
