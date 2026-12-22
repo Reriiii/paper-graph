@@ -295,6 +295,7 @@ impl AskService {
             return Err(failed("No searchable text available for agent review."));
         }
         let mut visible = evidence::initial(&all, &hits);
+        evidence::prefer_caption(question, &all, &mut visible);
         let mut seen = HashSet::new();
         let mut states = HashSet::new();
         let mut feedback = String::new();

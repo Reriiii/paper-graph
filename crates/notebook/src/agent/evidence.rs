@@ -4,7 +4,10 @@ use crate::{
     prompt::preview,
     validate::{ValidatedAnswer, has_claim},
 };
-use domain::{dto::CitationView, enums::Outcome};
+use domain::{
+    dto::{CitationView, visual_caption_key},
+    enums::Outcome,
+};
 use search::hybrid::RetrievedPassage;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -79,6 +82,56 @@ pub(super) fn initial<'a>(
         rows.extend(all.iter());
     }
     rows
+}
+
+// A caption and the first cells can fall on opposite sides of a chunk boundary.
+// Only promote a unique numbered caption in a single authorized document.
+pub(super) fn prefer_caption<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    visible: &mut Vec<&'a Excerpt<'a>>,
+) {
+    let words = question.split_whitespace();
+    let mut labels = words
+        .clone()
+        .zip(words.skip(1))
+        .filter_map(|(kind, label)| visual_caption_key(kind, label.trim_end_matches('?')));
+    let Some(label) = labels.next() else { return };
+    if labels.next().is_some()
+        || all
+            .windows(2)
+            .any(|p| p[0].row.paper_id != p[1].row.paper_id)
+    {
+        return;
+    }
+    let mut matches = all.iter().enumerate().filter(|(_, s)| {
+        s.text.lines().any(|line| {
+            let mut parts = line.split_whitespace();
+            let Some((kind, number)) = parts.next().zip(parts.next()) else {
+                return false;
+            };
+            number.ends_with([':', '.'])
+                && visual_caption_key(kind, number).as_ref() == Some(&label)
+        })
+    });
+    let Some((index, caption)) = matches.next() else {
+        return;
+    };
+    if matches.next().is_some() {
+        return;
+    }
+    let nearby = all
+        .iter()
+        .enumerate()
+        .skip(index.saturating_sub(1))
+        .take_while(|(i, _)| *i <= index + 1)
+        .map(|(_, s)| s)
+        .filter(|s| {
+            s.row.page_start <= caption.row.page_end && s.row.page_end >= caption.row.page_start
+        })
+        .collect::<Vec<_>>();
+    visible.retain(|s| !nearby.iter().any(|r| r.id == s.id));
+    visible.splice(..0, nearby);
 }
 
 pub(super) fn grep<'a>(
@@ -350,6 +403,44 @@ mod tests {
             assert_eq!(propose(&step, &visible)?.claim, good);
         }
         Ok(())
+    }
+
+    #[test]
+    fn numbered_caption_brings_adjacent_rows_without_relabeling_evidence() {
+        let rows = [
+            "Overview",
+            "Unrelated text",
+            "Table 2: Results",
+            "Maple 163",
+            "Table 20: Other",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| RetrievedPassage {
+            passage_id: PassageId::new(i as i64 + 1),
+            paper_id: PaperId::new(1),
+            paper_title: "Groups".into(),
+            year: None,
+            page_start: 1,
+            page_end: 1,
+            section: None,
+            text: text.into(),
+            char_start: 0,
+            char_end: text.len() as i64,
+            score: 1.,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        })
+        .collect::<Vec<_>>();
+        let all = excerpts(&rows);
+        let mut visible = initial(&all, &rows[..1]);
+        prefer_caption("Compare Table 2 and Table 20", &all, &mut visible);
+        assert_eq!(visible.len(), 1);
+        prefer_caption("Maple in Table 2?", &all, &mut visible);
+        assert!(visible.iter().any(|s| s.id == 4 && s.text == "Maple 163"));
+        assert!(!visible.iter().any(|s| s.id == 5));
+        assert_eq!(visible.iter().filter(|s| s.id == 1).count(), 1);
     }
 
     #[test]
