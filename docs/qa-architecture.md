@@ -9,6 +9,8 @@ The [interactive QA proposal in Vietnamese](qa-pipeline.vi.md) applies this
 decision to v0.3.0 traces and proposes controlled latency and quality checks.
 See [039 measurements](../specs/039-unify-chat-evidence/results.vi.md) and
 [040 results](../specs/040-route-chat-evidence/results.vi.md) for the implemented subset and remaining gaps.
+The [table and figure investigation](qa-tables-figures.vi.md) traces two AirQA
+failures back to PDF layout and compares the original chart with its source data.
 
 ## Interactive chat on branch 040
 
