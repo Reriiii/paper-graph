@@ -200,19 +200,19 @@ impl Nvidia {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse().ok())
                 .map(Duration::from_secs);
+            if nvidia
+                && body.is_some()
+                && matches!(status, 429 | 502..=504)
+                && let Some(delay) = retry_delay(url, retries, retry_after)
+            {
+                tracing::warn!(status, "Retrying NVIDIA request");
+                tokio::time::sleep(delay).await;
+                retries += 1;
+                continue;
+            }
             match status {
                 200 => {}
                 401 | 403 => return Err(ModelError::Unauthorized),
-                429 | 502..=504 if nvidia && body.is_some() && retries < 4 => {
-                    let delay = retry_after.unwrap_or(Duration::from_secs(4 << retries));
-                    if delay > Duration::from_secs(120) {
-                        return Err(ModelError::RateLimited { retry_after });
-                    }
-                    tracing::warn!(status, "Retrying NVIDIA request");
-                    tokio::time::sleep(delay).await;
-                    retries += 1;
-                    continue;
-                }
                 429 => return Err(ModelError::RateLimited { retry_after }),
                 _ => {
                     if nvidia
@@ -345,6 +345,16 @@ struct Scores {
 struct Score {
     index: usize,
     logit: f32,
+}
+
+fn retry_delay(url: &str, retries: u32, retry_after: Option<Duration>) -> Option<Duration> {
+    // A chat turn can include several sequential generations. Never shorten Retry-After.
+    let (attempts, first, limit) = if url == CHAT { (1, 2, 4) } else { (4, 4, 120) };
+    if retries >= attempts {
+        return None;
+    }
+    let delay = retry_after.unwrap_or(Duration::from_secs(first << retries));
+    (delay <= Duration::from_secs(limit)).then_some(delay)
 }
 
 fn ordered<T>(count: usize, rows: impl Iterator<Item = (usize, T)>) -> Result<Vec<T>, ModelError> {
@@ -497,6 +507,14 @@ impl Embedder for Nvidia {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interactive_backoff_is_short_and_respects_retry_after() {
+        assert_eq!(retry_delay(CHAT, 0, None), Some(Duration::from_secs(2)));
+        assert_eq!(retry_delay(CHAT, 1, None), None);
+        assert_eq!(retry_delay(CHAT, 0, Some(Duration::from_secs(20))), None);
+        assert_eq!(retry_delay(EMBED, 3, None), Some(Duration::from_secs(32)));
+        assert_eq!(retry_delay(EMBED, 4, None), None);
+    }
     #[test]
     fn reports_only_known_deployment_states() {
         assert_eq!(

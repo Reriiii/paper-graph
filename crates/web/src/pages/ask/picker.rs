@@ -317,7 +317,7 @@ pub(super) fn ModelPicker(
                     ChatReranker::CHOICES.map(|v| (v.id().unwrap_or("off"), reranker_name(v))),
                 );
                 rows.push(("off", "Off"));
-                "NVIDIA → Cloudflare → Kaggle → Off"
+                "NVIDIA → Cloudflare → Cohere → Kaggle → Off"
             }
             _ => {
                 rows.extend(ChatModel::CHOICES.map(|v| (v.id(), v.label())));

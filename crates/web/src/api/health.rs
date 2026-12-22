@@ -37,17 +37,84 @@ pub(crate) mod probes {
             KAGGLE_EMBED, KAGGLE_RERANK, NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK, NVIDIA_SUPER,
         },
     };
+    use futures::{future::BoxFuture, stream::BoxStream};
     use llm::traits::{
-        CallContext, EmbeddingRequest, GenerationRequest, InputMessage, JsonSchema, ModelError,
-        check_embeddings,
+        CallContext, EmbeddingRequest, GenerationRequest, InputMessage, JsonResponse, JsonSchema,
+        LanguageModel, ModelError, ModelInfo, TextEvent, check_embeddings,
     };
     use serde_json::json;
-    use std::time::{Duration, Instant};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     use tokio::sync::Mutex;
     type Entry = std::sync::Arc<Mutex<Option<(Instant, ModelCheck)>>>;
     #[derive(Default)]
     pub struct Cache(Mutex<std::collections::BTreeMap<&'static str, Entry>>);
+
+    impl Cache {
+        async fn entry(&self, id: &'static str) -> Entry {
+            self.0.lock().await.entry(id).or_default().clone()
+        }
+    }
+
+    // Actual chat calls can exhaust quotas even after a successful small probe.
+    // Only affect future Auto choices. Never replay evidence on another service.
+    pub(crate) struct ObservedChat {
+        pub model: Arc<dyn LanguageModel>,
+        pub checks: Arc<Cache>,
+    }
+
+    impl LanguageModel for ObservedChat {
+        fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {
+            self.model.fits_prompt(request)
+        }
+
+        fn stream_text(
+            &self,
+            request: GenerationRequest,
+        ) -> BoxStream<'_, Result<TextEvent, ModelError>> {
+            self.model.stream_text(request)
+        }
+
+        fn list_models(&self) -> BoxFuture<'_, Result<Vec<ModelInfo>, ModelError>> {
+            self.model.list_models()
+        }
+
+        fn generate_json(
+            &self,
+            request: GenerationRequest,
+            schema: JsonSchema,
+        ) -> BoxFuture<'_, Result<JsonResponse, ModelError>> {
+            Box::pin(async move {
+                let id = ChatModel::from_id(&request.context.model).map(ChatModel::id);
+                let start = Instant::now();
+                let result = self.model.generate_json(request, schema).await;
+                if let Some(id) = id
+                    && let Err(error) = &result
+                {
+                    let (status, wait) = match error {
+                        ModelError::RateLimited { retry_after } => {
+                            ("Rate limited", retry_after.unwrap_or_default())
+                        }
+                        ModelError::Unavailable { .. } => ("Unavailable", Duration::ZERO),
+                        ModelError::Timeout => ("Timed out", Duration::ZERO),
+                        _ => return result,
+                    };
+                    let check = ModelCheck {
+                        id: id.into(),
+                        status: status.into(),
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                    };
+                    let wait = wait.clamp(Duration::from_secs(60), Duration::from_secs(3600));
+                    *self.checks.entry(id).await.lock().await =
+                        Some((Instant::now() + wait, check));
+                }
+                result
+            })
+        }
+    }
 
     pub(super) fn candidates() -> impl Iterator<Item = &'static str> {
         ChatModel::CHOICES
@@ -97,11 +164,7 @@ pub(crate) mod probes {
     }
 
     pub(crate) async fn ranking(app: &AppState) -> ChatReranker {
-        for candidate in [
-            ChatReranker::Nvidia,
-            ChatReranker::Bge,
-            ChatReranker::Kaggle,
-        ] {
+        for candidate in ChatReranker::CHOICES {
             if let Some(id) = candidate.id()
                 && check(app, id).await.status == "Active"
             {
@@ -112,17 +175,10 @@ pub(crate) mod probes {
     }
 
     pub(crate) async fn check(app: &AppState, id: &'static str) -> ModelCheck {
-        let entry = app
-            .model_checks
-            .0
-            .lock()
-            .await
-            .entry(id)
-            .or_default()
-            .clone();
+        let entry = app.model_checks.entry(id).await;
         let mut last = entry.lock().await;
-        if let Some((when, result)) = last.as_ref()
-            && when.elapsed() < Duration::from_secs(60)
+        if let Some((expires, result)) = last.as_ref()
+            && Instant::now() < *expires
         {
             return result.clone();
         }
@@ -147,7 +203,7 @@ pub(crate) mod probes {
             status: status.into(),
             elapsed_ms: start.elapsed().as_millis() as u64,
         };
-        *last = Some((Instant::now(), result.clone()));
+        *last = Some((Instant::now() + Duration::from_secs(60), result.clone()));
         result
     }
 

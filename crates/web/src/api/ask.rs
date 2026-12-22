@@ -110,6 +110,12 @@ pub async fn ask(
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
         use super::health::probes;
+        if service.settings.models.is_nvidia() {
+            service.model = Arc::new(probes::ObservedChat {
+                model: service.model,
+                checks: app.model_checks.clone(),
+            });
+        }
         if let Some(mut choice) = retrieval {
             let settings = Arc::make_mut(&mut service.settings);
             if !settings.models.is_nvidia()

@@ -174,6 +174,52 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
 }
 
 #[tokio::test]
+async fn real_rate_limit_supersedes_cached_health_for_next_auto_turn() -> TestResult {
+    use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"ok":true}))
+                .with_error(llm::traits::ModelError::RateLimited { retry_after: None })
+                .with_json(json!({"ok":true}))
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let request = json!({"topic_id": topic, "scope_paper_ids":[paper], "model":"auto",
+        "question":"What does the solar flare paper discuss?",
+        "retrieval":{"embedding":"auto","reranker":"auto","passages":5}});
+    let first = events(&app, request.clone()).await?;
+    assert!(matches!(first.last(), Some(AnswerEvent::Failed { .. })));
+    let second = events(&app, request).await?;
+    assert!(matches!(
+        second.last(),
+        Some(AnswerEvent::Completed {
+            outcome: Outcome::Answered,
+            ..
+        })
+    ));
+    let calls = app.stub_model.requests();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|r| r.request.context.model.as_str())
+            .collect::<Vec<_>>(),
+        [
+            NVIDIA_CHAT,
+            NVIDIA_CHAT,
+            NVIDIA_SUPER,
+            NVIDIA_SUPER,
+            NVIDIA_SUPER
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
     use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;
