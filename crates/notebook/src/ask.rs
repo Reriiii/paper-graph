@@ -563,6 +563,9 @@ impl AskService {
         };
         match result {
             Ok(mut answer) => {
+                if purpose.is_none() {
+                    answer.scope_refusal(question, scope.len());
+                }
                 // Only the validated, persisted message can leave the server.
                 if !repo
                     .finish_assisted_answer(
@@ -580,6 +583,7 @@ impl AskService {
                         last.reason = AttemptReason::RevokedEvidence;
                     }
                     answer = ValidatedAnswer::not_found();
+                    answer.scope_refusal(question, scope.len());
                     repo.finish_answer(
                         conversation_id,
                         message_id,

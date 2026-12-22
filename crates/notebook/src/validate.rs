@@ -81,10 +81,35 @@ impl ValidatedAnswer {
         }
         true
     }
+    const NOT_FOUND: &str = "I couldn't find this in the papers in this topic.";
+
+    // Keep specific guidance (e.g. an image-only PDF) intact.
+    pub(crate) fn scope_refusal(&mut self, question: &str, papers: usize) {
+        if self.outcome != Outcome::NotFound || self.text != Self::NOT_FOUND {
+            return;
+        }
+        // Detect Vietnamese-specific letters without treating every accent as Vietnamese.
+        let vietnamese = question
+            .chars()
+            .any(|c| matches!(c, 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | 'ă' | 'Ă' | 'Ạ'..='ỹ'))
+            || question.to_lowercase().contains("là gì");
+        self.text = match (vietnamese, papers) {
+            (true, 0) => {
+                "Chưa tìm thấy đủ bằng chứng trong các tài liệu của chủ đề này để trả lời."
+            }
+            (true, 1) => "Chưa tìm thấy đủ bằng chứng trong tài liệu đã chọn để trả lời.",
+            (true, _) => "Chưa tìm thấy đủ bằng chứng trong các tài liệu đã chọn để trả lời.",
+            (false, 0) => Self::NOT_FOUND,
+            (false, 1) => "I couldn't find enough evidence in the selected paper to answer this.",
+            (false, _) => "I couldn't find enough evidence in the selected papers to answer this.",
+        }
+        .into();
+    }
+
     /// The retrieval gate and an explicit model refusal use the same result.
     pub fn not_found() -> Self {
         Self {
-            text: "I couldn't find this in the papers in this topic.".into(),
+            text: Self::NOT_FOUND.into(),
             outcome: Outcome::NotFound,
             citations: Vec::new(),
             flags: Vec::new(),
@@ -802,6 +827,26 @@ mod replay;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusal_uses_the_question_language_and_scope() {
+        for (question, count, expected) in [
+            (
+                "Chi phí huấn luyện là bao nhiêu?",
+                1,
+                "trong tài liệu đã chọn",
+            ),
+            ("Chi phí là gì?", 2, "các tài liệu đã chọn"),
+            ("Có bằng chứng nào?", 0, "chủ đề này"),
+            ("What was the cost?", 1, "the selected paper "),
+            ("What was the cost?", 0, "this topic"),
+        ] {
+            let mut answer = ValidatedAnswer::not_found();
+            answer.scope_refusal(question, count);
+            assert!(answer.text.contains(expected), "{}", answer.text);
+            assert!(answer.citations.is_empty());
+        }
+    }
     use domain::ids::PaperId;
     use search::hybrid::RetrievedPassage;
 
