@@ -24,7 +24,7 @@ Paper Graph is a research notebook that runs on your computer. Group papers by t
 
 *Interactive NVIDIA chat in v0.4.0 · [Full-size SVG](docs/paper-graph-core.svg) · [Model routing](docs/configuration.md#retrieval-in-chat) · [Detailed flow](docs/qa-architecture.md#interactive-chat-in-v040)*
 
-Read from top to bottom. Chat uses the selected papers and checks local evidence first. The three middle panels show alternative paths. Dashed lines mark optional components. The teacher scores come from [Table 1 in the AirQA regression check](specs/043-verify-table-comparisons/results.vi.md).
+Dashed lines indicate optional paths. [Table example](specs/043-verify-table-comparisons/results.vi.md) · [Brand icons](https://github.com/simple-icons/simple-icons)
 
 ## Run locally
 
