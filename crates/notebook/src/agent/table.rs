@@ -2,7 +2,7 @@
 use super::{
     Decision, ValidatedAnswer,
     comparison::{decimal, metric},
-    evidence::{Excerpt, caption, propose},
+    evidence::{Excerpt, Proposal, caption, propose},
 };
 
 struct Row<'a> {
@@ -56,6 +56,172 @@ fn rows<'a>(all: &'a [Excerpt<'a>], key: &str) -> Option<Vec<Row<'a>>> {
         });
     }
     Some(result)
+}
+
+// A printed caption can sit just above or below a compact, unstructured grid.
+// Include the actual text in review without inferring a cell-to-header mapping.
+fn linked_grid(all: &[Excerpt<'_>], key: &str) -> Option<Vec<usize>> {
+    let mut anchors = all
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.row_id.is_none() && caption(s.text).as_deref() == Some(key));
+    let Some((i, anchor)) = anchors.next() else {
+        return Some(Vec::new());
+    };
+    if anchors.next().is_some() {
+        return None;
+    }
+    let mut ids = vec![anchor.id];
+    let nearby = |s: &Excerpt<'_>| {
+        s.row.paper_id == anchor.row.paper_id
+            && s.row.page_start == anchor.row.page_start
+            && s.row.page_end == anchor.row.page_end
+            && s.row_id.is_none()
+            && caption(s.text).is_none()
+    };
+    let numeric = |s: &Excerpt<'_>| {
+        nearby(s)
+            && s.text
+                .split_whitespace()
+                .filter(|w| decimal(w.trim_end_matches('%')).is_some())
+                .take(3)
+                .count()
+                == 3
+    };
+    for s in all[..i].iter().rev().take(2).take_while(|s| numeric(s)) {
+        ids.push(s.id);
+    }
+    for s in all[i + 1..].iter().take(2).take_while(|s| numeric(s)) {
+        ids.push(s.id);
+    }
+    if !anchor.text.ends_with('.')
+        && let Some(next) = all.get(i + 1)
+        && nearby(next)
+        && next.text.starts_with(char::is_lowercase)
+        && !ids.contains(&next.id)
+    {
+        ids.push(next.id);
+    }
+    Some(ids)
+}
+
+// Always validate reader-supplied IDs *before* exposing any additional peers.
+pub(super) fn complete<'a>(
+    question: &str,
+    proposal: Proposal,
+    all: &'a [Excerpt<'a>],
+    partial: bool,
+    data: &mut serde_json::Value,
+) -> Option<Proposal> {
+    let lower = format!("{} {}", question, proposal.claim).to_lowercase();
+    let comparative = lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "best"
+                | "worst"
+                | "highest"
+                | "lowest"
+                | "largest"
+                | "smallest"
+                | "outperforms"
+                | "outperform"
+                | "compare"
+                | "better"
+                | "worse"
+                | "higher"
+                | "lower"
+                | "maximum"
+                | "minimum"
+                | "nhất"
+                | "hơn"
+        )
+    });
+    let proof = |id: usize| all.get(id.checked_sub(1)?);
+    let mut keys = Vec::new();
+    let mut ids = proposal.proof.clone();
+    let mut include = |id| {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        (ids.len() <= 10).then_some(())
+    };
+    for &id in &proposal.proof {
+        let e = proof(id)?;
+        // A list cut at an excerpt boundary loses the category and earlier exceptions.
+        if e.row_id.is_none()
+            && e.text.contains("”,")
+            && let Some(prev) = id.checked_sub(1).and_then(proof)
+            && prev.row.passage_id == e.row.passage_id
+            && prev.text.contains("”,")
+            && !prev.text.ends_with(['.', ';'])
+        {
+            include(prev.id)?;
+        }
+        if !comparative {
+            continue;
+        }
+        if e.row_id.is_some()
+            && let Some(key) = caption(&e.row.text)
+            && key.starts_with("table ")
+            && !keys.contains(&key)
+        {
+            if partial {
+                return None;
+            }
+            keys.push(key);
+        } else if !partial
+            && e.row_id.is_none()
+            && all.first()?.row.paper_id == all.last()?.row.paper_id
+        {
+            let words = e.text.split_whitespace();
+            for (kind, n) in words.clone().zip(words.skip(1)) {
+                if kind.eq_ignore_ascii_case("table")
+                    && let Some(key) = domain::dto::visual_caption_key(kind, n)
+                    && !keys.contains(&key)
+                {
+                    if keys.len() >= 10 {
+                        return None;
+                    }
+                    keys.push(key);
+                }
+            }
+        }
+    }
+    for key in keys {
+        let peers = rows(all, &key)?;
+        if peers.is_empty() {
+            for id in linked_grid(all, &key)? {
+                include(id)?;
+            }
+        }
+        for row in peers {
+            for part in row.parts {
+                include(part.id)?;
+            }
+        }
+    }
+    if ids == proposal.proof {
+        return Some(proposal);
+    }
+    let cited = ids
+        .iter()
+        .map(|&id| proof(id))
+        .collect::<Option<Vec<_>>>()?;
+    let evidence = data.get_mut("evidence")?.as_array_mut()?;
+    for item in &cited {
+        if !evidence.iter().any(|v| v["id"] == item.id) {
+            evidence.push(item.typed_data());
+        }
+    }
+    propose(
+        &Decision {
+            action: "answer".into(),
+            value: proposal.claim,
+            ids,
+        },
+        &cited,
+    )
+    .ok()
 }
 
 pub(super) struct Role<'a> {

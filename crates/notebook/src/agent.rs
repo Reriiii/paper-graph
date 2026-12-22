@@ -614,6 +614,15 @@ impl AskService {
                     continue;
                 }
             };
+            let proposal = if interactive {
+                let Some(complete) = table::complete(question, proposal, &all, partial, &mut data)
+                else {
+                    return Ok(ValidatedAnswer::not_found());
+                };
+                complete
+            } else {
+                proposal
+            };
             if step.action == "calculate" {
                 progress("calculate");
             }

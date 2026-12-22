@@ -256,6 +256,83 @@ async fn table_proof_checks_role_and_every_score_before_choosing() -> Result<(),
 }
 
 #[tokio::test]
+async fn table_proof_includes_peers_during_review_and_in_saved_citations()
+-> Result<(), Box<dyn Error>> {
+    let source = "Table 4: Accuracy\nMethod: Fir | Test: 89\n\nTable 4: Accuracy\nMethod: Ash | Test: 81\n\nTable 5: Accuracy\nMethod: Elm | Test: 99";
+    for (q, count) in [
+        ("Which method has highest accuracy in Table 4?", 2),
+        ("What is Fir accuracy in Table 4?", 1),
+    ] {
+        let r = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Fir scored 89","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (_, cites) = interactive(r.clone(), source, q).await?;
+        assert_eq!(cites.len(), count);
+        assert!(cites.iter().all(|c| c.quote.contains("Table 4")));
+        if count == 2 {
+            let review = format!("{:?}", r.requests()[1].request.input);
+            assert!(review.contains("Ash | Test: 81"));
+            assert!(review.contains("[1,2]"), "{review}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn table_proof_refuses_mismatched_or_oversized_sets_before_review()
+-> Result<(), Box<dyn Error>> {
+    let large = (0..11)
+        .map(|i| format!("Table 4: Accuracy\nMethod: Fir{i} | Test: {i}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for source in [
+        large.replace("Fir0 ", "Fir "),
+        "Table 4: Accuracy\nMethod: Fir | Test: 89\n\nTable 4: Accuracy\nMethod: Ash | Train: 81"
+            .into(),
+        "Table 4: Accuracy\nMethod: Fir | Test: 89\n\nTable 4: Recall\nMethod: Ash | Test: 81"
+            .into(),
+    ] {
+        let r = Arc::new(
+            StubLanguageModel::new().with_json(json!({"action":"answer","value":"Fir","ids":[1]})),
+        );
+        let (outcome, cites) = interactive(
+            r.clone(),
+            &source,
+            "Does Fir have highest accuracy in Table 4?",
+        )
+        .await?;
+        assert_eq!(outcome, Outcome::NotFound);
+        assert!(cites.is_empty());
+        assert_eq!(r.requests().len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn linked_proof_reviews_referenced_table_and_split_list() -> Result<(), Box<dyn Error>> {
+    let cases=[
+        ("As shown in Table 2, Fir outperforms Ash on recall.\n\nFir 89 90 Ash 81 79\n\nTable 2: Recall on the test splits.".to_owned(),"Which method outperforms Ash?",1,"Fir","Fir 89 90"),
+        (format!("• exceptions: {}“near”, “far”, “next”, “last”.","“remote”, ".repeat(28)),"Is last an exception?",2,"Yes","exceptions:"),
+    ];
+    for (source, question, id, answer, context) in cases {
+        let r = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":answer,"ids":[id]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (_, cites) = interactive(r.clone(), &source, question).await?;
+        assert!(cites.iter().any(|c| c.quote.contains(context)), "{cites:?}");
+        if id == 1 {
+            assert!(cites.iter().any(|c| c.quote.contains("Table 2: Recall")));
+        }
+        assert_eq!(r.requests().len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn labelled_row_is_one_unit_for_reader_review_and_citations() -> Result<(), Box<dyn Error>> {
     let source = format!(
         "Table 4: Accuracy\nDataset: {} | Fir: 89 | Ash: 81",
