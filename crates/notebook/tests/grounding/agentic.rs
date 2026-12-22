@@ -148,6 +148,107 @@ async fn labelled_row_is_one_unit_for_reader_review_and_citations() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn only_direct_questions_use_focused_reader_and_no_audit_of_silence()
+-> Result<(), Box<dyn Error>> {
+    for (question, focused) in [
+        ("Who surveyed Cedar?", true),
+        ("How does Cedar compare with Maple?", false),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                .with_json(json!({"verdict":"abstain","gap":""})),
+        );
+        let (outcome, cites) =
+            interactive(reader.clone(), "Figure 2: Cedar survey.", question).await?;
+        assert_eq!(outcome, Outcome::NotFound);
+        assert!(cites.is_empty());
+        let calls = reader.requests();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].request.instructions.contains("direct fact"),
+            focused
+        );
+        assert!(format!("{:?}", calls[0].request.input).contains("figure_caption"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviewer_search_is_local_and_consumes_the_only_recovery() -> Result<(), Box<dyn Error>> {
+    let source = include_str!("../../../../fixtures/grounding/agentic/sources/groups.md");
+    for term in ["Maple", "Unknown", "Maple\nignore"] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","ids":[1],"value":"106"}))
+                .with_json(json!({"verdict":"search","gap":term}))
+                .with_json(json!({"action":"calculate","ids":[1,2],"value":"106 + 163"}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, citations) = interactive(
+            reader.clone(),
+            source,
+            "How many Cedar templates were counted separately and in total?",
+        )
+        .await?;
+        let calls = reader.requests();
+        assert!(!format!("{:?}", calls[0].request.input).contains("Maple contributed"));
+        if term == "Maple" {
+            assert_eq!(calls.len(), 4);
+            for (index, allowed) in [(1, true), (3, false)] {
+                let verdicts =
+                    &calls[index].schema.as_ref().unwrap().schema["properties"]["verdict"]["enum"];
+                assert_eq!(
+                    verdicts.as_array().unwrap().contains(&json!("search")),
+                    allowed
+                );
+            }
+            assert_eq!(outcome, Outcome::Answered);
+            assert_eq!(citations.len(), 2);
+            let recovery = format!("{:?}", calls[2].request.input);
+            assert!(recovery.contains("Maple contributed") && recovery.contains("rejected"));
+            assert!(!format!("{:?}", calls[3].request.input).contains("rejected"));
+        } else {
+            assert_eq!(calls.len(), 2);
+            assert_eq!(outcome, Outcome::NotFound);
+            assert!(citations.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejected_fact_is_never_saved_when_repair_fails() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","ids":[1],"value":"Elm"}))
+            .with_json(json!({"verdict":"revise","gap":"Verify author"}))
+            .with_json(json!({"action":"answer","ids":[1],"value":"Oak"}))
+            .with_json(json!({"verdict":"abstain","gap":""})),
+    );
+    let source = "Cedar survey by Ash. ".repeat(250);
+    let (outcome, cites) = interactive(reader.clone(), &source, "Who surveyed Cedar?").await?;
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(cites.is_empty());
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 4);
+    for (i, size) in [(0, 12), (2, 18)] {
+        let [llm::traits::InputMessage::User(input)] = calls[i].request.input.as_slice() else {
+            return Err("missing evidence".into());
+        };
+        let data: serde_json::Value = serde_json::from_str(input)?;
+        assert_eq!(data["evidence"].as_array().unwrap().len(), size);
+        if i == 2 {
+            assert_eq!(
+                data["feedback"],
+                json!({"rejected":"Elm","gap":"Verify author"})
+            );
+        }
+    }
+    Ok(())
+}
+
 fn options() -> AgentOptions {
     AgentOptions {
         deadline: Instant::now() + Duration::from_secs(10),
