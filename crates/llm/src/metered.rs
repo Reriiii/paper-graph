@@ -238,6 +238,19 @@ impl<M: LanguageModel> LanguageModel for Metered<M> {
                 "support" => "final_review",
                 _ => "other",
             };
+            tracing::debug!(
+                role,
+                messages = request.input.len(),
+                text_bytes = request
+                    .input
+                    .iter()
+                    .map(|m| match m {
+                        crate::traits::InputMessage::User(t)
+                        | crate::traits::InputMessage::Assistant(t) => t.len(),
+                    })
+                    .sum::<usize>(),
+                "structured text request"
+            );
             let started = std::time::Instant::now();
             let result = self.inner.generate_json(request, schema).await;
             let usage = match &result {
