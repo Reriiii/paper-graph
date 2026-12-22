@@ -252,6 +252,17 @@ pub async fn extract_window_isolated(
     extract_selected(cmd, path, limits, timeout, Some(window)).await
 }
 
+// The child may also emit parser messages containing document text. Only
+// accept the fixed numeric diagnostic, never forward raw stderr.
+fn layout_counts(line: &str) -> Option<[u32; 6]> {
+    let mut words = line.strip_prefix("pg-layout ")?.split_ascii_whitespace();
+    let mut counts = [0; 6];
+    for value in &mut counts {
+        *value = words.next()?.parse().ok()?;
+    }
+    words.next().is_none().then_some(counts)
+}
+
 async fn extract_selected(
     cmd: ChildCommand,
     path: &Path,
@@ -261,6 +272,9 @@ async fn extract_selected(
 ) -> ChildOutput {
     let start = Instant::now();
     let mut command = isolated_command(cmd.program);
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        command.env("PG_LAYOUT_COUNTS", "1");
+    }
     command
         .args(cmd.leading_args)
         .arg(path)
@@ -302,6 +316,24 @@ async fn extract_selected(
         // Keep document fragments out of logs. Drain excess without storing it.
         if !prefix.is_empty() {
             tracing::debug!(bytes = prefix.len(), "Extractor wrote diagnostics");
+            for [page, captions, grids, regular, positioned, series] in
+                String::from_utf8_lossy(&prefix)
+                    .lines()
+                    .filter_map(layout_counts)
+            {
+                tracing::debug!(
+                    page,
+                    captions,
+                    grids,
+                    regular,
+                    positioned,
+                    series,
+                    ambiguous = captions > 1 || grids > 1,
+                    no_grid = captions > 0 && grids == 0,
+                    rejected_grid = grids > 0 && regular == 0,
+                    "PDF layout"
+                );
+            }
         }
         tokio::io::copy(&mut reader.into_inner(), &mut tokio::io::sink())
             .await
@@ -428,6 +460,21 @@ fn decode_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_diagnostics_reject_document_fragments() {
+        assert_eq!(
+            layout_counts("pg-layout 2 1 0 0 4 0"),
+            Some([2, 1, 0, 0, 4, 0])
+        );
+        for line in [
+            "pg-layout 1 2 3 4 5 6 private",
+            "pg-layout 1 2 caption 4 5 6",
+            "1 2 3 4 5 6",
+        ] {
+            assert!(layout_counts(line).is_none());
+        }
+    }
 
     #[test]
     fn envelope_overhead_is_not_extra_page_or_text_budget() {

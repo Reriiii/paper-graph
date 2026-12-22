@@ -474,6 +474,14 @@ impl AskService {
                     .resolve_stall(topic, question, &visible, options, progress)
                     .await;
             }
+            tracing::debug!(
+                read = reads + 1,
+                focused = direct,
+                excerpts = visible.len(),
+                rows = visible.iter().filter(|s| s.text.contains(" | ")).count(),
+                partial,
+                "reader text evidence"
+            );
             progress("read");
             reads += 1;
             let mode = if last_read {

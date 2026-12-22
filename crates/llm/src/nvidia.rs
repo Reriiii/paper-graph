@@ -18,7 +18,29 @@ use futures::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+// A disconnected chat drops the future before the usual usage event.
+struct Attempt {
+    start: Instant,
+    phase: &'static str,
+    number: u32,
+    headers_ms: Option<u64>,
+    status: Option<u16>,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        tracing::debug!(
+            attempt = self.number,
+            phase = self.phase,
+            status = self.status,
+            headers_ms = self.headers_ms,
+            elapsed_ms = self.start.elapsed().as_millis() as u64,
+            "model HTTP attempt"
+        );
+    }
+}
 
 const CHAT: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
 const EMBED: &str = "https://integrate.api.nvidia.com/v1/embeddings";
@@ -184,6 +206,13 @@ impl Nvidia {
     ) -> Result<Vec<u8>, ModelError> {
         let mut retries = 0;
         loop {
+            let mut attempt = Attempt {
+                start: Instant::now(),
+                phase: "awaiting_headers",
+                number: retries + 1,
+                headers_ms: None,
+                status: None,
+            };
             let req = match body {
                 Some(value) => self.client.post(url).json(value),
                 None => self.client.get(url).timeout(Duration::from_secs(12)),
@@ -192,8 +221,14 @@ impl Nvidia {
                 .header(reqwest::header::AUTHORIZATION, key.clone())
                 .send()
                 .await
-                .map_err(transport)?;
+                .map_err(|error| {
+                    attempt.phase = "transport_error";
+                    transport(error)
+                })?;
             let status = r.status().as_u16();
+            attempt.headers_ms = Some(attempt.start.elapsed().as_millis() as u64);
+            attempt.status = Some(status);
+            attempt.phase = "http_error";
             let retry_after = r
                 .headers()
                 .get("retry-after")
@@ -205,7 +240,12 @@ impl Nvidia {
                 && matches!(status, 429 | 502..=504)
                 && let Some(delay) = retry_delay(url, retries, retry_after)
             {
-                tracing::warn!(status, "Retrying NVIDIA request");
+                attempt.phase = "backoff";
+                tracing::warn!(
+                    status,
+                    delay_ms = delay.as_millis() as u64,
+                    "Retrying NVIDIA request"
+                );
                 tokio::time::sleep(delay).await;
                 retries += 1;
                 continue;
@@ -230,12 +270,18 @@ impl Nvidia {
                 }
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = r.chunk().await.map_err(transport)? {
+            attempt.phase = "reading_body";
+            while let Some(chunk) = r.chunk().await.map_err(|error| {
+                attempt.phase = "body_error";
+                transport(error)
+            })? {
                 if bytes.len().saturating_add(chunk.len()) > 4 * 1024 * 1024 {
+                    attempt.phase = "oversize";
                     return Err(invalid());
                 }
                 bytes.extend_from_slice(&chunk);
             }
+            attempt.phase = "complete";
             return Ok(bytes);
         }
     }
@@ -273,7 +319,14 @@ impl Nvidia {
             }
             self.routed(&model, &body).await?
         };
-        decode_chat(&bytes, &model)
+        let start = Instant::now();
+        let result = decode_chat(&bytes, &model);
+        tracing::debug!(
+            parse_us = start.elapsed().as_micros() as u64,
+            valid = result.is_ok(),
+            "decoded chat response"
+        );
+        result
     }
 
     async fn vectors(
