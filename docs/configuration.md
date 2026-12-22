@@ -29,6 +29,14 @@ DOI and arXiv imports can contact external services with any provider. The serve
 
 The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"`. Restart after changing providers. Paper Graph keeps each model's vector index separate. An unavailable provider does not automatically switch to another service.
 
+### Choosing a model in Chat
+
+Use the model menu below the message field before sending. Chat remembers your choice in the current topic and browser tab. You can change it for a follow-up. NVIDIA offers Nemotron 3.5 Super and Nemotron 3 Ultra for both reading and review. OpenAI offers the workspace default and the supported Chat models. A local workspace shows its configured model. Changing the choice leaves the workspace defaults and retrieval providers intact.
+
+While a reply is in progress, expand or collapse the current step to follow the work. Open **Activity** above a saved answer to see the selected model, time from the beginning of the turn to each step, total time and outcome. Steps depend on the provider and the work performed. The activity record excludes prompts, private reasoning, source text and drafts. Earlier messages remain readable without an activity record.
+
+The database upgrade adds an optional activity field. Back up the workspace before upgrading if you need to reopen it with an older server.
+
 ### NVIDIA
 
 New installations create these settings. Upgrades preserve existing files. If you are switching, edit the existing keys under `[models]` and add any missing ones. Older files without a provider use the legacy OpenAI setting. An explicit NVIDIA provider without a model field selects Ultra.
