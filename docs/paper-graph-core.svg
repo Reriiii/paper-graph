@@ -1,119 +1,189 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1320" viewBox="0 0 1200 1320" role="img" aria-labelledby="title desc" font-family="Segoe UI, Arial, sans-serif">
-<title id="title">Paper Graph v0.4.0 · From source to cited answer</title>
-<desc id="desc">The Rust workspace extracts text, structured rows, chart series and page references into SQLite. The user selects papers in Leptos. Axum checks scope and budget and captures a source revision. Interactive NVIDIA chat tries document evidence first. Opt-in vision checks a page or region. Otherwise Auto or pinned providers support retrieval, reading and review. The server checks citations against the current sources before saving a reply or declining.</desc>
-<defs>
-  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 9 5 0 10Z" fill="#50617e"/></marker>
-  <style>
-    .box{fill:white;stroke:#c6d1df;stroke-width:1.5}
-    .line{stroke:#50617e;stroke-width:2.4;fill:none;marker-end:url(#arrow)}
-    .icon{fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
-    .label{font-size:16px;font-weight:700;letter-spacing:1.6px}
-    .name{font-size:25px;font-weight:700;fill:#142944}
-    .body{font-size:20px;fill:#344965}
-    .note{font-size:18px;fill:#425779}
-    .step{font-size:20px;font-weight:650;fill:#142944}
-  </style>
-</defs>
-<rect width="1200" height="1320" rx="22" fill="#f4f7fb"/>
-<path d="M0 22Q0 0 22 0H1178Q1200 0 1200 22V130H0Z" fill="#102540"/>
-<g transform="translate(43 37) scale(1.9)" fill="#80e9cc">
-  <path d="M5 21L13 6l13 7-6 13-15-5 21-8M13 6l7 20" fill="none" stroke="#80e9cc" stroke-width="1.6"/>
-  <circle cx="13" cy="6" r="4"/><circle cx="26" cy="13" r="3.5"/><circle cx="20" cy="26" r="3.5"/><circle cx="5" cy="21" r="3.7"/>
-</g>
-<text x="128" y="48" class="label" fill="#80e9cc">PAPER GRAPH   /   SYSTEM ARCHITECTURE</text>
-<text x="126" y="98" font-size="42" font-weight="700" fill="#fff">From source to cited answer</text>
-<text x="1154" y="48" class="label" text-anchor="end" fill="#d3e1f5">v0.4.0</text>
-<text x="1154" y="93" font-size="20" text-anchor="end" fill="#d3e1f5">Rust  ·  Leptos  ·  Axum</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="942" viewBox="0 0 1280 942" role="img" aria-labelledby="title desc">
+  <title id="title">Paper Graph · Evidence flow in interactive NVIDIA chat</title>
+  <desc id="desc">PDFs are parsed in an isolated process and indexed in SQLite. Chat limits evidence to the selected papers. It can compare indexed values directly, verify a page image if enabled or retrieve and review passages. Citation and revision checks precede a saved answer or refusal.</desc>
+  <defs>
+    <style>
+      text { font: 21px Arial, Helvetica, "Liberation Sans", sans-serif; fill: #192e40 }
+      .stage { font-size: 27px; font-weight: 700 }
+      .head { font-size: 24px; font-weight: 700 }
+      .label { font-weight: 700 }
+      .small { font-size: 19px }
+      .blue { fill: #175880 }
+      .amber { fill: #85430d }
+      .green { fill: #155f47 }
+      .line { fill: none; stroke-linejoin: round; stroke-linecap: round; stroke-width: 2.4 }
+      .flow { fill: none; stroke: #354959; stroke-width: 2.8; stroke-linejoin: round; marker-end: url(#arrow) }
+      .optional { stroke-dasharray: 7 5 }
+    </style>
+    <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="12" refX="11" refY="6" orient="auto">
+      <path d="M0 0 12 6 0 12Z" fill="#354959"/>
+    </marker>
+    <g id="paper" stroke="#316b91" stroke-width="2" stroke-linejoin="round">
+      <path d="M0 0H45L60 15V76H0Z" fill="white"/>
+      <path d="M45 0V15H60" fill="#bbd9ed"/>
+      <path d="M9 15H34M9 23H51M9 30H51M9 65H51" stroke="#7d9bb0"/>
+      <path d="M10 56V45H18V56M25 56V36H33V56M40 56V41H48V56" fill="#78b3d7" stroke="none"/>
+      <path d="M7 57H52"/>
+    </g>
+  </defs>
+  <rect width="1280" height="942" fill="white"/>
 
-<!-- Workspace ingestion -->
-<text x="44" y="176" class="label" fill="#3c557a">01   /   BUILD THE WORKSPACE</text>
-<path d="M373 170H1156" stroke="#ccd7e6"/>
-<g class="box">
-  <rect x="44" y="200" width="310" height="168" rx="14"/>
-  <rect x="402" y="200" width="396" height="168" rx="14"/>
-  <rect x="846" y="200" width="310" height="168" rx="14"/>
-</g>
-<g class="icon" color="#335fa3">
-  <path d="M69 222h17l9 9v22H69z M86 222v10h9 M75 239h13M75 245h10"/>
-  <path d="M438 222h-10v10m20-10h10v10m0 11v10h-10m-10 0h-10v-10m6-11h18m-18 6h13m-13 6h16"/>
-  <ellipse cx="886" cy="228" rx="15" ry="6"/><path d="M871 228v19a15 6 0 0 0 30 0v-19M871 237a15 6 0 0 0 30 0"/>
-</g>
-<g class="name"><text x="111" y="246">Sources</text><text x="472" y="246">Isolated PDF worker</text><text x="914" y="246">SQLite index</text></g>
-<g class="body">
-  <text x="68" y="287">PDFs and paper links</text><text x="68" y="317">Metadata and references</text>
-  <text x="426" y="287">Native text or local OCR</text><text x="426" y="317">Tables, charts and equations</text><text x="426" y="347">Passages with page locations</text>
-  <text x="870" y="287">FTS5 and model vectors</text><text x="870" y="317">Source snapshots</text><text x="870" y="347">Topic graph and links</text>
-</g>
-<g class="line"><path d="M354 284H398"/><path d="M798 284H842"/><path d="M1001 368V447"/></g>
+  <!-- Source preparation runs before chat. -->
+  <g id="index">
+    <rect x="14" y="12" width="1252" height="211" rx="14" fill="#eff7ff" stroke="#4c86ad" stroke-width="2"/>
+    <text x="36" y="50" class="stage blue">(a) Document indexing</text>
+    <path d="M352 41H1242" stroke="#accadf" stroke-width="1.5"/>
+    <g transform="translate(53 76)">
+      <use href="#paper" x="22" y="-9"/>
+      <use href="#paper" x="11" y="0"/>
+      <use href="#paper" y="9"/>
+    </g>
+    <text x="94" y="197" text-anchor="middle" class="label">Papers</text>
+    <path class="flow" d="M155 131H199"/>
+    <rect x="206" y="70" width="296" height="128" rx="8" stroke="#6497b9" stroke-width="1.8" fill="white"/>
+    <g text-anchor="middle">
+      <text x="354" y="103" class="head blue">Isolated PDF worker</text>
+      <text x="354" y="141">Native text or local OCR</text>
+      <text x="354" y="172">Page layout and bounds</text>
+    </g>
+    <path class="flow" d="M504 131H548"/>
+    <g transform="translate(561 77)" class="line" stroke="#356c94">
+      <path d="M0 0H40M0 8H33M0 16H40M0 24H26"/>
+      <rect x="0" y="43" width="40" height="27" fill="white"/>
+      <path d="M0 52H40M0 61H40M15 43V70M28 43V70"/>
+      <path d="M0 85V113H42M5 106 16 96 24 101 39 86"/>
+      <circle cx="16" cy="96" r="2" fill="#356c94"/><circle cx="24" cy="101" r="2" fill="#356c94"/>
+    </g>
+    <text x="618" y="98">Passages and equations</text>
+    <text x="618" y="142">Table rows and captions</text>
+    <text x="618" y="186">Vector chart series</text>
+    <path class="flow" d="M861 131H905"/>
+    <g transform="translate(918 97)" stroke="#27658d" stroke-width="2.2">
+      <path d="M0 0V74C0 94 73 94 73 74V0" fill="#c8e3f6"/>
+      <ellipse cx="36.5" rx="36.5" ry="14" fill="white"/>
+      <path d="M0 24C0 44 73 44 73 24M0 49C0 69 73 69 73 49" fill="none"/>
+    </g>
+    <text x="1010" y="94" class="head blue">SQLite workspace</text>
+    <text x="1010" y="129">FTS5 and vectors</text>
+    <text x="1010" y="158">Page references</text>
+    <text x="1010" y="187">Topic graph</text>
+  </g>
 
-<!-- Request scope -->
-<text x="44" y="422" class="label" fill="#3c557a">02   /   ASK ABOUT SELECTED PAPERS</text>
-<path d="M450 416H954" stroke="#ccd7e6"/>
-<rect x="44" y="451" width="310" height="112" rx="14" class="box"/>
-<text x="68" y="495" class="name">Workspace UI</text>
-<text x="68" y="531" class="body">Question + source scope</text>
-<path class="line" d="M354 507H398"/>
-<rect x="402" y="451" width="754" height="112" rx="14" fill="#203c60"/>
-<text x="430" y="495" fill="white" font-size="25" font-weight="700">Chat coordinator</text>
-<text x="1128" y="493" class="label" fill="#c0d6f5" text-anchor="end">AXUM  /  NOTEBOOK</text>
-<text x="430" y="531" fill="#e6eefb" font-size="20">Check permissions and budget, then capture the source revision.</text>
-<g class="line">
-  <path d="M600 563V637"/>
-  <path d="M600 598H214V637"/>
-  <path d="M600 598H986V637"/>
-</g>
-<circle cx="600" cy="598" r="5" fill="#50617e"/>
+  <!-- One request, restricted to its chosen source snapshot. -->
+  <g id="request">
+    <path class="flow" d="M955 223V252"/>
+    <path d="M26 258H81Q89 258 89 266V292Q89 300 81 300H51L36 313V300H26Q18 300 18 292V266Q18 258 26 258Z" stroke="#354959" fill="#f3f6fa" stroke-width="2.4"/>
+    <path d="M33 273H73M33 285H62" class="line" stroke="#354959"/>
+    <text x="106" y="278" class="head">Question + papers</text>
+    <text x="106" y="307" class="small">Leptos workspace</text>
+    <path class="flow" d="M336 284H380"/>
+    <rect x="386" y="253" width="874" height="62" rx="8" fill="#f4f6f9" stroke="#718799" stroke-width="1.8"/>
+    <text x="410" y="292" class="head">Axum + notebook</text>
+    <path d="M638 265V303" stroke="#aabbc7" stroke-width="2"/>
+    <text x="660" y="292">Check scope, budget and source revision</text>
+    <path d="M640 315V341H212V375" class="flow"/>
+    <path d="M640 341H1068V375" class="flow"/>
+    <path d="M640 341V375" class="flow optional"/>
+    <circle cx="640" cy="341" r="4.6" fill="#354959"/>
+  </g>
+  <!-- Alternative evidence routes. The table values come from the 043 regression report. -->
+  <g id="local">
+    <rect x="14" y="378" width="396" height="344" rx="14" fill="#fff6e9" stroke="#bf772a" stroke-width="2"/>
+    <text x="212" y="416" text-anchor="middle" class="stage amber">(b₁) Direct comparison</text>
+    <text x="212" y="448" text-anchor="middle">First check indexed values</text>
+    <g transform="translate(47 474)">
+      <rect width="330" height="122" fill="white"/>
+      <path fill="#f9dfb6" d="M0 0H330V33H0Z"/>
+      <path fill="#d3eee0" d="M0 33H330V63H0Z"/>
+      <path stroke="#9d7b50" stroke-width="1.5" fill="none" d="M0 0H330V122H0ZM226 0V122M0 33H330M0 63H330M0 93H330"/>
+      <text x="12" y="24" class="label">Teacher</text>
+      <text x="278" y="24" text-anchor="middle" class="label">Average</text>
+      <text x="12" y="56" class="small green" style="font-weight:bold">OpenCLIP-VIT-H/14</text>
+      <text x="278" y="56" text-anchor="middle" class="label green">81.4</text>
+      <text x="12" y="86" class="small">CLIP VIT-L/14</text>
+      <text x="278" y="86" text-anchor="middle">72.5</text>
+      <text x="12" y="115" class="small">CLIP-ViT-B/16</text>
+      <text x="278" y="115" text-anchor="middle">59.1</text>
+    </g>
+    <g text-anchor="middle">
+      <text x="212" y="635">Match group, metric and units</text>
+      <text x="212" y="665">Compare eligible rows only</text>
+      <text x="212" y="701" class="label amber">No model call</text>
+    </g>
+  </g>
+  <g id="vision">
+    <rect x="442" y="378" width="396" height="344" rx="14" fill="#fffaf2" stroke="#bf772a" stroke-width="2" class="optional"/>
+    <text x="640" y="416" text-anchor="middle" class="stage amber">(b₂) Visual verification</text>
+    <text x="640" y="448" text-anchor="middle">Only when enabled</text>
+    <g transform="translate(481 474)">
+      <use href="#paper" transform="scale(1.58)"/>
+      <rect x="7" y="53" width="80" height="43" class="optional" stroke="#aa5c19" fill="none" stroke-width="2.6"/>
+      <path d="M87 53 161 3M87 96 161 117" stroke="#aa5c19" stroke-width="1.8" class="optional"/>
+      <rect x="161" y="3" width="152" height="114" rx="6" fill="white" stroke="#af6727" stroke-width="2"/>
+      <path d="M191 99V60H214V99M226 99V22H249V99M261 99V44H284V99" fill="#81b9dc" stroke="#356c94" stroke-width="1.5"/>
+      <path class="line" d="M177 18V99H298" stroke="#354959"/>
+    </g>
+    <g text-anchor="middle">
+      <text x="640" y="635">Render a region or full page</text>
+      <text x="640" y="665">Require two matching reads</text>
+      <text x="640" y="701" class="label amber">Local, Kaggle or NVIDIA</text>
+    </g>
+  </g>
+  <g id="retrieval">
+    <rect x="870" y="378" width="396" height="344" rx="14" fill="#fff6e9" stroke="#bf772a" stroke-width="2"/>
+    <text x="1068" y="416" text-anchor="middle" class="stage amber">(b₃) Hybrid retrieval</text>
+    <text x="1068" y="448" text-anchor="middle">When more evidence is needed</text>
+    <g fill="white" stroke="#bb813d" stroke-width="1.8">
+      <rect x="897" y="472" width="151" height="44" rx="6"/>
+      <rect x="1088" y="472" width="151" height="44" rx="6" class="optional"/>
+      <rect x="897" y="550" width="342" height="45" rx="6" fill="#fbe4c3"/>
+      <rect x="897" y="630" width="135" height="44" rx="6"/>
+      <rect x="1104" y="630" width="135" height="44" rx="6"/>
+    </g>
+    <path d="M972 516V548" class="flow"/>
+    <path d="M1163 516V548" class="flow optional"/>
+    <path d="M1033 652H1101" class="flow"/>
+    <path d="M965 595V628" class="flow"/>
+    <g text-anchor="middle">
+      <text x="972" y="501" class="label">BM25</text>
+      <text x="1163" y="501" class="label">Vectors</text>
+      <text x="1068" y="580">Rank fusion + optional reranking</text>
+      <text x="965" y="659" class="label">Reader</text>
+      <text x="1172" y="659" class="label">Reviewer</text>
+      <text x="1068" y="705" class="label amber">At most one recovery</text>
+    </g>
+  </g>
 
-<!-- Evidence routes -->
-<g class="box">
-  <rect x="44" y="641" width="340" height="369" rx="15"/>
-  <rect x="430" y="641" width="340" height="369" rx="15"/>
-  <rect x="816" y="641" width="340" height="369" rx="15"/>
-</g>
-<path fill="#d5f3ea" d="M44 656q0-15 15-15h310q15 0 15 15v77H44Z"/>
-<path fill="#fcebd1" d="M430 656q0-15 15-15h310q15 0 15 15v77H430Z"/>
-<path fill="#dce9ff" d="M816 656q0-15 15-15h310q15 0 15 15v77H816Z"/>
-<g class="label">
-  <text x="67" y="672" fill="#006954">FIRST CHECK</text>
-  <text x="453" y="672" fill="#865007">OPT-IN</text>
-  <text x="839" y="672" fill="#254fa3">IF RETRIEVAL IS NEEDED</text>
-</g>
-<g class="name">
-  <text x="67" y="712">Document evidence</text>
-  <text x="453" y="712">Visual evidence</text>
-  <text x="839" y="712">Hybrid retrieval</text>
-</g>
-<g class="step">
-  <text x="67" y="771">Match a caption or group</text>
-  <text x="453" y="771">Render the selected region</text>
-  <text x="839" y="771">Resolve Auto or pinned roles</text>
-</g>
-<g class="body">
-  <text x="67" y="812">Check row labels, units</text><text x="67" y="839">and competing values.</text>
-  <text x="67" y="880">Calculate a result or</text><text x="67" y="907">decline ambiguous cases.</text>
-  <text x="453" y="812">Read a figure, a table</text><text x="453" y="839">or the original page.</text>
-  <text x="453" y="880">Verify the observation</text><text x="453" y="907">with a second image read.</text>
-  <text x="839" y="812">Fuse keyword and vector</text><text x="839" y="839">hits, then optionally rerank.</text>
-  <text x="839" y="880">Reader drafts a claim.</text><text x="839" y="907">Reviewer checks its proof.</text>
-</g>
-<path d="M67 931H361M453 931H747M839 931H1133" fill="none" stroke="#dae1eb" stroke-width="1.6"/>
-<g font-size="18" font-weight="600">
-  <text x="67" y="964" fill="#006954">No model call for a verified</text><text x="67" y="988" fill="#006954">local result</text>
-  <text x="453" y="964" fill="#865007">Local vision, Kaggle or</text><text x="453" y="988" fill="#865007">NVIDIA Super</text>
-  <text x="839" y="964" fill="#254fa3">One shared recovery</text><text x="839" y="988" fill="#254fa3">for interactive chat</text>
-</g>
-<path d="M214 1010V1044H986V1010" fill="none" stroke="#50617e" stroke-width="2.4"/>
-<circle cx="600" cy="1044" r="5" fill="#50617e"/>
-<path d="M600 1010V1074" class="line"/>
-
-<!-- Persistence -->
-<rect x="44" y="1078" width="1112" height="152" rx="15" fill="#102540"/>
-<text x="70" y="1115" fill="#80e9cc" class="label">03   /   VALIDATE AND SAVE</text>
-<text x="70" y="1156" font-size="24" font-weight="700" fill="#fff">Check the citations and source revision</text>
-<text x="70" y="1194" font-size="20" fill="#dce8f9">Withhold unsupported claims or stale evidence.</text>
-<path d="M635 1154H708" stroke="#80e9cc" stroke-width="2.5"/><path d="M706 1147l12 7-12 7Z" fill="#80e9cc"/>
-<text x="746" y="1142" font-size="24" font-weight="700" fill="#fff">Cited answer or refusal</text>
-<text x="746" y="1178" font-size="20" fill="#dce8f9">Page highlights and activity trace</text>
-<text x="44" y="1278" class="note">Interactive chat in an NVIDIA workspace  ·  Hosted indexing and model calls may send content off device.</text>
+  <g id="validation">
+    <path d="M212 722V752H640V779" class="flow"/>
+    <path d="M1068 722V752H640" fill="none" stroke="#354959" stroke-width="2.8"/>
+    <path d="M640 722V752" class="optional" stroke="#354959" stroke-width="2.8"/>
+    <circle cx="640" cy="752" r="4.6" fill="#354959"/>
+    <rect x="14" y="782" width="1252" height="146" rx="14" fill="#ebf8f1" stroke="#39866c" stroke-width="2"/>
+    <text x="36" y="823" class="stage green">(c) Validate and save</text>
+    <path d="M323 814H1242" stroke="#a5cdbd" stroke-width="1.5"/>
+    <g class="line" stroke="#246c55">
+      <path fill="white" d="M70 842 98 852V872Q98 893 70 907Q42 893 42 872V852Z"/>
+      <path d="M56 872 66 882 84 861" stroke-width="4"/>
+    </g>
+    <text x="120" y="865" class="head">Check citations</text>
+    <text x="120" y="897">Confirm source revision</text>
+    <path d="M366 873H423" class="flow"/>
+    <g stroke="#286d57" stroke-width="2.2" fill="white" stroke-linejoin="round">
+      <path d="M449 845H509V902H449Z"/>
+      <path d="M457 857H498M457 890H489" fill="none"/>
+      <path d="M456 866H501V881H456Z" stroke="none" fill="#a6dfbf"/>
+      <path d="M457 874H497"/>
+    </g>
+    <text x="528" y="865" class="head">Cited answer or refusal</text>
+    <text x="528" y="897">Withhold unsupported claims</text>
+    <path d="M827 873H881" class="flow"/>
+    <g fill="#7ec6a8" stroke="#246c55" stroke-width="2">
+      <rect x="903" y="847" width="27" height="11" rx="2"/>
+      <rect x="917" y="867" width="43" height="11" rx="2"/>
+      <rect x="943" y="887" width="27" height="11" rx="2"/>
+    </g>
+    <text x="989" y="865" class="head">Activity and sources</text>
+    <text x="989" y="897">Timings and highlights</text>
+  </g>
 </svg>

@@ -22,7 +22,9 @@ Paper Graph is a research notebook that runs on your computer. Group papers by t
 
 [![Paper Graph indexes PDF text, tables and charts in SQLite. Chat checks selected papers locally, verifies images when enabled or retrieves passages for review. It checks citations and source revisions before saving.](docs/paper-graph-core.svg)](docs/paper-graph-core.svg)
 
-*Paper Graph v0.4.0 · [View full size](docs/paper-graph-core.svg) · [Model routing](docs/configuration.md#retrieval-in-chat) · [Chat flow](docs/qa-architecture.md#interactive-chat-in-v040)*
+*Interactive NVIDIA chat in v0.4.0 · [Full-size SVG](docs/paper-graph-core.svg) · [Model routing](docs/configuration.md#retrieval-in-chat) · [Detailed flow](docs/qa-architecture.md#interactive-chat-in-v040)*
+
+Read from top to bottom. Chat uses the selected papers and checks local evidence first. The three middle panels show alternative paths. Dashed lines mark optional components. The teacher scores come from [Table 1 in the AirQA regression check](specs/043-verify-table-comparisons/results.vi.md).
 
 ## Run locally
 
