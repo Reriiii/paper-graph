@@ -19,6 +19,9 @@ The server reads credentials from the process environment and the `.env` file in
 | Setting | Effect |
 | --- | --- |
 | `NVIDIA_API_KEY` | Enables NVIDIA indexing, semantic retrieval, reranking, and chat. Without a key, you can still read PDFs, search by keyword, and explore the graph. |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Enable their respective GPT-OSS readers in hosted chat. |
+| `COHERE_API_KEY` | Enables Cohere reranking for hosted chat and the optional BGE-M3 workspace configuration. |
+| `KAGGLE_INFERENCE_KEY` | Authenticates the trusted HTTPS inference routes you supply in `KAGGLE_CHAT_URL`, `KAGGLE_EMBED_URL` and `KAGGLE_RERANK_URL`. |
 | `OPENAI_API_KEY` | Enables paid model calls only when the selected provider is OpenAI. |
 | `OPENALEX_API_KEY` | Enables OpenAlex as an additional source of metadata, references, and PDF links. |
 | `[scholarly]` → `crossref_mailto` | Optional contact email for Crossref requests. The default is an empty string. |
@@ -27,7 +30,7 @@ DOI and arXiv imports can contact external services with any provider. The serve
 
 ## Models
 
-The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"`. Restart after changing providers. Paper Graph keeps each model's vector index separate. An unavailable provider does not automatically switch to another service.
+The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"`. Restart after changing providers. Paper Graph keeps each model's vector index separate. In an NVIDIA workspace, [Auto](#retrieval-in-chat) can choose another configured service before a turn. A failed turn is never replayed automatically.
 
 ### Choosing a model in Chat
 
