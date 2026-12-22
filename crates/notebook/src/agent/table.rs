@@ -6,6 +6,7 @@ use super::{
 };
 
 struct Row<'a> {
+    axis: &'a str,
     name: &'a str,
     scores: Vec<(&'a str, &'a str)>,
     parts: &'a [Excerpt<'a>],
@@ -17,6 +18,11 @@ fn rows<'a>(all: &'a [Excerpt<'a>], key: &str) -> Option<Vec<Row<'a>>> {
     for parts in all.chunk_by(|a, b| a.row.passage_id == b.row.passage_id) {
         let first = parts.first()?;
         if first.row_id.is_none() {
+            if first.row.section.as_deref() == Some(domain::dto::TABLE_ROW_SECTION)
+                && caption(&first.row.text).as_deref() == Some(key)
+            {
+                return None;
+            }
             continue;
         }
         let p = first.row;
@@ -31,7 +37,10 @@ fn rows<'a>(all: &'a [Excerpt<'a>], key: &str) -> Option<Vec<Row<'a>>> {
         let this = (p.paper_id, p.page_start, title, axis);
         if p.page_start != p.page_end
             || identity.replace(this).is_some_and(|prior| prior != this)
-            || name.is_empty()
+            || name.trim().is_empty()
+            || result
+                .iter()
+                .any(|r| r.name.trim().eq_ignore_ascii_case(name.trim()))
             || parts.len() > 10
             || result.len() >= 48
         {
@@ -50,12 +59,130 @@ fn rows<'a>(all: &'a [Excerpt<'a>], key: &str) -> Option<Vec<Row<'a>>> {
             return None;
         }
         result.push(Row {
+            axis,
             name,
             scores,
             parts,
         });
     }
     Some(result)
+}
+
+pub(super) struct Column<'a> {
+    key: String,
+    axis: &'a str,
+    measure: &'a str,
+    high: bool,
+}
+
+pub(super) fn column(question: &str) -> Option<Column<'_>> {
+    let q = question.trim_end_matches('?');
+    let (number, axis, measure, high) = if let Some(rest) = q.strip_prefix("trong bảng ") {
+        let (number, rest) = rest.split_once(", ")?;
+        let (name, rest) = rest.split_once(" nào có ")?;
+        let axis = match name {
+            "phương pháp" => "method",
+            "mô hình" => "model",
+            "tập dữ liệu" => "dataset",
+            _ => return None,
+        };
+        let (measure, high) = rest
+            .strip_suffix(" cao nhất")
+            .map(|m| (m, true))
+            .or_else(|| rest.strip_suffix(" thấp nhất").map(|m| (m, false)))?;
+        (number, axis, measure, high)
+    } else {
+        let (subject, rest) = q.split_once(" has the ")?;
+        let (number, axis) = if let Some(rest) = subject.strip_prefix("in table ") {
+            rest.split_once(", which ")?
+        } else {
+            let (axis, number) = subject.strip_prefix("which ")?.split_once(" in table ")?;
+            (number, axis)
+        };
+        let (direction, measure) = rest.split_once(' ')?;
+        (
+            number,
+            axis,
+            measure,
+            match direction {
+                "highest" | "largest" => true,
+                "lowest" | "smallest" => false,
+                _ => return None,
+            },
+        )
+    };
+    // "Which of the three …" names a subset, not an axis in the table.
+    if axis.starts_with("of ") || axis.is_empty() || measure.is_empty() || measure.contains('?') {
+        return None;
+    }
+    Some(Column {
+        key: domain::dto::visual_caption_key("table", number)?,
+        axis,
+        measure,
+        high,
+    })
+}
+
+// Rank the named column, never a proxy metric or a substring of another header.
+pub(super) fn rank(query: &Column<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedAnswer> {
+    let table = rows(all, &query.key)?;
+    let first = table.first()?;
+    if !first.axis.eq_ignore_ascii_case(query.axis) {
+        return None;
+    }
+    let mut columns = first.scores.iter().enumerate().filter(|(_, (name, _))| {
+        name.trim_end_matches(['↑', '↓'])
+            .trim_end()
+            .eq_ignore_ascii_case(query.measure)
+    });
+    let (index, (_, example)) = columns.next()?;
+    if columns.next().is_some() {
+        return None;
+    }
+    let mut ranked = Vec::new();
+    for row in &table {
+        let value = row.scores.get(index)?.1;
+        if value.ends_with('%') != example.ends_with('%')
+            || row.name.len() > 100
+            || !row
+                .name
+                .chars()
+                .all(|c| c.is_alphanumeric() || " -_./()+".contains(c))
+        {
+            return None;
+        }
+        let number = value.strip_suffix('%').unwrap_or(value);
+        let magnitude = decimal(number.strip_prefix(['-', '−']).unwrap_or(number))?;
+        let signed = i128::try_from(magnitude).ok()?;
+        ranked.push((
+            if number.starts_with(['-', '−']) {
+                -signed
+            } else {
+                signed
+            },
+            row,
+        ));
+    }
+    ranked.sort_by_key(|(value, _)| *value);
+    if query.high {
+        ranked.reverse();
+    }
+    let [(best, winner), (next, _), ..] = ranked.as_slice() else {
+        return None;
+    };
+    if best == next {
+        return None;
+    }
+    let visible = ranked
+        .iter()
+        .flat_map(|(_, row)| row.parts)
+        .collect::<Vec<_>>();
+    let step = Decision {
+        action: "answer".into(),
+        value: winner.name.to_owned(),
+        ids: visible.iter().map(|e| e.id).collect(),
+    };
+    Some(propose(&step, &visible).ok()?.answer)
 }
 
 // A printed caption can sit just above or below a compact, unstructured grid.
@@ -137,11 +264,42 @@ pub(super) fn complete<'a>(
         )
     });
     let proof = |id: usize| all.get(id.checked_sub(1)?);
+    let requested = question.to_lowercase();
+    let each = [
+        "both papers",
+        "two papers",
+        "each paper",
+        "across papers",
+        "both studies",
+        "hai bài",
+        "từng bài",
+        "mỗi bài",
+        "hai nghiên cứu",
+    ]
+    .iter()
+    .any(|phrase| requested.contains(phrase));
+    if each
+        && (partial
+            || all.first()?.row.paper_id == all.last()?.row.paper_id
+            || all
+                .chunk_by(|a, b| a.row.paper_id == b.row.paper_id)
+                .any(|paper| {
+                    !proposal.answer.citations.iter().any(|c| {
+                        paper
+                            .first()
+                            .is_some_and(|p| c.paper_id == Some(p.row.paper_id))
+                    })
+                }))
+    {
+        return None;
+    }
     let mut keys = Vec::new();
     let mut ids = proposal.proof.clone();
-    let mut include = |id| {
+    let mut added = Vec::new();
+    let mut include = |anchor, id| {
         if !ids.contains(&id) {
             ids.push(id);
+            added.push((anchor, id));
         }
         (ids.len() <= 10).then_some(())
     };
@@ -155,53 +313,75 @@ pub(super) fn complete<'a>(
             && prev.text.contains("”,")
             && !prev.text.ends_with(['.', ';'])
         {
-            include(prev.id)?;
+            include(id, prev.id)?;
         }
-        if !comparative {
+        if !comparative && !each {
             continue;
         }
-        if e.row_id.is_some()
-            && let Some(key) = caption(&e.row.text)
-            && key.starts_with("table ")
-            && !keys.contains(&key)
-        {
-            if partial {
-                return None;
+        let paper = e.row.paper_id;
+        if e.row_id.is_some() {
+            if let Some(key) = caption(&e.row.text)
+                && key.starts_with("table ")
+                && !keys.iter().any(|(p, k, _)| *p == paper && k == &key)
+            {
+                if partial {
+                    return None;
+                }
+                keys.push((paper, key, id));
             }
-            keys.push(key);
-        } else if !partial
-            && e.row_id.is_none()
-            && all.first()?.row.paper_id == all.last()?.row.paper_id
-        {
+        } else if !partial {
             let words = e.text.split_whitespace();
             for (kind, n) in words.clone().zip(words.skip(1)) {
                 if kind.eq_ignore_ascii_case("table")
                     && let Some(key) = domain::dto::visual_caption_key(kind, n)
-                    && !keys.contains(&key)
+                    && !keys.iter().any(|(p, k, _)| *p == paper && k == &key)
                 {
                     if keys.len() >= 10 {
                         return None;
                     }
-                    keys.push(key);
+                    keys.push((paper, key, id));
                 }
             }
         }
     }
-    for key in keys {
-        let peers = rows(all, &key)?;
+    for (paper, key, anchor) in keys {
+        let source = all
+            .chunk_by(|a, b| a.row.paper_id == b.row.paper_id)
+            .find(|group| group.first().is_some_and(|s| s.row.paper_id == paper))?;
+        let peers = rows(source, &key)?;
         if peers.is_empty() {
-            for id in linked_grid(all, &key)? {
-                include(id)?;
+            for id in linked_grid(source, &key)? {
+                include(anchor, id)?;
             }
         }
         for row in peers {
             for part in row.parts {
-                include(part.id)?;
+                include(anchor, part.id)?;
             }
         }
     }
-    if ids == proposal.proof {
+    if added.is_empty() {
         return Some(proposal);
+    }
+    // Reattach each peer to the claim that cited its anchor. Original IDs
+    // were already validated, and propose validates the augmented set again.
+    let mut claim = proposal.claim;
+    if claim.contains("[S")
+        || (claim.contains('[') && all.first()?.row.paper_id != all.last()?.row.paper_id)
+    {
+        let mut expanded = String::new();
+        for part in claim.split_inclusive(']') {
+            expanded.push_str(part);
+            if let Some((_, markers)) = part.strip_suffix(']').and_then(|p| p.rsplit_once('[')) {
+                for token in markers.split(',').map(str::trim) {
+                    let id = token.trim_start_matches('S').parse::<usize>().ok()?;
+                    for &(_, extra) in added.iter().filter(|(anchor, _)| *anchor == id) {
+                        expanded.push_str(&format!(" [S{extra}]"));
+                    }
+                }
+            }
+        }
+        claim = expanded;
     }
     let cited = ids
         .iter()
@@ -216,7 +396,7 @@ pub(super) fn complete<'a>(
     propose(
         &Decision {
             action: "answer".into(),
-            value: proposal.claim,
+            value: claim,
             ids,
         },
         &cited,

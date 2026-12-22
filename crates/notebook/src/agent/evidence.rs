@@ -587,6 +587,63 @@ mod tests {
     use domain::ids::{PaperId, PassageId};
 
     #[test]
+    fn review_compares_only_complete_source_local_tables() -> Result<(), &'static str> {
+        let source = include_str!("../../../../fixtures/grounding/agentic/sources/metrics.md")
+            .replace("\r\n", "\n");
+        let other = source
+            .replace("Validation", "Testing")
+            .replace("Cedar", "Maple");
+        let rows = [&source, &other]
+            .into_iter()
+            .flat_map(|s| s.trim().split("\n\n"))
+            .enumerate()
+            .map(|(i, text)| RetrievedPassage {
+                passage_id: PassageId::new(i as i64 + 1),
+                paper_id: PaperId::new(i as i64 / 2 + 1),
+                paper_title: format!("Paper {}", i / 2 + 1),
+                year: None,
+                page_start: 1,
+                page_end: 1,
+                section: None,
+                text: text.into(),
+                char_start: 0,
+                char_end: text.len() as i64,
+                score: 1.,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            })
+            .collect::<Vec<_>>();
+        let mut all = excerpts(&rows);
+        group_rows(&mut all);
+        let visible = initial(&all, &[]);
+        let check = |value: &str, ids: Vec<usize>| {
+            let p = propose(
+                &Decision {
+                    action: "answer".into(),
+                    value: value.into(),
+                    ids,
+                },
+                &visible,
+            )
+            .ok()?;
+            super::super::table::complete(
+                "Compare both papers",
+                p,
+                &all,
+                false,
+                &mut json!({"evidence":[]}),
+            )
+        };
+        assert!(check("Cedar wins", vec![1]).is_none());
+        let result =
+            check("Cedar [S1].\nMaple [S3].", vec![1, 3]).ok_or("missing paired answer")?;
+        assert_eq!(result.proof, vec![1, 3, 2, 4]);
+        assert_eq!(result.answer.text, "Cedar [S1] [S3].\n\nMaple [S2] [S4].");
+        Ok(())
+    }
+
+    #[test]
     fn grouped_excerpt_ids_are_not_displayed_as_article_numbers() {
         for claim in [
             "First [170, 232]. Second [10].",
