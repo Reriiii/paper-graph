@@ -122,6 +122,27 @@ async fn caption_lookup_requires_one_printed_caption() -> Result<(), Box<dyn Err
 }
 
 #[tokio::test]
+async fn a_caption_cut_mid_sentence_needs_its_continuation() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(
+                json!({"action":"answer","ids":[1,2],"value":"Spatial grid used for Cedar."}),
+            )
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (_, citations) = interactive(
+        reader.clone(),
+        "Figure 9: Spatial grid used for\n\nCedar.",
+        "What is the caption of Figure 9?",
+    )
+    .await?;
+    assert_eq!(reader.requests().len(), 2);
+    assert_eq!(citations.len(), 2);
+    assert_eq!(citations[1].quote, "Cedar.");
+    Ok(())
+}
+
+#[tokio::test]
 async fn labelled_row_is_one_unit_for_reader_review_and_citations() -> Result<(), Box<dyn Error>> {
     let source = format!(
         "Table 4: Accuracy\nDataset: {} | Fir: 89 | Ash: 81",

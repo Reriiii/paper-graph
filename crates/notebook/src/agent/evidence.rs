@@ -189,6 +189,8 @@ pub(super) fn lookup_caption(key: &str, all: &[Excerpt<'_>]) -> Option<Validated
     };
     if line != item.row.text.trim()
         || line != item.text
+        // PDF layout can leave the rest of a sentence in the next passage.
+        || !line.ends_with(['.', '!', '?', '。'])
         || line.contains(['[', ']', '`'])
         || !line.split_whitespace().skip(2).any(has_claim)
     {
