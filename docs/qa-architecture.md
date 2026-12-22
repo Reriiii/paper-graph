@@ -1,7 +1,8 @@
 # Decision 001 · Grounded answers in Paper Graph
 
-**Status** Accepted as the design target for new grounded QA work. Deployment is
-conditional on the checks below. The current app still runs its existing code.
+**Status** Partially implemented in [Paper Graph v0.4.0](paper-graph-core.svg).
+The interactive flow below records what ships. The later design and evaluation
+criteria also cover work that remains experimental.
 See the [paired study](../specs/021-verified-evidence/architecture-review.md)
 for the decision evidence and ceilings on reusing saved answers.
 
@@ -15,7 +16,12 @@ The [041 regression report](../specs/041-recover-pdf-evidence/results.vi.md)
 describes how chat uses positioned table cells and calibrated vector series before
 calling a visual reader. Existing PDFs need reprocessing to gain those passages.
 
-## Interactive chat on branch 043
+## Interactive chat in v0.4.0
+
+The [system diagram](paper-graph-core.svg) connects the PDF worker, storage
+and chat. The [025–029 experiments](../specs/029-evidence-diagnostics/results.md)
+use a separate evaluation policy. Their extra review loops run only when an
+experiment requests them.
 
 ```mermaid
 flowchart TD
@@ -61,7 +67,9 @@ It still validates citations and checks the source snapshot before saving.
 The optional image verifier prefers loopback. In NVIDIA mode, configuring
 `KAGGLE_VISION_URL`, `KAGGLE_VISION_MODEL` and `KAGGLE_INFERENCE_KEY`
 permits sending an image or page and the question to that HTTPS endpoint.
-Text routes alone cannot enable this. See [042 measurements](../specs/042-intelligent-document-rag/results.vi.md).
+With neither verifier configured, NVIDIA Super can inspect images only when
+the server explicitly enables `PAPER_GRAPH_NVIDIA_VISION=1`. See
+[model configuration](configuration.md) and [042 measurements](../specs/042-intelligent-document-rag/results.vi.md).
 
 For supported teacher and student questions, the local resolver checks the named
 table, explicit role statements and each comparable column. A tie or conflicting
