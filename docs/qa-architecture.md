@@ -7,10 +7,10 @@ for the decision evidence and ceilings on reusing saved answers.
 
 The [interactive QA proposal in Vietnamese](qa-pipeline.vi.md) applies this
 decision to v0.3.0 traces and proposes controlled latency and quality checks.
-See [039 measurements](../specs/039-unify-chat-evidence/results.vi.md) for
-the implemented subset and remaining gaps.
+See [039 measurements](../specs/039-unify-chat-evidence/results.vi.md) and
+[040 results](../specs/040-route-chat-evidence/results.vi.md) for the implemented subset and remaining gaps.
 
-## Interactive chat on branch 039
+## Interactive chat on branch 040
 
 ```mermaid
 flowchart TD
@@ -18,22 +18,34 @@ flowchart TD
     B --> C[Shared document checks]
     C -->|Verified document result or refusal| Z[Recheck sources and save]
     C -->|Standard chat| D[Standard retrieval and validation]
-    C -->|NVIDIA chat| E{Recognized comparison in one complete paper?}
+    C -->|NVIDIA chat| E{Supported comparison or exact caption in one complete paper?}
     D --> Z
-    E -->|Yes| F[Check whole rows locally and cite bounded excerpts]
+    E -->|Conclusive| F[Check rows or standalone caption locally]
     F --> Z
-    E -->|No| G[Hybrid retrieval with optional graph assistance]
-    G --> H[Reader]
-    H -->|One recovery when useful| I[Open nearby excerpts or search the selected papers]
-    I --> H
-    H --> J[Verify candidate and review]
-    J -->|Revise if a read remains| H
-    J --> Z
+    E -->|Otherwise| G[Hybrid retrieval with optional graph assistance]
+    G --> R{One direct fact in a complete paper?}
+    R -->|Yes| H[Focused reader up to 12 excerpts]
+    R -->|No| K[Full reader up to 32 excerpts]
+    H --> P{Reader result}
+    K --> P
+    P -->|Abstain| Z
+    P -->|Open or grep on first read| I[Search authorized snapshot for new evidence]
+    I -->|Found| K
+    I -->|Missing| N[Withhold answer]
+    P -->|Claim| J[Check citations and calculation then review]
+    J -->|First review requests a literal| I
+    J -->|One correction available| K
+    J -->|Approved| Z
+    J -->|Rejected without recovery| N
+    N --> Z
 ```
 
 Shared checks cover specific collection, chart, count, boxed URL and image
 queries. The optional image verifier uses loopback. The local comparison path
-can also abstain. Explicit agent evaluations keep their separate policy.
+can also abstain. The interactive reader and reviewer share at most one recovery.
+Labelled table rows stay together across prompt trimming and citation validation.
+Figure and chart captions identify text only. Every generated claim requires
+review. Explicit agent evaluations keep their separate policy.
 
 ## Decision
 
