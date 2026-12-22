@@ -8,6 +8,7 @@ use pdf_oxide::{
 };
 
 use super::{BlockKind, TextBlock};
+mod numeric;
 
 const MAX_ROWS: usize = 48;
 const MAX_COLUMNS: usize = 16;
@@ -72,6 +73,15 @@ pub(crate) fn page_table_rows(
                 .flat_map(|bounds| positioned_count_rows(&spans, bounds))
                 .take(MAX_ROWS),
         );
+        if rows.is_empty() {
+            rows.extend(
+                captions
+                    .iter()
+                    .take(16)
+                    .flat_map(|caption| numeric::rows(&spans, &caption.text))
+                    .take(MAX_ROWS),
+            );
+        }
     }
     if std::env::var_os("PG_LAYOUT_COUNTS").is_some() {
         use std::io::Write;
