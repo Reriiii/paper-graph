@@ -134,6 +134,24 @@ async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes(
 }
 
 #[tokio::test]
+async fn auto_resolves_a_caption_before_testing_models() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(StubLanguageModel::new())
+        .build()?;
+    let (topic, paper) = seed_papers(&app, ["Other", "Figure 3: Solar flare activity."]).await?;
+    let output=events(&app,json!({"topic_id":topic,"question":"What is the caption of Figure 3?",
+        "scope_paper_ids":[paper],"model":"auto","retrieval":{"embedding":"auto","reranker":"auto","passages":5}})).await?;
+    assert!(app.stub_model.requests().is_empty(), "{output:?}");
+    assert!(
+        matches!(output.last(),Some(AnswerEvent::Completed{outcome:Outcome::Answered,citations,..}) if citations.len()==1),
+        "{output:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> TestResult {
     use domain::settings::{ChatModel, NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;
@@ -161,6 +179,7 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
         ),
         "{output:?}"
     );
+    assert!(output.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::CheckingModels)));
     let calls = app.stub_model.requests();
     let groq = ChatModel::Groq.id();
     assert_eq!(

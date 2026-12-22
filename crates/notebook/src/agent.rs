@@ -61,16 +61,24 @@ pub(crate) async fn pdf_comparison(
     scope: &[PaperId],
     question: &str,
 ) -> Result<Option<ValidatedAnswer>, AppError> {
-    let lower = question.to_ascii_lowercase();
+    let lower = question.to_lowercase();
+    let explicit = comparison::parse(&lower);
+    let caption = evidence::caption_request(question);
     let panels = panels::request(&lower);
     let group = comparison::group(&lower);
-    if panels.is_none() && group.is_none() {
+    if panels.is_none() && group.is_none() && explicit.is_none() && caption.is_none() {
         return Ok(None);
     }
     let Some(body) = retriever.ordered_body(topic, scope).await? else {
         return Ok(None);
     };
     let excerpts = evidence::excerpts(&body);
+    if let Some((ask, choices)) = explicit {
+        return Ok(Some(comparison::compare(ask, choices, &excerpts)));
+    }
+    if let Some(key) = caption {
+        return Ok(evidence::lookup_caption(&key, &excerpts));
+    }
     Ok(group
         .map(|g| comparison::compare_group(g, &excerpts))
         .or_else(|| panels::compare(panels?, &excerpts)))
@@ -320,30 +328,6 @@ impl AskService {
             self.embedder.clone(),
             RetrievalConfig::from(self.settings.as_ref()),
         );
-        // A complete local comparison uses the whole authorized paper. Ranking
-        // cannot add evidence and would send an unnecessary remote query.
-        let lower = question.to_ascii_lowercase();
-        if interactive
-            && let [paper] = scope
-            && let Some((ask, choices)) = comparison::parse(&lower)
-            && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
-        {
-            on_stage(AnswerStage::Calculating);
-            return Ok(comparison::compare(
-                ask,
-                choices,
-                &evidence::excerpts(&body),
-            ));
-        }
-        if interactive
-            && let [paper] = scope
-            && let Some(key) = evidence::caption_request(question)
-            && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
-            && let Some(answer) = evidence::lookup_caption(&key, &evidence::excerpts(&body))
-        {
-            on_stage(AnswerStage::Opening);
-            return Ok(answer);
-        }
         let hits = match retriever
             .retrieve_mode(
                 topic,

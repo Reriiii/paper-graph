@@ -295,6 +295,8 @@ pub fn image_region_order(quote: &str) -> Option<usize> {
 /// Current work on an answer, without any unverified content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnswerStage {
+    /// Resolve automatic model choices only after local evidence checks.
+    CheckingModels,
     /// Looking for relevant passages in the authorized scope.
     Searching,
     /// Number of passages returned by the initial search.

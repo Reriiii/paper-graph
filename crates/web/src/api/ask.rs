@@ -116,7 +116,7 @@ pub async fn ask(
                 checks: app.model_checks.clone(),
             });
         }
-        if let Some(mut choice) = retrieval {
+        if let Some(choice) = retrieval {
             let settings = Arc::make_mut(&mut service.settings);
             if !settings.models.is_nvidia()
                 || (!ChatRetrieval::DEPTHS.contains(&choice.passages)
@@ -135,34 +135,15 @@ pub async fn ask(
                     "Configure the Cohere API key or choose another reranker.",
                 ));
             }
-            if choice.embedding == ChatEmbedding::Auto {
-                let ids = if let Some(id) = conversation_id {
-                    let saved = ConversationRepo::new(app.db.clone()).get(id).await?;
-                    if saved.summary.topic_id != topic_id {
-                        return Err(AppError::not_found("conversation"));
-                    }
-                    saved.scope_paper_ids
-                } else {
-                    scope_paper_ids.clone().unwrap_or_default()
-                };
-                choice.embedding = probes::embedding(&app, topic_id, &ids).await?;
-            }
-            if choice.reranker == ChatReranker::Auto {
-                choice.reranker = if choice.embedding == ChatEmbedding::Keyword {
-                    ChatReranker::Off
-                } else {
-                    probes::ranking(&app).await
-                };
-            }
             settings.retrieval.chat = Some(choice);
         }
+        let auto_reader = service.settings.models.is_nvidia() && model.as_deref() == Some("auto");
         if let Some(model) = model {
             let hosted = ChatModel::from_id(&model);
             let openai = ASK_MODELS.iter().any(|option| option.id == model);
             let settings = Arc::make_mut(&mut service.settings);
             match (settings.models.provider, hosted) {
                 (ModelProvider::Nvidia, None) if model == "auto" => {
-                    settings.retrieval.reader = Some(probes::reader(&app).await?);
                     service.key_configured = true;
                 }
                 (ModelProvider::Nvidia, Some(choice)) => {
@@ -182,6 +163,31 @@ pub async fn ask(
                 }
             }
         }
+        let automatic = auto_reader
+            || retrieval.is_some_and(|c| {
+                c.embedding == ChatEmbedding::Auto || c.reranker == ChatReranker::Auto
+            });
+        let select: notebook::ask::AutoSelection = Box::new(move |ids, mut settings| {
+            Box::pin(async move {
+                let selected = Arc::make_mut(&mut settings);
+                if let Some(choice) = selected.retrieval.chat.as_mut() {
+                    if choice.embedding == ChatEmbedding::Auto {
+                        choice.embedding = probes::embedding(&app, topic_id, &ids).await?;
+                    }
+                    if choice.reranker == ChatReranker::Auto {
+                        choice.reranker = if choice.embedding == ChatEmbedding::Keyword {
+                            ChatReranker::Off
+                        } else {
+                            probes::ranking(&app).await
+                        };
+                    }
+                }
+                if auto_reader {
+                    selected.retrieval.reader = Some(probes::reader(&app).await?);
+                }
+                Ok(settings)
+            })
+        });
         if let Some(pair) = graph_pair {
             if conversation_id.is_some()
                 || pair[0] == pair[1]
@@ -193,7 +199,22 @@ pub async fn ask(
                     "Choose two papers for a new graph conversation.",
                 ));
             }
+            if automatic {
+                service.settings = select(pair.to_vec(), service.settings).await?;
+            }
             return service.run_graph_pair(topic_id, pair, question, &tx).await;
+        }
+        if automatic {
+            return service
+                .run_auto(
+                    topic_id,
+                    conversation_id,
+                    question,
+                    scope_paper_ids.unwrap_or_default(),
+                    select,
+                    &tx,
+                )
+                .await;
         }
         service
             .run(

@@ -50,8 +50,17 @@ pub struct AskService {
     pub image_verifier: Option<Arc<dyn ImageVerifier>>,
 }
 
+/// A single, lazy selection within the authorized scope and turn deadline.
+pub type AutoSelection = Box<
+    dyn FnOnce(
+            Vec<PaperId>,
+            Arc<Settings>,
+        ) -> futures::future::BoxFuture<'static, Result<Arc<Settings>, AppError>>
+        + Send,
+>;
+
 enum TurnScope {
-    Regular(Vec<PaperId>),
+    Regular(Vec<PaperId>, Option<AutoSelection>),
     GraphPair([PaperId; 2]),
     Agent(Vec<PaperId>, crate::agent::AgentOptions),
 }
@@ -423,8 +432,33 @@ impl AskService {
             topic,
             conversation,
             question,
-            TurnScope::Regular(scope),
+            TurnScope::Regular(scope, None),
             purpose,
+            TurnOutput {
+                tx,
+                trace: None,
+                activity: None,
+            },
+        )
+        .await
+    }
+
+    /// Resolve automatic model preferences only for questions that require remote work.
+    pub async fn run_auto(
+        &self,
+        topic: TopicId,
+        conversation: Option<ConversationId>,
+        question: String,
+        scope: Vec<PaperId>,
+        select: AutoSelection,
+        tx: &Sender<AnswerEvent>,
+    ) -> Result<(), AppError> {
+        self.run_turn(
+            topic,
+            conversation,
+            question,
+            TurnScope::Regular(scope, Some(select)),
+            None,
             TurnOutput {
                 tx,
                 trace: None,
@@ -496,7 +530,7 @@ impl AskService {
             topic,
             None,
             question,
-            TurnScope::Regular(vec![paper]),
+            TurnScope::Regular(vec![paper], None),
             None,
             TurnOutput {
                 tx,
@@ -545,7 +579,10 @@ impl AskService {
 
     async fn check_chat_index(&self, topic: TopicId, scope: &[PaperId]) -> Result<(), AppError> {
         if let Some(choice) = self.settings.retrieval.chat
-            && choice.embedding != domain::settings::ChatEmbedding::Keyword
+            && !matches!(
+                choice.embedding,
+                domain::settings::ChatEmbedding::Keyword | domain::settings::ChatEmbedding::Auto
+            )
             && Some(choice.embedding.id()) != self.settings.models.local_vector_model()
             && PassageRepo::new(self.db.clone())
                 .missing_model_count(topic, scope, choice.embedding.id())
@@ -565,10 +602,11 @@ impl AskService {
         topic: TopicId,
         conversation: Option<ConversationId>,
         question: String,
-        turn_scope: TurnScope,
+        mut turn_scope: TurnScope,
         purpose: Option<&'static str>,
         mut output: TurnOutput<'_>,
     ) -> Result<(), AppError> {
+        let started = std::time::Instant::now();
         let tx = output.tx;
         let question = question.trim();
         if question.is_empty() || question.chars().count() > 8000 {
@@ -581,6 +619,10 @@ impl AskService {
         let repo = ConversationRepo::new(self.db.clone());
         let mut history = Vec::new();
         let mut agent = None;
+        let select = match &mut turn_scope {
+            TurnScope::Regular(_, select) => select.take(),
+            _ => None,
+        };
         let (conversation_id, scope) = match (turn_scope, conversation) {
             (TurnScope::Agent(scope, options), _) => {
                 agent = Some(options);
@@ -596,7 +638,7 @@ impl AskService {
                     .await?;
                 (id, pair.to_vec())
             }
-            (TurnScope::Regular(scope), Some(id)) => {
+            (TurnScope::Regular(scope, _), Some(id)) => {
                 let saved = repo.get(id).await?;
                 if saved.summary.topic_id != topic {
                     return Err(AppError::not_found("conversation"));
@@ -618,7 +660,7 @@ impl AskService {
                 history.extend(saved.messages.into_iter().skip(skip));
                 (id, saved.scope_paper_ids)
             }
-            (TurnScope::Regular(scope), None) => {
+            (TurnScope::Regular(scope, _), None) => {
                 self.check_chat_index(topic, &scope).await?;
                 let id = repo
                     .create(topic, scope.clone(), question.chars().take(90).collect())
@@ -627,12 +669,12 @@ impl AskService {
             }
         };
         if agent.is_none() && purpose.is_none() && output.trace.is_none() {
-            output.activity = Some((std::time::Instant::now(), Vec::new()));
+            output.activity = Some((started, Vec::new()));
         }
         let interactive = agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none();
         if interactive {
             agent = Some(crate::agent::AgentOptions {
-                deadline: std::time::Instant::now() + std::time::Duration::from_secs(300),
+                deadline: started + std::time::Duration::from_secs(300),
                 reviewer: self
                     .settings
                     .retrieval
@@ -673,6 +715,8 @@ impl AskService {
             || std::time::Instant::now() + std::time::Duration::from_secs(300),
             |options| options.deadline,
         );
+        let mut resolved = self.clone();
+        let mut local = select.is_some();
         let work = async {
             if interactive && ambiguous_split(question) {
                 let mut clarification = ValidatedAnswer::not_found();
@@ -688,13 +732,22 @@ impl AskService {
             {
                 return Ok(answer);
             }
+            if let Some(select) = select {
+                local = false;
+                output.progress(AnswerStage::CheckingModels);
+                resolved.settings = select(scope.clone(), self.settings.clone()).await?;
+                resolved.check_chat_index(topic, &scope).await?;
+                output.progress(AnswerStage::Searching);
+            }
             if let Some(options) = agent {
-                self.investigate(topic, &scope, &query, &options, interactive, |stage| {
-                    output.progress(stage);
-                })
-                .await
+                resolved
+                    .investigate(topic, &scope, &query, &options, interactive, |stage| {
+                        output.progress(stage);
+                    })
+                    .await
             } else {
-                self.answer(topic, &scope, question, history, purpose, &mut output)
+                resolved
+                    .answer(topic, &scope, question, history, purpose, &mut output)
                     .await
             }
         };
@@ -705,8 +758,12 @@ impl AskService {
             answer = work => answer,
         };
         let activity = output.activity.take().map(|(start, steps)| AnswerActivity {
-            retrieval: self.settings.chat_retrieval(),
-            model: self.settings.reader().to_owned(),
+            retrieval: resolved.settings.chat_retrieval(),
+            model: if local {
+                "Document evidence".into()
+            } else {
+                resolved.settings.reader().to_owned()
+            },
             steps,
             elapsed_ms: start.elapsed().as_millis() as u64,
         });

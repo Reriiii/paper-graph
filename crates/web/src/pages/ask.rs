@@ -1190,6 +1190,7 @@ mod tests {
 
 fn stage_label(stage: AnswerStage) -> String {
     match stage {
+        AnswerStage::CheckingModels => "Checking available models",
         AnswerStage::Searching => "Finding passages",
         AnswerStage::Matched(0) => "No initial matches",
         AnswerStage::Matched(1) => "Found 1 passage",
