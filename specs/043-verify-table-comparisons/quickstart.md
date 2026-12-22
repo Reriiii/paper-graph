@@ -1,0 +1,1 @@
+Run cargo test -p notebook --test grounding and cargo xtask check. Build with cargo leptos build. Replay 042 public questions through Playwright CLI in an isolated workspace. Confirm answer, group, scores, selected paper, quote resolution and provider calls.

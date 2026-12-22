@@ -1,0 +1,1 @@
+POST /api/ask keeps existing inputs, stages and outcome types. A local winner has complete citations. A generated comparative claim includes the same proof in review and saved citations, with a maximum of ten excerpts. An incomplete comparison can return not_found.

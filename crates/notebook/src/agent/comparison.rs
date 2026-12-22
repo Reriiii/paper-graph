@@ -6,7 +6,7 @@ use super::{
 };
 
 // A common scale allows exact ordering without rounding or accepting NaN.
-fn decimal(s: &str) -> Option<u128> {
+pub(super) fn decimal(s: &str) -> Option<u128> {
     let (whole, frac) = match s.split_once('.') {
         Some((_, "")) => return None,
         Some(parts) => parts,
@@ -40,7 +40,7 @@ fn cells<'a>(mut words: &'a [&str], count: usize) -> Option<(Vec<u128>, &'a [&'a
     Some((values, words))
 }
 
-fn metric(caption: &str) -> Option<(&str, bool)> {
+pub(super) fn metric(caption: &str) -> Option<(&str, bool)> {
     let mut metrics = caption
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter_map(|m| match m {

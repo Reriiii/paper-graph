@@ -17,7 +17,7 @@ pub(super) struct Excerpt<'a> {
     pub(super) row: &'a RetrievedPassage,
     pub(super) text: &'a str,
     // First excerpt ID of a labelled row, never a database identifier.
-    row_id: Option<usize>,
+    pub(super) row_id: Option<usize>,
 }
 
 impl Excerpt<'_> {

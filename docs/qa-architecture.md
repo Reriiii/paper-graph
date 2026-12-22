@@ -15,7 +15,7 @@ The [041 regression report](../specs/041-recover-pdf-evidence/results.vi.md)
 describes how chat uses positioned table cells and calibrated vector series before
 calling a visual reader. Existing PDFs need reprocessing to gain those passages.
 
-## Interactive chat on branch 042
+## Interactive chat on branch 043
 
 ```mermaid
 flowchart TD
@@ -40,7 +40,9 @@ flowchart TD
     P -->|Open or grep on first read| I[Search authorized snapshot for new evidence]
     I -->|Found| K
     I -->|Missing| N[Withhold answer]
-    P -->|Claim| J[Check citations and calculation then review]
+    P -->|Claim| Q[Check reader IDs and calculation]
+    Q -->|Complete proof fits| J[Review claim with cited peers and linked evidence]
+    Q -->|Incompatible rows or proof over ten excerpts| N
     J -->|First review requests a literal| I
     J -->|One correction available| K
     J -->|Approved| Z
@@ -60,6 +62,14 @@ The optional image verifier prefers loopback. In NVIDIA mode, configuring
 `KAGGLE_VISION_URL`, `KAGGLE_VISION_MODEL` and `KAGGLE_INFERENCE_KEY`
 permits sending an image or page and the question to that HTTPS endpoint.
 Text routes alone cannot enable this. See [042 measurements](../specs/042-intelligent-document-rag/results.vi.md).
+
+For supported teacher and student questions, the local resolver checks the named
+table, explicit role statements and each comparable column. A tie or conflicting
+winner blocks a local answer. For generated comparisons, the server first checks
+reader IDs against its visible excerpts. It then includes compatible peer rows,
+or nearby printed evidence for a referenced table, before review and saving.
+Adjacent excerpts can restore the beginning of a split quoted list. Unstructured
+numbers still require review. See the [043 regression report](../specs/043-verify-table-comparisons/results.vi.md).
 
 Labelled table rows stay together across prompt trimming and citation validation.
 Figure and chart captions identify text only. Every generated claim requires
