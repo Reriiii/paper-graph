@@ -63,23 +63,30 @@ For cost estimates, add each active model ID as a quoted key under `[prices]` wi
 
 ### Retrieval in Chat
 
-With the NVIDIA provider, open **Retrieval** beside the answer model. Choices stay with this conversation in this browser tab. **Reset to workspace defaults** restores the settings used by new chats. Neither action changes ingestion, library search or other chats.
+In an NVIDIA workspace the **Reader** button starts on **Auto**. Open **Retrieval** for the other roles. The reader is remembered per topic in this tab, and retrieval choices follow each conversation. **Reset chat to Auto** restores automatic routing and the default passage count. OpenAI and local workspaces keep their own models.
 
-| Control | Choices | What leaves the workspace |
+**Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto checks before a turn and does not replay failed answers on another service.
+
+| Role | Auto order | What the provider receives |
 |---|---|---|
-| Embedding | NVIDIA Nemotron 3.5 Embed 8B or Cloudflare BGE-M3 | The query goes to the embedding provider. Preparing its index also sends the missing passages. |
-| Reranking | NVIDIA Nemotron 3.5 Rerank 8B, Cohere Rerank v5.0 Pro or off | The reranker receives the query and candidate text. Off keeps the fused keyword and vector order. |
-| Passages per search | 5, 10, 20 or the configured default | Limits the initial results passed to the reader. The reader may request additional evidence. |
-| Reviewer | Same as reader, Nemotron 3.5 Super or Nemotron 3 Ultra | Checks proposed answers against evidence on NVIDIA. Review stays enabled. |
-| Synthesis | Same choices as Reviewer | If reading stalls, the selected NVIDIA model gets the question and collected evidence to draft an answer for review. |
+| Reader | NVIDIA Super or Ultra, Groq GPT-OSS 120B, OpenRouter GPT-OSS 120B, Kaggle Qwen3 8B | Question and evidence |
+| Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review, or question and evidence if reading stalls |
+| Embedding | NVIDIA Embed 8B, Cloudflare BGE-M3, Cloudflare BGE Large EN, Kaggle Qwen3 Embedding, then keyword search | Query for an existing index. Only explicit preparation sends missing passages |
+| Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Kaggle BGE, then off | Query and candidates. Cohere remains a manual option |
 
-Choose the reader beside Send. **Same as reader** follows that selection on each turn. A separate choice stays fixed for the conversation in this tab. **Activity** records the requested roles and shows when synthesis ran. Utility tasks such as graph descriptions follow workspace settings. Local vision and the Groq benchmark adapter are outside this NVIDIA chat workflow.
+Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
 
-**Check models** makes a small live request per configured model with fixed sample text and a 20-second deadline per model. It tests structured generation, query embedding and reranking, and may use credits. Opening Retrieval alone sends no test requests. **Active** means the last sample returned usable output. It does not guarantee future availability or readiness of a document index. **Degraded** means the provider reported a deployment problem. Recheck after a failure or select a different model. A check never changes model selections.
+A ready index must cover every selected source. Without one, Auto uses keyword search and skips automatic reranking. A pinned reranker can still score keyword results. Choosing an embedding manually shows the missing count in that menu. **Don’t show this again** hides the cost reminder in this browser across topics and sessions when local storage is available. Preparing still requires a click. Back up the workspace before upgrading. Schema 6 copies existing named vectors to support the additional index.
 
-Cloudflare requires a signed-in `cf` CLI on the server. Cohere requires `COHERE_API_KEY`. The answer and review still use NVIDIA. Provider calls may use credits.
+Set `GROQ_API_KEY` or `OPENROUTER_API_KEY` on the server for GPT-OSS. Cloudflare uses a signed-in `cf` CLI. Cohere requires `COHERE_API_KEY`. Configure prices to reflect your plan. The default GPT-OSS estimate is $0.15 input and $0.60 output per million tokens. Unpriced calls can consume provider credits even when recorded cost is zero.
 
-When switching embeddings, check the missing passage count and narrow the selected sources if needed. **Prepare index** fills only missing vectors for those sources. Reopen Retrieval to switch back at any time. Both indexes stay available. Each reply's **Activity** records the requested models and limit. Check the steps for degraded retrieval if a provider failed.
+Kaggle CLI login does not start an inference service. For a trusted deployment, set a separate `KAGGLE_INFERENCE_KEY` bearer token and the full HTTPS URLs for the supported routes. Keep credentials out of URLs. Restart the server after changes.
+
+- `KAGGLE_CHAT_URL` accepts OpenAI Chat Completions with JSON schema and usage counts for `Qwen/Qwen3-8B`.
+- `KAGGLE_EMBED_URL` accepts OpenAI embeddings for `Qwen/Qwen3-Embedding-0.6B` with 512 dimensions.
+- `KAGGLE_RERANK_URL` accepts `model`, `query` and `documents` for `BAAI/bge-reranker-base` and returns indexed scores.
+
+**PDF text & OCR** applies to future extractions across the workspace. Auto uses local PP-OCRv4 on sparse pages when installed. The panel checks build support and file presence. **Native PDF text only** persists `ingest.ocr_disabled = true` without removing configured checkpoints or reprocessing sources.
 
 ### Cloudflare BGE-M3 and Cohere Rerank
 
@@ -92,13 +99,13 @@ nvidia_model = "super"
 bge_cohere = true
 ```
 
-At startup and import, the app sends missing passage text to Cloudflare through the signed-in CLI. Hybrid search and chat send the query to Cloudflare and the query with scoped candidates to Cohere. NVIDIA handles generation and review. Keyword search stays local. OpenAI and llama.cpp ignore this option.
+At startup and import, the app sends missing passage text to Cloudflare through the signed-in CLI. Workspace hybrid search sends the query to Cloudflare and the query with scoped candidates to Cohere. For this pair in chat, pin BGE-M3 and Cohere under Retrieval. Auto follows the priority order above. Workspace keyword search stays local. OpenAI and llama.cpp ignore this option.
 
 Cloudflare supplies 1,024-dimensional vectors. The app combines semantic and keyword results before Cohere ranks the candidates with `rerank-v5.0-pro`. A failed query embedding leaves keyword matches available. A failed rerank preserves their fused order. Verify access with a hybrid search after indexing. The NVIDIA catalog check cannot verify the other two services.
 
 The app checks the shared budget before requests. Retrieval calls record zero tokens, so the spending estimate and limit do not cover Cloudflare and Cohere charges. Check usage with those providers.
 
-Set `bge_cohere = false` and restart to resume the previous NVIDIA index. Existing vectors remain separate. Back up the workspace before upgrading if you need to reopen it with an older binary. Schema version 4 requires an updated binary even with this option off.
+Set `bge_cohere = false` and restart to resume the previous NVIDIA index. Existing vectors remain separate. Keep a backup from before the upgrade if you need to reopen the workspace with an older binary.
 
 ### OpenAI
 
