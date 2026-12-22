@@ -148,6 +148,10 @@ async fn named_group_uses_membership_and_a_complete_row() -> Result<(), Box<dyn 
     let source = "We compared coastal baselines (Elm, Ash, Fir) to all other methods.\n\nTable 2: Test MSE\nMethod: Sand Bay | Elm: 9.1 | Ash: 2.3 | Fir: 3.1 | AshXL: 0.1";
     for (text, valid) in [
         (source.to_owned(), true),
+        (
+            format!("{}{source}", "Unrelated context. ".repeat(22)),
+            true,
+        ),
         (source.replace("3.1", "2.3"), false),
         (source.replace("Fir:", "Oak:"), false),
         (source.replace("MSE", "MSE and F1"), false),

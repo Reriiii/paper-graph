@@ -301,6 +301,18 @@ pub(super) fn prefer_caption<'a>(
         .collect::<Vec<_>>();
     nearby.reverse();
     nearby.push(anchor);
+    // Derived rows are appended after the page body, far from the printed caption.
+    let label = caption(anchor.text)?;
+    nearby.extend(
+        all.iter()
+            .filter(|s| {
+                s.row_id == Some(s.id)
+                    && s.row.paper_id == anchor.row.paper_id
+                    && s.row.page_start == anchor.row.page_start
+                    && caption(&s.row.text).as_ref() == Some(&label)
+            })
+            .take(16),
+    );
     nearby.extend(all[index + 1..].iter().take(6).take_while(same_region));
     if question
         .split_whitespace()
@@ -662,6 +674,14 @@ mod tests {
         let tail = [&entries[1]];
         assert!(window(&entries, &tail, 1).is_empty());
         assert_eq!(window(&entries, &tail, 2)[0].id, 1);
+        let mut distant = rows.clone();
+        table.passage_id = PassageId::new(17);
+        distant.push(table);
+        let mut all = excerpts(&distant);
+        group_rows(&mut all);
+        let mut selection = initial(&all, &distant[..1]);
+        prefer_caption("Show Table 2", &all, &mut selection);
+        assert!(selection.iter().any(|s| s.row_id.is_some()));
         assert_eq!(
             caption_request("Chú thích của Hình 2 là gì?").as_deref(),
             Some("figure 2")

@@ -260,12 +260,21 @@ pub(super) fn group(lower: &str) -> Option<Group<'_>> {
         return None;
     }
     let (scope, dataset) = ask
-        .strip_prefix("among ")?
-        .split_once(", which performs best on ")?;
+        .strip_prefix("among ")
+        .and_then(|s| s.split_once(", which performs best on "))
+        .or_else(|| {
+            ask.strip_prefix("which of the ")?
+                .split_once(" performs best on ")
+        })?;
     let (names, table) = scope.split_once(" in table ")?;
     let (n, label) = names.split_once(' ')?;
     let count = number(n)?;
-    if !(2..=10).contains(&count) || !label.ends_with(" baselines") || dataset.is_empty() {
+    if !(2..=10).contains(&count)
+        || ![" baselines", " models", " methods"]
+            .iter()
+            .any(|s| label.ends_with(s))
+        || dataset.is_empty()
+    {
         return None;
     }
     let key = format!("table {}", number(table)?);
@@ -295,8 +304,8 @@ pub(super) fn compare_group(query: Group<'_>, all: &[Excerpt<'_>]) -> ValidatedA
                 {
                     continue;
                 }
-                let (names, _) = text.get(offset + needle.len()..)?.split_once(')')?;
-                let names = names
+                let (list, _) = text.get(offset + needle.len()..)?.split_once(')')?;
+                let names = list
                     .split(',')
                     .map(|s| s.trim().trim_start_matches("and "))
                     .collect::<Vec<_>>();
@@ -313,7 +322,20 @@ pub(super) fn compare_group(query: Group<'_>, all: &[Excerpt<'_>]) -> ValidatedA
                 {
                     return None;
                 }
-                definition = Some((names, parts));
+                let mut proof = Vec::new();
+                let mut cursor = 0;
+                let end = offset + needle.len() + list.len() + 1;
+                for part in parts {
+                    let start = cursor + text.get(cursor..)?.find(part.text)?;
+                    cursor = start + part.text.len();
+                    if cursor > offset && start < end {
+                        proof.push(part);
+                    }
+                }
+                if proof.is_empty() {
+                    return None;
+                }
+                definition = Some((names, proof));
             }
             let Some((title, line)) = text.split_once('\n') else {
                 continue;
@@ -366,7 +388,7 @@ pub(super) fn compare_group(query: Group<'_>, all: &[Excerpt<'_>]) -> ValidatedA
         {
             return None;
         }
-        let visible: Vec<_> = definition.iter().chain(row).collect();
+        let visible: Vec<_> = definition.into_iter().chain(row).collect();
         let step = Decision {
             action: "answer".into(),
             value: (*name).to_owned(),

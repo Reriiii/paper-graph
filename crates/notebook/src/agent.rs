@@ -455,7 +455,7 @@ impl AskService {
                 format!("{READ}\n{tools}\n{COMPARISONS}")
             };
             if interactive {
-                instructions.push_str("\nRead all excerpts with the same row_id as one table row and cite every part. Caption labels identify printed text only.");
+                instructions.push_str("\nRead excerpts sharing a row_id as one table row or chart panel and cite every part. Chart points are estimates in left-to-right order. The mean weights all points equally. Caption labels alone identify printed text only.");
             }
             let (req, mut data) = loop {
                 if visible.is_empty() {
