@@ -38,9 +38,6 @@ fn rows<'a>(all: &'a [Excerpt<'a>], key: &str) -> Option<Vec<Row<'a>>> {
         if p.page_start != p.page_end
             || identity.replace(this).is_some_and(|prior| prior != this)
             || name.trim().is_empty()
-            || result
-                .iter()
-                .any(|r| r.name.trim().eq_ignore_ascii_case(name.trim()))
             || parts.len() > 10
             || result.len() >= 48
         {
@@ -140,9 +137,15 @@ pub(super) fn rank(query: &Column<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedA
         return None;
     }
     let mut ranked = Vec::new();
-    for row in &table {
+    // Role-based comparisons check uniqueness only for the requested members.
+    // This ranking covers every row in the named column.
+    for (i, row) in table.iter().enumerate() {
         let value = row.scores.get(index)?.1;
         if value.ends_with('%') != example.ends_with('%')
+            || table
+                .iter()
+                .take(i)
+                .any(|r| r.name.trim().eq_ignore_ascii_case(row.name.trim()))
             || row.name.len() > 100
             || !row
                 .name

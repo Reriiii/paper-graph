@@ -34,4 +34,6 @@ Bản f54227f bỏ các hàng tổng hợp khi có hai chú thích khả dĩ nga
 
 ## Kiểm tra kỹ thuật
 
+Playwright CLI phát lại 12 câu hồi quy 043 với Auto trên bản sao chỉ mục cũ, mỗi câu mở hội thoại mới. Lần đầu có hai từ chối ngoài dự kiến vì một nhãn ngoài nhóm teacher xuất hiện ba lần. Chuyển kiểm tra trùng tên về phạm vi xếp hạng và thêm ca hồi quy cho cả tên trùng trong nhóm lẫn ngoài nhóm. Lần cuối 8 câu trả lời, 4 từ chối và 37 đoạn trích đều khớp bản 043 về nội dung và nguồn. Activity ghi nhận 1–4 ms mỗi lượt, tất cả xử lý cục bộ. Không tái nhập bộ 043 nên kết quả này chỉ kiểm tra phần hỏi đáp trên chỉ mục sẵn có.
+
 Bản sau sửa qua cargo xtask check với 777 lượt test đạt và 9 lượt đánh dấu bỏ qua. Bao gồm kiểm tra định dạng, Clippy, workspace, SSR và WASM. cargo leptos build với OCR thành công. Không thêm thư viện hoặc migration.

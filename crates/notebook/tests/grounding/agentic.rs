@@ -174,6 +174,16 @@ async fn table_proof_checks_role_and_every_score_before_choosing() -> Result<(),
     for (text, valid) in [
         (source.to_owned(), true),
         (
+            format!(
+                "{source}\n\nTable 3: Evaluation\nMethod: Student (Ours) | Test ↑: 95 | Average: 91"
+            ),
+            true,
+        ),
+        (
+            format!("{source}\n\nTable 3: Evaluation\nMethod: Oak-B-4 | Test ↑: 85 | Average: 80"),
+            false,
+        ),
+        (
             source.replace(
                 "similar results.",
                 "similar results. A larger teacher may help.",
