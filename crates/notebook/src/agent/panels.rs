@@ -47,12 +47,24 @@ pub(super) fn request(lower: &str) -> Option<Request<'_>> {
             change: Some((metric, condition)),
         });
     }
-    if let Some(rest) = question
+    let panel = question
         .strip_prefix("which panel in ")
         .or_else(|| question.strip_prefix("ô nào trong "))
-    {
-        let normalized = rest.split_once(" có giá trị trung bình ");
-        let (reference, direction) = rest.split_once(" has the ").or(normalized)?;
+        .and_then(|s| {
+            s.split_once(" has the ")
+                .or_else(|| s.split_once(" có giá trị trung bình "))
+        })
+        .or_else(|| {
+            question
+                .strip_prefix("in ")?
+                .split_once(", which panel has the ")
+        })
+        .or_else(|| {
+            question
+                .strip_prefix("trong ")?
+                .split_once(", ô nào có giá trị trung bình ")
+        });
+    if let Some((reference, direction)) = panel {
         let (kind, number) = reference.split_once(' ')?;
         let kind = if kind == "hình" { "figure" } else { kind };
         let key = domain::dto::visual_caption_key(kind, number)?;
@@ -120,25 +132,43 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
     let mut candidates = Vec::new();
     let mut chart = None;
     for item in all
-        .iter()
+        .chunk_by(|a, b| a.row.passage_id == b.row.passage_id)
+        .filter_map(|parts| parts.first())
         .filter(|e| e.row.section.as_deref() == Some(VECTOR_SERIES_SECTION))
     {
+        let requested = matches!(&query, Request::Mean { key, .. }
+            if super::evidence::caption(item.text).as_ref() == Some(key));
+        if matches!(query, Request::Mean { .. }) && !requested {
+            continue;
+        }
         let Some((caption, body)) = item.text.split_once("\nPanel: ") else {
+            if requested {
+                return Some(ValidatedAnswer::not_found());
+            }
             continue;
         };
-        let Some((title, summary)) = body.lines().next()?.split_once(" | Estimated mean (") else {
+        let summary = || {
+            let (title, summary) = body.lines().next()?.split_once(" | Estimated mean (")?;
+            let (points, rest) = summary.split_once(" points): ")?;
+            let (mean, legend) = rest.split_once(" | Legend: ")?;
+            let (legend, total) = legend.rsplit_once(" | Panels: ")?;
+            Some((
+                title,
+                points,
+                mean.parse::<f32>().ok()?,
+                legend,
+                total.parse::<usize>().ok()?,
+            ))
+        };
+        let Some((title, points, value, legend, total)) = summary() else {
+            if requested {
+                return Some(ValidatedAnswer::not_found());
+            }
             continue;
         };
-        let (points, rest) = summary.split_once(" points): ")?;
-        let (mean, legend) = rest.split_once(" | Legend: ")?;
-        let (legend, total) = legend.rsplit_once(" | Panels: ")?;
-        let total = total.parse::<usize>().ok()?;
         let lower = caption.to_ascii_lowercase();
         match &query {
-            Request::Mean { key, change, .. } => {
-                if super::evidence::caption(caption).as_ref() != Some(key) {
-                    continue;
-                }
+            Request::Mean { change, .. } => {
                 if let Some((metric, condition)) = change
                     && (!lower.contains(&format!("% change in {metric} relative to "))
                         || !format!(" {}", legend.to_ascii_lowercase().trim_end_matches(" task"))
@@ -168,21 +198,35 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
                 }
             }
         }
-        let group = (item.row.page_start, caption, points, total);
+        let group = (
+            item.row.paper_id,
+            item.row.page_start,
+            caption,
+            points,
+            legend,
+            total,
+        );
         if chart.replace(group).is_some_and(|other| other != group) {
             return Some(ValidatedAnswer::not_found());
         }
-        let value = mean.parse::<f32>().ok()?;
         if !value.is_finite()
+            || title.is_empty()
+            || item.row.page_start != item.row.page_end
+            || !matches!(points.parse::<usize>(), Ok(1..))
+            || !(2..=10).contains(&total)
+            || candidates
+                .iter()
+                .any(|&(_, name, _)| canonical(name) == canonical(title))
+            || !title.chars().any(char::is_alphanumeric)
             || !title
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                .chars()
+                .all(|c| c.is_alphanumeric() || " ._-()/".contains(c))
         {
             return Some(ValidatedAnswer::not_found());
         }
         candidates.push((value, title, item));
     }
-    let (_, _, _, total) = chart?;
+    let (_, _, _, _, _, total) = chart?;
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     if matches!(query, Request::Mean { highest: true, .. }) {
         candidates.reverse();
@@ -277,6 +321,31 @@ mod tests {
         )
         .unwrap();
         assert!(highest.text.starts_with("Fir "));
+        for q in [
+            "in figure 7, which panel has the highest mean?",
+            "trong hình 7, ô nào có giá trị trung bình cao nhất?",
+        ] {
+            let result = compare(
+                request(q).unwrap(),
+                &super::super::evidence::excerpts(&rows),
+            )
+            .unwrap();
+            assert_eq!(result, highest);
+        }
+        let mut other = panel(3, "Fir", 3.);
+        other.text = other.text.replace("Previous Domain", "Another Domain");
+        let mut malformed = panel(3, "Fir", 3.);
+        malformed.text = malformed.text.replace("Panels: 3", "Panels: ?");
+        for broken in [panel(3, "elm", 3.), other, malformed] {
+            let inconsistent = [rows[0].clone(), rows[1].clone(), broken];
+            let result = compare(
+                request("which panel in figure 7 has the highest mean?").unwrap(),
+                &super::super::evidence::excerpts(&inconsistent),
+            )
+            .unwrap();
+            assert_eq!(result.outcome, Outcome::NotFound);
+            assert!(result.citations.is_empty());
+        }
         let low = compare(
             request("ô nào trong hình 7 có giá trị trung bình thấp nhất?").unwrap(),
             &super::super::evidence::excerpts(&rows),
