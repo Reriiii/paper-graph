@@ -75,9 +75,11 @@ Select a model or OCR mode to preview it. **Confirm** applies the highlighted ch
 | Role | Auto order | What the provider receives |
 |---|---|---|
 | Reader | NVIDIA Super or Ultra, Groq GPT-OSS 120B, OpenRouter GPT-OSS 120B, Kaggle Qwen3 8B | Question and evidence |
-| Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review, or question and evidence if reading stalls |
+| Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review. Synthesis only runs in explicit agent evaluations that request recovery |
 | Embedding | NVIDIA Embed 8B, Cloudflare BGE-M3, Cloudflare BGE Large EN, Kaggle Qwen3 Embedding, then keyword search | Query for an existing index. Only explicit preparation sends missing passages |
 | Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Cohere Rerank v5.0 Pro, Kaggle BGE, then off | Query and candidate passages. Configured providers may charge for reranking |
+
+Supported table comparisons can run entirely on stored passages in a single selected paper. The workspace still checks index readiness and Auto can probe providers before this step. Ordinary interactive NVIDIA chat uses up to two reads and two reviews. The last read can only propose an answer, calculate or abstain.
 
 Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
 

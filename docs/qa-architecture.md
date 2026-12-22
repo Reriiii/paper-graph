@@ -7,6 +7,33 @@ for the decision evidence and ceilings on reusing saved answers.
 
 The [interactive QA proposal in Vietnamese](qa-pipeline.vi.md) applies this
 decision to v0.3.0 traces and proposes controlled latency and quality checks.
+See [039 measurements](../specs/039-unify-chat-evidence/results.vi.md) for
+the implemented subset and remaining gaps.
+
+## Interactive chat on branch 039
+
+```mermaid
+flowchart TD
+    A[Question and selected sources] --> B[Check scope, budget, index and source version]
+    B --> C[Shared document checks]
+    C -->|Verified document result or refusal| Z[Recheck sources and save]
+    C -->|Standard chat| D[Standard retrieval and validation]
+    C -->|NVIDIA chat| E{Recognized comparison in one complete paper?}
+    D --> Z
+    E -->|Yes| F[Check whole rows locally and cite bounded excerpts]
+    F --> Z
+    E -->|No| G[Hybrid retrieval with optional graph assistance]
+    G --> H[Reader]
+    H -->|One recovery when useful| I[Open nearby excerpts or search the selected papers]
+    I --> H
+    H --> J[Verify candidate and review]
+    J -->|Revise if a read remains| H
+    J --> Z
+```
+
+Shared checks cover specific collection, chart, count, boxed URL and image
+queries. The optional image verifier uses loopback. The local comparison path
+can also abstain. Explicit agent evaluations keep their separate policy.
 
 ## Decision
 
