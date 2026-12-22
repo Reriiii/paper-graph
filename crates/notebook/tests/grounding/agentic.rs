@@ -186,6 +186,76 @@ async fn named_group_uses_membership_and_a_complete_row() -> Result<(), Box<dyn 
 }
 
 #[tokio::test]
+async fn table_proof_checks_role_and_every_score_before_choosing() -> Result<(), Box<dyn Error>> {
+    let source = "In Table 3, we use Pine-A/8 as a teacher. Next, we benchmark Oak-B4 against all splits. Using the same model as our teacher, we see gains. C/16 teacher gives similar results.\n\nTable 3: Evaluation\nMethod: Pine-A/8 | Test ↑: 72 | Average: 70\n\nTable 3: Evaluation\nMethod: Oak-B-4 | Test ↑: 80 | Average: 76\n\nTable 3: Evaluation\nMethod: Beech-C/16 | Test ↑: 73 | Average: 69\n\nTable 3: Evaluation\nMethod: Student (Ours) | Test ↑: 92 | Average: 90";
+    for (text, valid) in [
+        (source.to_owned(), true),
+        (
+            source.replace(
+                "similar results.",
+                "similar results. A larger teacher may help.",
+            ),
+            true,
+        ),
+        (source.replace("76", "68"), false),
+        (source.replace("we use", "we do not use"), false),
+        (source.replace("Oak-B-4 | Test", "Oak-B-4 | Train"), false),
+        (source.replace("Test ↑", "Test ↓"), false),
+        (source.replace("73", "80"), false),
+        (source.replace("Oak-B4", "Missing"), false),
+        (source.replace("Beech-C/16", "Other"), false),
+        (source.replace("Student (Ours)", "Birch-C/16"), false),
+        (source.replace("Table 3,", "Table 4,"), false),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &text).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let (tx, mut rx) = mpsc::channel(20);
+        service
+            .run(
+                corpus.topic,
+                None,
+                "In Table 3, which teacher model performs the best?".into(),
+                vec![corpus.paper_ids["origin.md"]],
+                None,
+                &tx,
+            )
+            .await?;
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => {
+                    assert_eq!(text, "Oak-B-4 [S1] [S2] [S3] [S4]")
+                }
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    assert_eq!(citations.len(), if valid { 4 } else { 0 });
+                    assert!(
+                        citations
+                            .iter()
+                            .all(|c| !c.quote.contains("Student (Ours)"))
+                    );
+                    completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(completed && reader.requests().is_empty());
+    }
+    let r = Arc::new(StubLanguageModel::new());
+    assert_eq!(
+        interactive(r, source, "Trong Bảng 3, mô hình teacher nào tốt nhất?")
+            .await?
+            .0,
+        Outcome::Answered
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn labelled_row_is_one_unit_for_reader_review_and_citations() -> Result<(), Box<dyn Error>> {
     let source = format!(
         "Table 4: Accuracy\nDataset: {} | Fir: 89 | Ash: 81",

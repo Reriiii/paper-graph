@@ -2,6 +2,7 @@
 mod comparison;
 mod evidence;
 mod panels;
+mod table;
 
 use crate::{ask::AskService, validate::ValidatedAnswer};
 use domain::{
@@ -67,7 +68,9 @@ pub(crate) async fn pdf_comparison(
     let caption = evidence::caption_request(question);
     let panels = panels::request(&lower);
     let group = comparison::group(&lower);
-    if rank.is_none()
+    let role = table::request(&lower);
+    if role.is_none()
+        && rank.is_none()
         && panels.is_none()
         && group.is_none()
         && explicit.is_none()
@@ -78,7 +81,13 @@ pub(crate) async fn pdf_comparison(
     let Some(body) = retriever.ordered_body(topic, scope).await? else {
         return Ok(None);
     };
-    let excerpts = evidence::excerpts(&body);
+    let mut excerpts = evidence::excerpts(&body);
+    if let Some(role) = role {
+        evidence::group_rows(&mut excerpts);
+        return Ok(Some(
+            table::compare(role, &excerpts).unwrap_or_else(ValidatedAnswer::not_found),
+        ));
+    }
     if let Some(query) = rank {
         return Ok(comparison::rank_row(query, &excerpts));
     }
