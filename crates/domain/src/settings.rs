@@ -106,6 +106,27 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Effective retrieval for this NVIDIA turn, including workspace defaults.
+    pub fn chat_retrieval(&self) -> Option<ChatRetrieval> {
+        if !self.models.is_nvidia() {
+            return None;
+        }
+        let bge = self.models.uses_bge();
+        Some(self.retrieval.chat.unwrap_or(ChatRetrieval {
+            embedding: if bge {
+                ChatEmbedding::Bge
+            } else {
+                ChatEmbedding::Nvidia
+            },
+            reranker: if bge {
+                ChatReranker::Cohere
+            } else {
+                ChatReranker::Nvidia
+            },
+            passages: self.retrieval.passages_per_answer,
+        }))
+    }
+
     /// Checks all configured ranges, model names, and prices.
     ///
     /// # Errors
@@ -502,10 +523,58 @@ impl Default for IngestSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatEmbedding {
+    Nvidia,
+    Bge,
+}
+
+impl ChatEmbedding {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Nvidia => NVIDIA_EMBED,
+            Self::Bge => BGE_M3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatReranker {
+    Nvidia,
+    Cohere,
+    Off,
+}
+
+impl ChatReranker {
+    pub fn id(self) -> Option<&'static str> {
+        match self {
+            Self::Nvidia => Some(NVIDIA_RERANK),
+            Self::Cohere => Some(COHERE_RERANK),
+            Self::Off => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ChatRetrieval {
+    pub embedding: ChatEmbedding,
+    pub reranker: ChatReranker,
+    pub passages: i64,
+}
+
+impl ChatRetrieval {
+    pub const DEPTHS: [i64; 3] = [5, 10, 20];
+}
+
 /// Passage retrieval settings for answering questions.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RetrievalSettings {
+    /// Request-local override, never saved to the workspace configuration.
+    #[serde(skip)]
+    pub chat: Option<ChatRetrieval>,
     /// Number of passages to retrieve per answer.
     pub passages_per_answer: i64,
     /// Minimum relevance for answering, on a scale from 0 to 1.
@@ -517,6 +586,7 @@ pub struct RetrievalSettings {
 impl Default for RetrievalSettings {
     fn default() -> Self {
         Self {
+            chat: None,
             passages_per_answer: 10,
             refusal_threshold: 0.30,
             max_recovery_rounds: 1,

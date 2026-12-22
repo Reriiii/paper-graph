@@ -327,16 +327,14 @@ mod startup {
                     sink.clone(),
                     pricing.clone(),
                 ));
-                let embedder: Arc<dyn Embedder> = if settings.models.uses_bge() {
-                    tracing::info!("Retrieval uses Cloudflare BGE-M3 and Cohere Rerank v5.0 Pro");
-                    Arc::new(Metered::new(
+                let embedder = Arc::new(llm::bge::HostedRetrieval {
+                    nvidia: client.clone(),
+                    bge_cohere: Arc::new(Metered::new(
                         llm::bge::BgeCohere::new(secrets.cohere_api_key())?,
                         sink,
                         pricing.clone(),
-                    ))
-                } else {
-                    client.clone()
-                };
+                    )),
+                });
                 (client, embedder)
             } else {
                 let client = Arc::new(Metered::new(

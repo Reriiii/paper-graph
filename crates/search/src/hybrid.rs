@@ -51,28 +51,21 @@ pub struct RetrievalConfig {
 
 impl From<&Settings> for RetrievalConfig {
     fn from(settings: &Settings) -> Self {
+        let chat = settings.chat_retrieval();
+        let index = chat
+            .map(|c| c.embedding.id())
+            .or_else(|| settings.models.local_vector_model());
+        let depth = chat.map_or(settings.retrieval.passages_per_answer, |c| c.passages);
         Self {
             fts_k: 50,
             vector_k: 50,
             rrf_k: 60,
-            rerank_model: settings
-                .models
-                .is_nvidia()
-                .then_some(if settings.models.uses_bge() {
-                    domain::settings::COHERE_RERANK
-                } else {
-                    domain::settings::NVIDIA_RERANK
-                }),
-            top_n: usize::try_from(settings.retrieval.passages_per_answer).unwrap_or(10),
+            rerank_model: chat.and_then(|c| c.reranker.id()),
+            top_n: usize::try_from(depth).unwrap_or(10),
             refusal_threshold: settings.retrieval.refusal_threshold,
-            embedding_model: settings
-                .models
-                .local_vector_model()
-                .unwrap_or(&settings.models.embedding_model)
-                .to_owned(),
-            keyword_only: settings.models.is_local()
-                && settings.models.local_vector_model().is_none(),
-            local_vector_model: settings.models.local_vector_model().map(str::to_owned),
+            embedding_model: index.unwrap_or(&settings.models.embedding_model).to_owned(),
+            keyword_only: settings.models.is_local() && index.is_none(),
+            local_vector_model: index.map(str::to_owned),
         }
     }
 }
@@ -1731,6 +1724,30 @@ mod tests {
         assert_eq!(started.elapsed(), std::time::Duration::from_secs(12));
         assert_eq!(passages, fused);
         Ok(())
+    }
+
+    #[test]
+    fn chat_selects_matching_index_and_independent_ranker() {
+        use domain::settings::{
+            BGE_M3, ChatEmbedding, ChatReranker, ChatRetrieval, ModelProvider, NVIDIA_RERANK,
+        };
+        let mut settings = Settings::default();
+        settings.models.provider = ModelProvider::Nvidia;
+        for (reranker, expected) in [
+            (ChatReranker::Nvidia, Some(NVIDIA_RERANK)),
+            (ChatReranker::Off, None),
+        ] {
+            settings.retrieval.chat = Some(ChatRetrieval {
+                embedding: ChatEmbedding::Bge,
+                reranker,
+                passages: 5,
+            });
+            let config = RetrievalConfig::from(&settings);
+            assert_eq!(config.embedding_model, BGE_M3);
+            assert_eq!(config.local_vector_model.as_deref(), Some(BGE_M3));
+            assert_eq!(config.rerank_model, expected);
+            assert_eq!(config.top_n, 5);
+        }
     }
 
     #[tokio::test]

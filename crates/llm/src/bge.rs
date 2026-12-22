@@ -201,6 +201,46 @@ impl BgeCohere {
     }
 }
 
+/// Route each operation to its metered client, independently of the workspace pair.
+pub struct HostedRetrieval {
+    pub nvidia: std::sync::Arc<dyn Embedder>,
+    pub bge_cohere: std::sync::Arc<dyn Embedder>,
+}
+
+impl HostedRetrieval {
+    fn client(&self, model: &str) -> &dyn Embedder {
+        match model {
+            BGE_M3 | COHERE_RERANK => self.bge_cohere.as_ref(),
+            _ => self.nvidia.as_ref(),
+        }
+    }
+}
+
+impl Embedder for HostedRetrieval {
+    fn embed<'a>(
+        &'a self,
+        request: &'a EmbeddingRequest,
+    ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+        self.client(&request.context.model).embed(request)
+    }
+
+    fn embed_query<'a>(
+        &'a self,
+        request: &'a EmbeddingRequest,
+    ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+        self.client(&request.context.model).embed_query(request)
+    }
+
+    fn rerank<'a>(
+        &'a self,
+        context: &'a CallContext,
+        query: &'a str,
+        passages: &'a [&'a str],
+    ) -> BoxFuture<'a, Result<Rankings, ModelError>> {
+        self.client(&context.model).rerank(context, query, passages)
+    }
+}
+
 impl Embedder for BgeCohere {
     fn embed<'a>(
         &'a self,

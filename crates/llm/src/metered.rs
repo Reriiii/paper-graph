@@ -68,15 +68,10 @@ impl From<&Settings> for Pricing {
             use domain::settings::{
                 BGE_M3, COHERE_RERANK, NVIDIA_EMBED, NVIDIA_RERANK, NvidiaModel,
             };
-            let (embed, rank) = if settings.models.uses_bge() {
-                (BGE_M3, COHERE_RERANK)
-            } else {
-                (NVIDIA_EMBED, NVIDIA_RERANK)
-            };
             for id in NvidiaModel::CHOICES
                 .into_iter()
                 .map(NvidiaModel::id)
-                .chain([embed, rank])
+                .chain([BGE_M3, COHERE_RERANK, NVIDIA_EMBED, NVIDIA_RERANK])
             {
                 prices.entry(id.into()).or_insert(Price {
                     input: 0.0,
@@ -492,6 +487,11 @@ mod tests {
         let priced = Pricing::from(&settings);
         assert_cost(priced.cost(&usage(NVIDIA_CHAT, 500_000, 500_000))?, 4.);
         assert_cost(priced.cost(&usage(NVIDIA_SUPER, 1, 1))?, 0.);
+        assert_cost(priced.cost(&usage(domain::settings::BGE_M3, 1, 0))?, 0.);
+        assert_cost(
+            priced.cost(&usage(domain::settings::COHERE_RERANK, 1, 0))?,
+            0.,
+        );
         Ok(())
     }
 
