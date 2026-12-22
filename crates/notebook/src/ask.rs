@@ -479,6 +479,22 @@ impl AskService {
         .await
     }
 
+    async fn check_chat_index(&self, topic: TopicId, scope: &[PaperId]) -> Result<(), AppError> {
+        if let Some(choice) = self.settings.retrieval.chat
+            && Some(choice.embedding.id()) != self.settings.models.local_vector_model()
+            && PassageRepo::new(self.db.clone())
+                .missing_model_count(topic, scope, choice.embedding.id())
+                .await?
+                > 0
+        {
+            return Err(AppError::validation(
+                "embedding",
+                "Prepare the selected embedding index in Retrieval before sending.",
+            ));
+        }
+        Ok(())
+    }
+
     async fn run_turn(
         &self,
         topic: TopicId,
@@ -509,6 +525,7 @@ impl AskService {
                 (id, scope)
             }
             (TurnScope::GraphPair(pair), _) => {
+                self.check_chat_index(topic, &pair).await?;
                 let id = repo
                     .create_for_graph_pair(topic, pair, question.chars().take(90).collect())
                     .await?;
@@ -531,11 +548,13 @@ impl AskService {
                         "Select ready papers or use all ready sources before sending.",
                     ));
                 }
+                self.check_chat_index(topic, &saved.scope_paper_ids).await?;
                 let skip = saved.messages.len().saturating_sub(12);
                 history.extend(saved.messages.into_iter().skip(skip));
                 (id, saved.scope_paper_ids)
             }
             (TurnScope::Regular(scope), None) => {
+                self.check_chat_index(topic, &scope).await?;
                 let id = repo
                     .create(topic, scope.clone(), question.chars().take(90).collect())
                     .await?;
@@ -601,6 +620,7 @@ impl AskService {
             .await
         };
         let activity = output.activity.take().map(|(start, steps)| AnswerActivity {
+            retrieval: self.settings.chat_retrieval(),
             model: self.settings.models.answer().to_owned(),
             steps,
             elapsed_ms: start.elapsed().as_millis() as u64,

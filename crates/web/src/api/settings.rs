@@ -22,6 +22,7 @@ json_server! {
         let app=state()?;
         let s=app.current_settings().await?;
         Ok(SettingsView{models:s.models.clone(),budget:s.budget.clone(),graph:s.graph.clone(),ingest:s.ingest.clone(),
+            chat_retrieval:s.chat_retrieval(),cohere_key_configured:app.cohere_key_configured,
             nvidia_key_configured:s.models.is_nvidia() && app.model_key_configured,
             openai_key_configured:!s.models.is_nvidia() && app.model_key_configured,openalex_key_configured:app.openalex_key_configured})
     }

@@ -321,6 +321,35 @@ impl PassageRepo {
         self.missing_model_embeddings(paper, None).await
     }
 
+    /// Count pending text without fetching it. Empty scope means all ready topic papers.
+    ///
+    /// # Errors
+    /// Returns a storage error if the index cannot be read.
+    pub async fn missing_model_count(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        model: &'static str,
+    ) -> Result<i64, StoreError> {
+        let ids = (!scope.is_empty()).then(|| serde_json::json!(scope).to_string());
+        self.db
+            .call(move |db| {
+                Ok(db.query_row(
+                    "SELECT count(*) FROM topic_paper tp
+                 JOIN paper ON paper.id=tp.paper_id
+                 JOIN passage p ON p.paper_id=paper.id
+                 WHERE tp.topic_id=?1 AND paper.status='ready'
+                   AND (?2 IS NULL OR p.paper_id IN (SELECT value FROM json_each(?2)))
+                   AND p.in_references=0 AND p.section IS NOT ?3 AND NOT EXISTS (
+                       SELECT 1 FROM passage_local_vector WHERE passage_id=p.id AND model=?4
+                   )",
+                    params![topic.get(), ids, domain::dto::IMAGE_REGION_SECTION, model],
+                    |row| row.get(0),
+                )?)
+            })
+            .await
+    }
+
     /// Lists body passages without a vector in the requested local namespace or legacy index.
     ///
     /// # Errors

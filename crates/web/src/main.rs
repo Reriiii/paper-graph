@@ -393,6 +393,7 @@ mod startup {
             settings: Arc::new(settings),
             data_dir,
             model_key_configured,
+            cohere_key_configured: secrets.cohere_api_key().is_some(),
             openalex_key_configured: secrets.openalex_api_key().is_some(),
             leptos_options,
         };

@@ -305,6 +305,7 @@ impl TestAppBuilder {
             settings: Arc::new(self.settings),
             data_dir: data_dir.path().to_owned(),
             model_key_configured: self.openai_key_configured,
+            cohere_key_configured: false,
             openalex_key_configured: false,
             leptos_options,
         };

@@ -65,6 +65,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
     /// Whether a credential for the active provider was supplied at startup.
     pub model_key_configured: bool,
+    pub cohere_key_configured: bool,
     /// Whether an OpenAlex credential was supplied at startup.
     pub openalex_key_configured: bool,
     /// Rendering and static asset configuration.
@@ -386,6 +387,7 @@ mod tests {
             settings: Arc::new(settings),
             data_dir: dir.path().to_owned(),
             model_key_configured: false,
+            cohere_key_configured: false,
             openalex_key_configured: false,
             leptos_options: LeptosOptions::builder()
                 .output_name("paper-graph")

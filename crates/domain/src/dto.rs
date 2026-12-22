@@ -322,6 +322,8 @@ pub struct AnswerStep {
 /// Presentation metadata kept separate from the answer and future prompts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerActivity {
+    #[serde(default)]
+    pub retrieval: Option<crate::settings::ChatRetrieval>,
     pub model: String,
     pub steps: Vec<AnswerStep>,
     pub elapsed_ms: u64,
@@ -591,6 +593,10 @@ pub struct ComparisonTable {
 /// Client-visible settings and API key presence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsView {
+    #[serde(default)]
+    pub chat_retrieval: Option<crate::settings::ChatRetrieval>,
+    #[serde(default)]
+    pub cohere_key_configured: bool,
     /// Configured model names and embedding dimensions.
     pub models: ModelSettings,
     /// Monthly spending limit.
@@ -1106,6 +1112,8 @@ mod tests {
     #[test]
     fn settings_and_model_check_round_trip_with_key_presence_booleans() -> serde_json::Result<()> {
         let settings = SettingsView {
+            chat_retrieval: None,
+            cohere_key_configured: false,
             models: ModelSettings::default(),
             budget: BudgetSettings::default(),
             ingest: IngestSettings::default(),
