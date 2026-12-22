@@ -669,23 +669,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         prepare.value().set(None);
     });
     let busy = Signal::derive(move || action.pending().get() || prepare.pending().get());
-    let index_request = move || (index_target.get(), prepare.version().get());
-    let counts = Resource::new(index_request, move |key| async move {
-        let count = match &key.0 {
-            Some((embedding, ids)) => chat_index(topic, ids.clone(), *embedding, false).await,
-            None => Ok(0),
-        };
-        (key, count)
-    });
-    // A resource retains the previous result while the next request is in flight.
-    let missing = Signal::derive(move || {
-        let request = index_request();
-        counts.with(|last| {
-            last.as_ref()
-                .filter(|(key, _)| *key == request)
-                .map(|(_, count)| count.clone())
-        })
-    });
+    let missing = picker::index_counts(topic, index_target, prepare);
     let needs_index = move || index_target.get().is_some() && !matches!(missing.get(), Some(Ok(0)));
     let blocked = move || {
         paid.with(|status| {
@@ -930,7 +914,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         }}</span>
                     </button>
                     {move || paid.get().and_then(|status| status.chat_retrieval.map(|defaults| view! {
-                        <ModelPicker defaults locked=sources_locked model retrieval set_retrieval
+                        <ModelPicker topic scope defaults locked=sources_locked model retrieval set_retrieval
                             drafts save=Callback::new(move |()| persist()) missing index_target prepare/>
                     }.into_any()))}
                     <Show when=move || paid.with(|s|s.as_ref().is_none_or(|s|s.chat_retrieval.is_none()))>

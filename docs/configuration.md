@@ -65,6 +65,8 @@ For cost estimates, add each active model ID as a quoted key under `[prices]` wi
 
 In an NVIDIA workspace the **Reader** button starts on **Auto**. Open **Retrieval** for the other roles. The reader is remembered per topic in this tab, and retrieval choices follow each conversation. **Reset chat to Auto** restores automatic routing and the default passage count. OpenAI and local workspaces keep their own models.
 
+Select a model or OCR mode to preview it. **Confirm** applies the highlighted choice. **Cancel**, the back arrow, closing the dialog or pressing Escape keeps the saved choice. For an unindexed embedding, review the passage count before confirming. Only the separate **Prepare** button sends passages for indexing.
+
 **Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto checks before a turn and does not replay failed answers on another service.
 
 | Role | Auto order | What the provider receives |

@@ -65,7 +65,8 @@ fn Health(id: &'static str) -> impl IntoView {
 }
 
 #[component]
-fn OcrOptions() -> impl IntoView {
+fn OcrOptions(back: Callback<()>) -> impl IntoView {
+    let pending = RwSignal::new(None::<bool>);
     let mode = Action::new(move |disabled: &Option<bool>| {
         let value = *disabled;
         async move {
@@ -78,16 +79,28 @@ fn OcrOptions() -> impl IntoView {
     Effect::new(move |_| {
         mode.dispatch(None);
     });
+    Effect::new(move |_| {
+        if mode.version().get() > 1 && matches!(mode.value().get(), Some(Ok(_))) {
+            back.run(());
+        }
+    });
     view! {
         <p>"Applies to future PDF extractions across this workspace. Existing sources stay unchanged."</p>
         {move || match mode.value().get(){
             Some(Ok((off,status)))=>view!{
-                <button type="button" aria-pressed=(!off).to_string() disabled=move || mode.pending().get()
-                    on:click=move |_|{ mode.dispatch(Some(false)); }>
+                <button type="button" aria-pressed=move ||(!pending.get().unwrap_or(off)).to_string() disabled=move || mode.pending().get()
+                    on:click=move |_|pending.set(off.then_some(false))>
                     <span>"Auto · PP-OCRv4"<em>"Local OCR for sparse pages"</em></span><small>{status}</small>
                 </button>
-                <button type="button" aria-pressed=off.to_string() disabled=move || mode.pending().get()
-                    on:click=move |_|{mode.dispatch(Some(true));}>"Native PDF text only"</button>
+                <button type="button" aria-pressed=move ||pending.get().unwrap_or(off).to_string() disabled=move || mode.pending().get()
+                    on:click=move |_|pending.set((!off).then_some(true))>"Native PDF text only"</button>
+                <div class="model-actions">
+                    <button type="button" disabled=move ||mode.pending().get() on:click=move |_|back.run(())>"Cancel"</button>
+                    <button type="button" class="model-confirm" disabled=move ||pending.get().is_none() || mode.pending().get()
+                        on:click=move |_|{mode.dispatch(pending.get_untracked());}>
+                        {move ||if mode.pending().get(){"Saving…"}else{"Confirm"}}
+                    </button>
+                </div>
             }.into_any(),
             Some(Err(e))=>view!{<p role="alert">{e.to_string()}</p>}.into_any(),
             None=>view!{<p role="status">"Checking installation…"</p>}.into_any()
@@ -97,11 +110,37 @@ fn OcrOptions() -> impl IntoView {
 
 type IndexTarget = (ChatEmbedding, Vec<PaperId>);
 
+pub(super) fn index_counts(
+    topic: TopicId,
+    index_target: Memo<Option<IndexTarget>>,
+    prepare: Action<IndexTarget, Result<i64, AppError>>,
+) -> Signal<Option<Result<i64, AppError>>> {
+    let index_request = move || (index_target.get(), prepare.version().get());
+    let counts = Resource::new(index_request, move |key| async move {
+        let count = match &key.0 {
+            Some((embedding, ids)) => chat_index(topic, ids.clone(), *embedding, false).await,
+            None => Ok(0),
+        };
+        (key, count)
+    });
+    // A resource retains the previous result while the next request is in flight.
+    Signal::derive(move || {
+        let request = index_request();
+        counts.with(|last| {
+            last.as_ref()
+                .filter(|(key, _)| *key == request)
+                .map(|(_, count)| count.clone())
+        })
+    })
+}
+
 #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
 const HIDE_NOTICE: &str = "paper-graph:hide-index-notice";
 
 #[component]
 pub(super) fn ModelPicker(
+    topic: TopicId,
+    scope: Memo<Vec<PaperId>>,
     defaults: ChatRetrieval,
     locked: Signal<bool>,
     model: Memo<&'static str>,
@@ -130,7 +169,11 @@ pub(super) fn ModelPicker(
     };
     let dialog = NodeRef::<html::Dialog>::new();
     let panel = RwSignal::new(None::<Panel>);
+    let pending = RwSignal::new(None::<&'static str>);
+    let direct_reader = RwSignal::new(false);
     let open = move |p| {
+        pending.set(None);
+        direct_reader.set(p == Reader && panel.get_untracked().is_none());
         panel.set(Some(p));
         if let Some(el) = dialog.get_untracked()
             && !el.open()
@@ -155,6 +198,42 @@ pub(super) fn ModelPicker(
         save.run(());
     };
     let needs = move || index_target.get().is_some() && !matches!(missing.get(), Some(Ok(0)));
+    let back = move || {
+        if direct_reader.get_untracked() {
+            close();
+        } else {
+            open(Settings);
+        }
+    };
+    let preview = Memo::new(move |_| {
+        if panel.get() != Some(Embedding) || scope.with(Vec::is_empty) {
+            return None;
+        }
+        let id = pending.get()?;
+        let embedding = ChatEmbedding::CHOICES.into_iter().find(|m| m.id() == id)?;
+        Some((embedding, scope.get()))
+    });
+    let preview_counts = index_counts(topic, preview, prepare);
+    let show_index = move || {
+        panel.get() == Some(Embedding)
+            && if pending.get().is_some() {
+                preview.get().is_some()
+            } else {
+                index_target.get().is_some()
+            }
+    };
+    let show_actions = move || match panel.get() {
+        Some(Embedding) => pending.get().is_some() || !needs(),
+        Some(Reader | Reranking | Reviewer | Synthesis) => true,
+        _ => false,
+    };
+    let count = move || {
+        if pending.get().is_some() {
+            preview_counts.get()
+        } else {
+            missing.get()
+        }
+    };
     let settings = move || {
         let mut depths = ChatRetrieval::DEPTHS.to_vec();
         if !depths.contains(&defaults.passages) {
@@ -180,41 +259,46 @@ pub(super) fn ModelPicker(
             <button type="button" class="model-reset" on:click=move |_|{set_reader(None);set_retrieval.run(None);}>"Reset chat to Auto"</button>
         }.into_any()
     };
-    let options = move |p: Panel| {
-        let choose = move |id: &'static str| {
-            let mut c = untrack(current);
-            let m = ChatModel::from_id(id);
-            match p {
-                Reader => {
-                    set_reader(m);
-                    close();
-                    return;
-                }
-                Reviewer => c.reviewer = m,
-                Synthesis => c.synthesis = m,
-                Embedding => {
-                    c.embedding = ChatEmbedding::CHOICES
-                        .into_iter()
-                        .find(|v| v.id() == id)
-                        .unwrap_or(ChatEmbedding::Auto)
-                }
-                Reranking => {
-                    c.reranker = if id == "off" {
-                        ChatReranker::Off
-                    } else {
-                        ChatReranker::CHOICES
-                            .into_iter()
-                            .find(|v| v.id() == Some(id))
-                            .unwrap_or(ChatReranker::Auto)
-                    }
-                }
-                _ => return,
-            }
-            set_retrieval.run(Some(c));
-            if p != Embedding {
-                open(Settings);
-            }
+    let confirm = move |_| {
+        let (Some(p), Some(id)) = (panel.get_untracked(), pending.get_untracked()) else {
+            return;
         };
+        let mut c = untrack(current);
+        let m = ChatModel::from_id(id);
+        match p {
+            Reader => {
+                set_reader(m);
+                back();
+                return;
+            }
+            Reviewer => c.reviewer = m,
+            Synthesis => c.synthesis = m,
+            Embedding => {
+                c.embedding = ChatEmbedding::CHOICES
+                    .into_iter()
+                    .find(|v| v.id() == id)
+                    .unwrap_or(ChatEmbedding::Auto)
+            }
+            Reranking => {
+                c.reranker = if id == "off" {
+                    ChatReranker::Off
+                } else {
+                    ChatReranker::CHOICES
+                        .into_iter()
+                        .find(|v| v.id() == Some(id))
+                        .unwrap_or(ChatReranker::Auto)
+                }
+            }
+            _ => return,
+        }
+        let prepare_here = untrack(|| preview.get().is_some() && !matches!(count(), Some(Ok(0))));
+        set_retrieval.run(Some(c));
+        pending.set(None);
+        if !prepare_here {
+            open(Settings);
+        }
+    };
+    let options = move |p: Panel| {
         let selected = move || match p {
             Embedding => current().embedding.id(),
             Reranking => current().reranker.id().unwrap_or("off"),
@@ -246,8 +330,8 @@ pub(super) fn ModelPicker(
         };
         view! {
             {rows.into_iter().map(move |(id,name)|view!{
-                <button type="button" aria-pressed=move ||(selected()==id).to_string()
-                    on:click=move |_|choose(id)>
+                <button type="button" aria-pressed=move ||(pending.get().unwrap_or_else(selected)==id).to_string()
+                    on:click=move |_|pending.set((id!=untrack(selected)).then_some(id))>
                     <span>{name}{(id=="auto").then(||view!{<em>{hint}</em>})}</span>
                     {(!matches!(id,"auto"|"off")).then(||view!{<Health id/>})}
                 </button>
@@ -265,7 +349,7 @@ pub(super) fn ModelPicker(
             disabled=move ||locked.get() on:click=move |_|open(Reader)>
             <span>{move ||label(reader())}</span><Icon glyph=Glyph::Chevron/>
         </button>
-        <dialog node_ref=dialog class="model-picker" aria-labelledby="model-heading" on:close=move |_|panel.set(None)>
+        <dialog node_ref=dialog class="model-picker" aria-labelledby="model-heading" on:close=move |_|{pending.set(None);panel.set(None);}>
             <header>
                 <button type="button" class="icon-button" aria-label="Back to settings" hidden=move ||panel.get()==Some(Settings)
                     on:click=move |_|open(Settings)><Icon glyph=Glyph::Back/></button>
@@ -274,25 +358,37 @@ pub(super) fn ModelPicker(
             </header>
             <fieldset disabled=move ||locked.get()>
                 {move ||panel.get().map(|p|match p {
-                    Settings=>settings(),Ocr=>view!{<OcrOptions/>}.into_any(),_=>options(p)
+                    Settings=>settings(),Ocr=>view!{<OcrOptions back=Callback::new(move |()|open(Settings))/>}.into_any(),_=>options(p)
                 })}
-                <Show when=move ||panel.get()==Some(Embedding) && index_target.get().is_some()>
+                <Show when=show_index>
                     <div class="model-index" role="status">
-                        {move ||match missing.get(){
+                        {move ||match count(){
                             Some(Ok(0))=>view!{<p>"Index ready for selected sources."</p>}.into_any(),
                             Some(Ok(n))=>view!{
                                 <Show when=move ||!hide_notice.get()>
-                                    <p>{move ||format!("Preparing sends {} passages to {} and may use credits.",n,embedding_name(current().embedding))}</p>
+                                    <p>{move ||format!("Preparing sends {} passages to {} and may use credits.",n,embedding_name(preview.get().map_or_else(||current().embedding,|v|v.0)))}</p>
                                     <label><input type="checkbox" on:change=dismiss/>"Don’t show this again"</label>
                                 </Show>
+                                <Show when=move ||hide_notice.get() && pending.get().is_some()>
+                                    <p>{format!("{n} passages need indexing.")}</p>
+                                </Show>
+                                <Show when=move ||pending.get().is_none()>
                                 <button type="button" on:click=move |_|if let Some(target)=index_target.get_untracked(){prepare.dispatch(target);}>
                                     {move ||if prepare.pending().get(){"Preparing…".into()}else{format!("Prepare {n} passages")}}
                                 </button>
                                 {move ||prepare.value().get().and_then(Result::err).map(|e|view!{<p>{e.to_string()}</p>})}
+                                </Show>
                             }.into_any(),
                             Some(Err(e))=>view!{<p>{e.to_string()}</p>}.into_any(),
                             None=>view!{<p>"Checking index…"</p>}.into_any()
                         }}
+                    </div>
+                </Show>
+                <Show when=show_actions>
+                    <div class="model-actions">
+                        <button type="button" on:click=move |_|back()>"Cancel"</button>
+                        <button type="button" class="model-confirm" disabled=move ||pending.get().is_none() || (preview.get().is_some() && count().is_none())
+                            on:click=confirm>"Confirm"</button>
                     </div>
                 </Show>
             </fieldset>
