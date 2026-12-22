@@ -11,6 +11,9 @@ See [039 measurements](../specs/039-unify-chat-evidence/results.vi.md) and
 [040 results](../specs/040-route-chat-evidence/results.vi.md) for the implemented subset and remaining gaps.
 The [table and figure investigation](qa-tables-figures.vi.md) traces two AirQA
 failures back to PDF layout and compares the original chart with its source data.
+The [041 regression report](../specs/041-recover-pdf-evidence/results.vi.md)
+describes how chat uses positioned table cells and calibrated vector series before
+calling a visual reader. Existing PDFs need reprocessing to gain those passages.
 
 ## Interactive chat on branch 040
 
