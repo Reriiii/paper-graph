@@ -22,3 +22,6 @@ A public document supports a hybrid lookup with both services available. All cit
 
 ## Assumptions
 The researcher has a Cloudflare account with Workers AI access and Cohere credentials. The choice prioritizes evidence quality in experiment 029.
+
+## Usability regressions from the scoped trial
+Keep the question field usable with long model names on desktop and mobile. Show real reading and review progress without exposing drafts. For Vietnamese questions, explain insufficient evidence in Vietnamese within the selected scope. Identify compared papers by short titles and attach citations to their claims. Graph labels must leave connection targets accessible.

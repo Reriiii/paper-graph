@@ -4,6 +4,10 @@
 Expose an explicit NVIDIA retrieval choice for Cloudflare BGE-M3 followed by Cohere Rerank v5.0 Pro. Use it for the AirQA validation workspace. Keep generation, scope, citation validation and existing installation defaults intact.
 
 ## Technical context and project structure
+Use low reasoning effort for Nemotron 3.5 Super answer calls to reduce long waits. Keep independent review, output limits, Ultra and metadata generation unchanged.
+
+For the scoped trial fixes, separate composer controls from text, shorten graph labels and let clicks reach edges. Stream only stage changes before publication. Bind inline excerpt IDs to visible evidence before independent review and retain the existing citation snapshot checks. Test with offline fixtures and a small Playwright replay.
+
 Rust 2024, Tokio, reqwest and SQLite. Domain owns provider identifiers. Store migrates named vectors. Ingest and search agree on dimensions and ranking. The llm crate implements the metered embedding interface. Web loads the switch and credentials on the server and displays the choice.
 
 ## Constitution check
