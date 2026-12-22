@@ -316,6 +316,19 @@ pub enum NvidiaModel {
     Super,
 }
 impl NvidiaModel {
+    pub const CHOICES: [Self; 2] = [Self::Super, Self::Ultra];
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::CHOICES.into_iter().find(|m| m.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Super => "Nemotron 3.5 Super",
+            Self::Ultra => "Nemotron 3 Ultra",
+        }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Ultra => NVIDIA_CHAT,

@@ -67,6 +67,66 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
+    use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
+    let _router = CHAT_RENDER.read().await;
+    let mut stub = StubLanguageModel::new();
+    for _ in 0..2 {
+        stub = stub
+            .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":""}));
+    }
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(stub)
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let page = app.get(&format!("/topics/{topic}/ask")).await?;
+    assert!(page.text()?.contains(NVIDIA_SUPER) && page.text()?.contains(NVIDIA_CHAT));
+    let request = |model| {
+        json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"model":model})
+    };
+    let bad = events(&app, request("unknown")).await?;
+    assert!(matches!(
+        bad.as_slice(),
+        [AnswerEvent::Failed {
+            error: AppError::Validation { .. }
+        }]
+    ));
+    let first = events(&app, request(NVIDIA_SUPER)).await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = first.first()
+    else {
+        return Err("missing conversation".into());
+    };
+    let next = events(
+        &app,
+        json!({"topic_id":topic,"conversation_id":conversation_id,
+        "question":"What does the solar flare paper discuss?"}),
+    )
+    .await?;
+    assert!(matches!(
+        next.last(),
+        Some(AnswerEvent::Completed {
+            outcome: Outcome::Answered,
+            ..
+        })
+    ));
+    let calls = app.stub_model.requests();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.request.context.model.as_str())
+            .collect::<Vec<_>>(),
+        [NVIDIA_SUPER, NVIDIA_SUPER, NVIDIA_CHAT, NVIDIA_CHAT]
+    );
+    assert_eq!(app.state.settings.models.answer(), NVIDIA_CHAT);
+    Ok(())
+}
+
+#[tokio::test]
 async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()

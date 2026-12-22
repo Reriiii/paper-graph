@@ -1180,7 +1180,9 @@ button.cite-chip:hover { background: #434953; }
     font-weight: 500;
 }
 .ask-controls .chat-scope { display: flex; flex: none; align-items: center; gap: .25rem; }
-.ask-controls select { width: auto; max-width: 7.75rem; }
+.ask-controls .chat-model { min-width: 0; }
+.ask-controls select { width: auto; max-width: 100%; padding: .25rem .4rem; border-radius: .5rem; cursor: pointer; }
+.ask-controls select:enabled:hover { background: var(--surface); color: var(--ink); }
 .ask-controls select option { background: var(--surface); color: var(--ink); }
 .topic-workspace .ask-send { grid-area: 1 / 2; display: grid; place-items: center; width: var(--control); border-radius: 50%; }
 .ask-composer .ask-send:disabled { opacity: .8; }

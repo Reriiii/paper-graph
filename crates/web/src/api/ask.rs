@@ -17,7 +17,7 @@ use {
     domain::{
         chat::{ConversationScope, MessageView},
         dto::CitationView,
-        settings::ASK_MODELS,
+        settings::{ASK_MODELS, ModelProvider, NvidiaModel},
     },
     std::sync::Arc,
     store::{conversations::ConversationRepo, passages::PassageRepo},
@@ -73,16 +73,23 @@ pub async fn ask(
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
-        if let Some(model) = model
-            && service.settings.models.provider == domain::settings::ModelProvider::OpenAi
-        {
-            if !ASK_MODELS.iter().any(|option| option.id == model) {
-                return Err(AppError::validation(
-                    "model",
-                    "Choose a model from the Ask list.",
-                ));
+        if let Some(model) = model {
+            let nvidia = NvidiaModel::from_id(&model);
+            let openai = ASK_MODELS.iter().any(|option| option.id == model);
+            let settings = &mut Arc::make_mut(&mut service.settings).models;
+            match (settings.provider, nvidia) {
+                (ModelProvider::Nvidia, Some(choice)) => settings.nvidia_model = choice,
+                (ModelProvider::OpenAi, _) if openai => settings.answer_model = model,
+                // Saved tab preferences can outlive a provider change.
+                (ModelProvider::LlamaCpp, _) => {}
+                _ if openai || nvidia.is_some() => {}
+                _ => {
+                    return Err(AppError::validation(
+                        "model",
+                        "Choose a model from the Ask list.",
+                    ));
+                }
             }
-            Arc::make_mut(&mut service.settings).models.answer_model = model;
         }
         if let Some(pair) = graph_pair {
             if conversation_id.is_some()

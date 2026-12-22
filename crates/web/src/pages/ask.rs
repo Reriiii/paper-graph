@@ -27,7 +27,7 @@ use domain::{
     enums::{AnswerFlag, MessageRole, NoteKind, Outcome},
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
-    settings::ASK_MODELS,
+    settings::{ASK_MODELS, NvidiaModel},
 };
 use leptos::{html, prelude::*};
 use leptos_router::hooks::use_query_map;
@@ -107,6 +107,9 @@ enum GraphLaunch {
 
 impl Drafts {
     fn selected_model(&self) -> &'static str {
+        if let Some(model) = NvidiaModel::from_id(&self.model) {
+            return model.id();
+        }
         ASK_MODELS
             .iter()
             .find(|option| option.id == self.model)
@@ -837,28 +840,34 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             (_, count) => format!("{count} sources"),
                         }}</span>
                     </button>
-                    <Show
-                        when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some() || s.nvidia_key_configured.is_some()))
+                    <Show when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some()))
                         fallback=move || view! {
-                    <label><span class="sr-only">"Model"</span>
+                    <label class="chat-model"><span class="sr-only">"Model"</span>
                         <select disabled=move || busy.get() || blocked().is_some()
                             on:change=move |event| {
                                 drafts.update(|state| state.model = event_target_value(&event));
                                 persist();
                             }>
-                            <option value="" prop:selected=move || model.get().is_empty()>"Default model"</option>
-                            {ASK_MODELS.map(|option| view! {
-                                <option value=option.id prop:selected=move || model.get()==option.id>{option.label}</option>
-                            }).collect_view()}
+                            {move || if let Some(default) = paid.get().and_then(|s| s.nvidia_model) {
+                                NvidiaModel::CHOICES.map(|choice| view! {
+                                    <option value=choice.id() prop:selected=move || NvidiaModel::from_id(model.get()).unwrap_or(default)==choice>
+                                        {choice.label()}
+                                    </option>
+                                }).collect_view().into_any()
+                            } else {
+                                view! {
+                                    <option value="" prop:selected=move || model.get().is_empty() || NvidiaModel::from_id(model.get()).is_some()>"Default model"</option>
+                                    {ASK_MODELS.map(|option| view! {
+                                        <option value=option.id prop:selected=move || model.get()==option.id>{option.label}</option>
+                                    }).collect_view()}
+                                }.into_any()
+                            }}
                         </select>
                     </label>
                         }
                     >
-                        <span class="local-model" title=move || paid.get().and_then(|status| status.nvidia_model.map(|m|m.id().to_owned()).or(status.local_model))>
-                            {move || paid.get().and_then(|status| status.nvidia_model.map(|model| match model {
-                                domain::settings::NvidiaModel::Super => "Nemotron 3.5 Super",
-                                domain::settings::NvidiaModel::Ultra => "Nemotron 3 Ultra",
-                            }.to_owned()).or(status.local_model))}
+                        <span class="local-model" title="Configured local model">
+                            {move || paid.get().and_then(|status| status.local_model)}
                         </span>
                     </Show>
                 </div>
@@ -977,6 +986,8 @@ mod tests {
         state.selected = Some(ConversationId::new(1));
         let mut restored: Drafts = serde_json::from_str(&serde_json::to_string(&state)?)?;
         assert_eq!(restored.selected_model(), ASK_MODELS[1].id);
+        restored.model = NvidiaModel::Super.id().to_owned();
+        assert_eq!(restored.selected_model(), NvidiaModel::Super.id());
         restored.model = "retired".into();
         assert_eq!(restored.selected_model(), "");
         Ok(())
