@@ -70,6 +70,40 @@ fn options() -> AgentOptions {
 }
 
 #[tokio::test]
+async fn interactive_chat_stops_after_one_recovery() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"grep","value":"Maple","ids":[]}))
+            .with_json(json!({"action":"grep","value":"Birch","ids":[]})),
+    );
+    let (mut service, corpus, _) = setup(reader.clone()).await?;
+    Arc::make_mut(&mut service.settings).models.provider = domain::settings::ModelProvider::Nvidia;
+    let (tx, mut rx) = mpsc::channel(20);
+    service
+        .run(
+            corpus.topic,
+            None,
+            "How many Cedar templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            None,
+            &tx,
+        )
+        .await?;
+    assert_eq!(reader.requests().len(), 2);
+    let mut declined = false;
+    while let Ok(event) = rx.try_recv() {
+        if let AnswerEvent::Completed {
+            outcome, citations, ..
+        } = event
+        {
+            declined = outcome == Outcome::NotFound && citations.is_empty();
+        }
+    }
+    assert!(declined);
+    Ok(())
+}
+
+#[tokio::test]
 async fn malformed_review_does_not_start_another_generation() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

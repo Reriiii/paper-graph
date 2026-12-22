@@ -225,6 +225,7 @@ impl AskService {
         scope: &[PaperId],
         question: &str,
         options: &AgentOptions,
+        interactive: bool,
         mut on_stage: impl FnMut(AnswerStage) + Send,
     ) -> Result<ValidatedAnswer, AppError> {
         (options.progress)("retrieve");
@@ -294,12 +295,13 @@ impl AskService {
             return Err(failed("No searchable text available for agent review."));
         }
         let mut visible = evidence::initial(&all, &hits);
-        evidence::prefer_caption(question, &all, &mut visible);
+        let _ = evidence::prefer_caption(question, &all, &mut visible);
         let mut seen = HashSet::new();
         let mut states = HashSet::new();
         let mut feedback = String::new();
         let mut searches = Vec::new();
         let mut stalled = 0;
+        let mut reads = 0;
         let reader = self.model.as_ref();
         let name = self.settings.reader();
         let (reviewer, review_name) = options
@@ -307,6 +309,11 @@ impl AskService {
             .as_ref()
             .map_or((reader, name), |(m, n)| (m.as_ref(), n.as_str()));
         loop {
+            // One recovery for the whole interactive turn, even when each
+            // search finds more text. Explicit evaluation retains its policy.
+            if interactive && reads >= 2 {
+                return Ok(ValidatedAnswer::not_found());
+            }
             self.check_budget().await?;
             // The window limits one prompt. Further matches remain searchable.
             visible.truncate(32);
@@ -332,13 +339,14 @@ impl AskService {
             if seen.len() > before {
                 stalled = 0;
             }
-            if stalled >= 3 {
+            if !interactive && stalled >= 3 {
                 progress("no new evidence");
                 return self
                     .resolve_stall(topic, question, &visible, options, progress)
                     .await;
             }
             progress("read");
+            reads += 1;
             let step = generate_typed::<Decision>(reader, req, schema(false))
                 .await?
                 .value;
@@ -354,6 +362,9 @@ impl AskService {
             if (step.action == "abstain" && (!step.value.trim().is_empty() || !step.ids.is_empty()))
                 || !states.insert(state)
             {
+                if interactive {
+                    return Ok(ValidatedAnswer::not_found());
+                }
                 return self
                     .resolve_stall(topic, question, &visible, options, progress)
                     .await;
@@ -370,6 +381,9 @@ impl AskService {
                     }
                 }
                 feedback = format!("Opened {} requested excerpts.", selected.len());
+                if interactive && !selected.iter().any(|s| !seen.contains(&s.id)) {
+                    return Ok(ValidatedAnswer::not_found());
+                }
                 visible.retain(|row| !selected.iter().any(|s| s.id == row.id));
                 selected.extend(visible);
                 visible = selected;
@@ -379,6 +393,9 @@ impl AskService {
                 progress("grep");
                 stalled += 1;
                 let mut found = evidence::grep(&all, &seen, &step.value);
+                if interactive && found.is_empty() {
+                    return Ok(ValidatedAnswer::not_found());
+                }
                 feedback = format!(
                     "{} new matches for {:?}. Use new evidence or change the search.",
                     found.len(),
@@ -452,6 +469,9 @@ impl AskService {
                     return Ok(ValidatedAnswer::not_found());
                 }
                 _ => {
+                    if interactive && (reads >= 2 || verdict.gap.trim().is_empty()) {
+                        return Ok(ValidatedAnswer::not_found());
+                    }
                     progress("revise");
                     stalled += 1;
                     feedback = format!("Rejected {:?}. {}", proposal.claim, verdict.gap);

@@ -84,54 +84,100 @@ pub(super) fn initial<'a>(
     rows
 }
 
-// A caption and the first cells can fall on opposite sides of a chunk boundary.
-// Only promote a unique numbered caption in a single authorized document.
+pub(super) fn caption(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let (kind, number) = (words.next()?, words.next()?);
+        if !number.ends_with([':', '.']) {
+            return None;
+        }
+        visual_caption_key(kind, number)
+    })
+}
+
+// A caption can be above or below the data. Neighbors are candidates only.
 pub(super) fn prefer_caption<'a>(
     question: &str,
     all: &'a [Excerpt<'a>],
     visible: &mut Vec<&'a Excerpt<'a>>,
-) {
+) -> Option<usize> {
+    if all
+        .windows(2)
+        .any(|p| p[0].row.paper_id != p[1].row.paper_id)
+    {
+        return None;
+    }
     let words = question.split_whitespace();
     let mut labels = words
         .clone()
         .zip(words.skip(1))
         .filter_map(|(kind, label)| visual_caption_key(kind, label.trim_end_matches('?')));
-    let Some(label) = labels.next() else { return };
-    if labels.next().is_some()
-        || all
-            .windows(2)
-            .any(|p| p[0].row.paper_id != p[1].row.paper_id)
-    {
-        return;
+    let explicit = labels.next();
+    if labels.next().is_some() {
+        return None;
     }
     let mut matches = all.iter().enumerate().filter(|(_, s)| {
-        s.text.lines().any(|line| {
-            let mut parts = line.split_whitespace();
-            let Some((kind, number)) = parts.next().zip(parts.next()) else {
-                return false;
-            };
-            number.ends_with([':', '.'])
-                && visual_caption_key(kind, number).as_ref() == Some(&label)
-        })
+        let Some(key) = caption(s.text) else {
+            return false;
+        };
+        if let Some(label) = &explicit {
+            return *label == key;
+        }
+        // A high ranking passage may continue a split figure caption.
+        key.starts_with("figure ")
+            && visible.iter().take(12).any(|hit| {
+                (hit.id == s.id || hit.id == s.id + 1)
+                    && hit.row.page_start <= s.row.page_end
+                    && hit.text.split_whitespace().any(|w| {
+                        w.len() >= 5
+                            && question
+                                .split_whitespace()
+                                .any(|q| q.eq_ignore_ascii_case(w))
+                    })
+            })
     });
-    let Some((index, caption)) = matches.next() else {
-        return;
-    };
+    let (index, anchor) = matches.next()?;
     if matches.next().is_some() {
-        return;
+        return None;
     }
-    let nearby = all
+    let same_region = |s: &&Excerpt<'_>| {
+        s.row.page_start <= anchor.row.page_end
+            && s.row.page_end >= anchor.row.page_start
+            && caption(s.text).is_none()
+    };
+    let mut nearby = all[..index]
         .iter()
-        .enumerate()
-        .skip(index.saturating_sub(1))
-        .take_while(|(i, _)| *i <= index + 1)
-        .map(|(_, s)| s)
-        .filter(|s| {
-            s.row.page_start <= caption.row.page_end && s.row.page_end >= caption.row.page_start
-        })
+        .rev()
+        .take(6)
+        .take_while(same_region)
         .collect::<Vec<_>>();
+    nearby.reverse();
+    nearby.push(anchor);
+    nearby.extend(all[index + 1..].iter().take(6).take_while(same_region));
+    if question
+        .split_whitespace()
+        .any(|w| w.eq_ignore_ascii_case("baselines") || w.eq_ignore_ascii_case("baseline"))
+    {
+        let mut headings = all.iter().enumerate().filter(|(_, s)| {
+            s.text.lines().any(|line| {
+                line.trim()
+                    .trim_end_matches(['.', ':'])
+                    .eq_ignore_ascii_case("baselines")
+            })
+        });
+        if let Some((start, _)) = headings.next()
+            && headings.next().is_none()
+        {
+            for s in all.iter().skip(start).take(4) {
+                if !nearby.iter().any(|r| r.id == s.id) {
+                    nearby.push(s);
+                }
+            }
+        }
+    }
     visible.retain(|s| !nearby.iter().any(|r| r.id == s.id));
     visible.splice(..0, nearby);
+    explicit.map(|_| index)
 }
 
 pub(super) fn grep<'a>(
@@ -409,9 +455,10 @@ mod tests {
     fn numbered_caption_brings_adjacent_rows_without_relabeling_evidence() {
         let rows = [
             "Overview",
-            "Unrelated text",
+            "Figure 4: Network",
             "Table 2: Results",
             "Maple 163",
+            "Oak 47",
             "Table 20: Other",
         ]
         .into_iter()
@@ -435,12 +482,31 @@ mod tests {
         .collect::<Vec<_>>();
         let all = excerpts(&rows);
         let mut visible = initial(&all, &rows[..1]);
+        prefer_caption("What is the Network diagram?", &all, &mut visible);
+        assert_eq!(visible.len(), 1);
+        let mut figure = initial(&all, &rows[1..2]);
+        prefer_caption("What is the Network diagram?", &all, &mut figure);
+        assert!(figure.iter().any(|s| s.id == 1));
+        assert!(!figure.iter().any(|s| s.id == 3));
         prefer_caption("Compare Table 2 and Table 20", &all, &mut visible);
         assert_eq!(visible.len(), 1);
         prefer_caption("Maple in Table 2?", &all, &mut visible);
         assert!(visible.iter().any(|s| s.id == 4 && s.text == "Maple 163"));
-        assert!(!visible.iter().any(|s| s.id == 5));
+        assert!(visible.iter().any(|s| s.id == 5));
+        assert!(!visible.iter().any(|s| s.id == 6));
         assert_eq!(visible.iter().filter(|s| s.id == 1).count(), 1);
+        let mut separated = rows.clone();
+        separated[3].page_start = 2;
+        separated[3].page_end = 2;
+        let all = excerpts(&separated);
+        let mut selected = initial(&all, &separated[..1]);
+        prefer_caption("Maple in Table 2?", &all, &mut selected);
+        assert!(!selected.iter().any(|s| s.id >= 4));
+        separated[3].paper_id = PaperId::new(2);
+        let all = excerpts(&separated);
+        let mut selected = initial(&all, &separated[..1]);
+        prefer_caption("Maple in Table 2?", &all, &mut selected);
+        assert_eq!(selected.len(), 1);
     }
 
     #[test]

@@ -611,7 +611,7 @@ impl AskService {
                 biased;
                 () = tx.closed() => Err(ModelError::Cancelled.into()),
                 () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
-                answer = self.investigate(topic,&scope,&query,&options,|stage| {
+                answer = self.investigate(topic,&scope,&query,&options,interactive,|stage| {
                     if let Some(step) = output.step(stage) {
                         // A slow client must never block the answer.
                         let _ = tx.try_send(AnswerEvent::Progress { step });
