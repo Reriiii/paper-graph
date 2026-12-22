@@ -1343,11 +1343,11 @@ button.cite-chip:hover { background: #434953; }
 .graph-node.pinned circle { stroke: #c9771e; stroke-width: 3; }
 .graph-node text { pointer-events: all; font-size: 11px; font-weight: 650; }
 .graph-node .node-citations { fill: var(--canvas); font-variant-numeric: tabular-nums; }
-.graph-node .node-label { font-size: 13px; fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 3; }
+.graph-node .node-label { pointer-events: none; font-size: 13px; fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 3; }
 .graph-node.compact:not(:hover, :focus, .active) .node-label { display: none; }
 .graph-node:is(:hover, :focus, .active) circle { fill: var(--selected); stroke-width: 3; }
 .graph-edge path, .graph-overview-edge path { fill: none; }
-.graph-edge .edge-hit { stroke: transparent; stroke-width: 14; }
+.graph-edge .edge-hit { stroke: transparent; stroke-width: 18px; vector-effect: non-scaling-stroke; }
 :is(.graph-edge, .graph-overview-edge) .edge-stroke { stroke: var(--cites); stroke-width: 2; }
 :is(.graph-edge, .graph-overview-edge)[data-kind="similar"] .edge-stroke { stroke: var(--similar); stroke-dasharray: 6 4; }
 :is(.graph-edge, .graph-overview-edge)[data-kind="manual"] .edge-stroke { stroke: var(--manual); }
