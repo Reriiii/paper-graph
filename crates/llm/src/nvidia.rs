@@ -4,7 +4,10 @@ use crate::traits::{
     JsonResponse, JsonSchema, LanguageModel, ModelError, ModelInfo, Rankings, TextEvent, Usage,
     check_embeddings,
 };
-use domain::settings::{NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK, NVIDIA_SUPER};
+use domain::{
+    enums::UsageOperation,
+    settings::{NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK, NVIDIA_SUPER},
+};
 use futures::{
     StreamExt,
     future::BoxFuture,
@@ -145,7 +148,7 @@ impl Nvidia {
             InputMessage::User(t) => json!({"role":"user","content":t}),
             InputMessage::Assistant(t) => json!({"role":"assistant","content":t}),
         }));
-        let mut body = json!({"model":model,"messages":messages,"temperature":0,"max_tokens":8192});
+        let mut body = chat_body(&model, request.context.operation, messages);
         if let Some(s) = format {
             body["response_format"] = json!({"type":"json_schema","json_schema":{"name":s.name,"strict":s.strict,"schema":s.schema}});
         }
@@ -232,6 +235,14 @@ fn ordered<T>(count: usize, rows: impl Iterator<Item = (usize, T)>) -> Result<Ve
         .map(|item| item.ok_or_else(invalid))
         .collect()
 }
+fn chat_body(model: &str, operation: UsageOperation, messages: Vec<Value>) -> Value {
+    let mut body = json!({"model":model,"messages":messages,"temperature":0,"max_tokens":8192});
+    if model == NVIDIA_SUPER && operation == UsageOperation::Answer {
+        body["reasoning_effort"] = json!("low");
+    }
+    body
+}
+
 fn decode_chat(bytes: &[u8], model: &str) -> Result<(String, Usage), ModelError> {
     #[derive(Deserialize)]
     struct Response {
@@ -352,6 +363,25 @@ impl Embedder for Nvidia {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lower_reasoning_effort_only_for_super_answers() {
+        let body = |model, op| chat_body(model, op, vec![]);
+        assert_eq!(
+            body(NVIDIA_SUPER, UsageOperation::Answer)["reasoning_effort"],
+            "low"
+        );
+        assert!(
+            body(NVIDIA_CHAT, UsageOperation::Answer)
+                .get("reasoning_effort")
+                .is_none()
+        );
+        assert!(
+            body(NVIDIA_SUPER, UsageOperation::Metadata)
+                .get("reasoning_effort")
+                .is_none()
+        );
+    }
+
     #[test]
     fn provider_indices_must_be_a_permutation() -> Result<(), ModelError> {
         assert_eq!(ordered(2, [(1, 9), (0, 5)].into_iter())?, [5, 9]);
