@@ -325,6 +325,61 @@ async fn ambiguous_split_requests_the_denominator_then_reuses_the_question()
 }
 
 #[tokio::test]
+async fn interactive_graph_uses_only_authorized_links_when_enabled() -> Result<(), Box<dyn Error>> {
+    use domain::settings::{ChatEmbedding, ChatReranker, ChatRetrieval, ModelProvider};
+    let corpus = graph_corpus().await?;
+    // Both keyword slots match Origin. Only a graph expansion can add its citing paper.
+    let question = "How is Cedar Origin related to optical pulse calibration, samples per minute and harbor sensor drift?";
+    for (enabled, fixed, expected) in [
+        (false, false, false),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let mut settings = Settings::default();
+        settings.models.provider = ModelProvider::Nvidia;
+        settings.graph.assisted_chat = enabled;
+        settings.retrieval.chat = Some(ChatRetrieval {
+            embedding: ChatEmbedding::Keyword,
+            reranker: ChatReranker::Off,
+            ..ChatRetrieval::automatic(2)
+        });
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"abstain","ids":[],"value":""}))
+                .with_json(json!({"verdict":"abstain","gap":""})),
+        );
+        let service = AskService {
+            db: corpus.db.clone(),
+            settings: Arc::new(settings),
+            model: reader.clone(),
+            embedder: Arc::new(HashEmbedder),
+            key_configured: true,
+            image_verifier: None,
+        };
+        let (tx, _rx) = mpsc::channel(20);
+        let scope = if fixed {
+            vec![corpus.paper_ids["origin.md"]]
+        } else {
+            vec![]
+        };
+        service
+            .run(corpus.topic, None, question.into(), scope, None, &tx)
+            .await?;
+        let requests = reader.requests();
+        let input = format!(
+            "{:?}",
+            requests.first().ok_or("missing reader")?.request.input
+        );
+        assert_eq!(
+            input.contains("Juniper Follow-Up"),
+            expected,
+            "graph={enabled} fixed={fixed}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn interactive_chat_stops_after_one_recovery() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

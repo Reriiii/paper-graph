@@ -251,9 +251,15 @@ impl AskService {
             ));
         }
         let hits = match retriever
-            .retrieve(topic, scope, question)
+            .retrieve_mode(
+                topic,
+                scope,
+                question,
+                interactive && self.settings.graph.assisted_chat,
+            )
             .await
             .map_err(|e| failed(&e.to_string()))?
+            .retrieval
         {
             search::hybrid::Retrieval::Hits { passages, degraded } => {
                 if degraded {

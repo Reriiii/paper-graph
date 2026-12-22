@@ -220,6 +220,29 @@ async fn real_rate_limit_supersedes_cached_health_for_next_auto_turn() -> TestRe
 }
 
 #[tokio::test]
+async fn nvidia_local_image_verification_requires_an_explicit_nonconflicting_port() -> TestResult {
+    let mut settings = domain::settings::Settings::default();
+    settings.models.provider = ModelProvider::Nvidia;
+    settings.models.local_vision_port = Some(settings.models.local_port);
+    assert!(settings.validate().is_err());
+    for enabled in [false, true] {
+        let app = TestApp::builder()
+            .settings(|s| {
+                s.models.provider = ModelProvider::Nvidia;
+                if enabled {
+                    s.models.local_vision_port = std::num::NonZeroU16::new(8082);
+                }
+            })
+            .build()?;
+        assert_eq!(
+            app.state.ask_service().await?.image_verifier.is_some(),
+            enabled
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
     use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;

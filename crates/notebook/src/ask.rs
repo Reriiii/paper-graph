@@ -92,6 +92,13 @@ struct TurnOutput<'a> {
 }
 
 impl TurnOutput<'_> {
+    fn progress(&mut self, stage: AnswerStage) {
+        if let Some(step) = self.step(stage) {
+            // A slow client must never block the answer.
+            let _ = self.tx.try_send(AnswerEvent::Progress { step });
+        }
+    }
+
     fn step(&mut self, stage: AnswerStage) -> Option<AnswerStep> {
         let (start, steps) = self.activity.as_mut()?;
         if steps.len() >= 64 || steps.last().is_some_and(|last| last.stage == stage) {
@@ -164,7 +171,7 @@ async fn verified_visual_answer(
     passage: RetrievedPassage,
     property: VisualProperty,
     question: &str,
-    tx: &Sender<AnswerEvent>,
+    output: &mut TurnOutput<'_>,
 ) -> Result<Option<ValidatedAnswer>, AppError> {
     let (Some(visual), Ok(page)) = (
         PdfVisual::from_quote(&passage.text),
@@ -172,6 +179,7 @@ async fn verified_visual_answer(
     ) else {
         return Ok(None);
     };
+    output.progress(AnswerStage::Opening);
     let Some(text) = verifier
         .verify(passage.paper_id, page, visual, property, question)
         .await
@@ -188,7 +196,7 @@ async fn verified_visual_answer(
     let sources = AnswerSources::new(&passages);
     let answer = sources.validate(&text)?;
     emit(
-        tx,
+        output.tx,
         AnswerEvent::Sources {
             sources: sources.previews(),
         },
@@ -661,29 +669,40 @@ impl AskService {
         )
         .await?;
         output.step(AnswerStage::Searching);
-        let result = if interactive && ambiguous_split(question) {
-            let mut clarification = ValidatedAnswer::not_found();
-            clarification.text = SPLIT_QUESTION.into();
-            Ok(clarification)
-        } else if let Some(options) = agent {
-            let query = retrieval_query(question, &history);
-            tokio::select! {
-                biased;
-                () = tx.closed() => Err(ModelError::Cancelled.into()),
-                () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
-                answer = self.investigate(topic,&scope,&query,&options,interactive,|stage| {
-                    if let Some(step) = output.step(stage) {
-                        // A slow client must never block the answer.
-                        let _ = tx.try_send(AnswerEvent::Progress { step });
-                    }
-                }) => answer,
+        let deadline = agent.as_ref().map_or_else(
+            || std::time::Instant::now() + std::time::Duration::from_secs(300),
+            |options| options.deadline,
+        );
+        let work = async {
+            if interactive && ambiguous_split(question) {
+                let mut clarification = ValidatedAnswer::not_found();
+                clarification.text = SPLIT_QUESTION.into();
+                return Ok(clarification);
             }
-        } else {
-            within_deadline(
-                std::time::Duration::from_secs(300),
-                self.answer(topic, &scope, question, history, purpose, &mut output),
-            )
-            .await
+            let query = retrieval_query(question, &history);
+            // Explicit agent evaluations exercise the requested policy alone.
+            if (agent.is_none() || interactive)
+                && let Some(answer) = self
+                    .document_answer(topic, &scope, question, &query, purpose, &mut output)
+                    .await?
+            {
+                return Ok(answer);
+            }
+            if let Some(options) = agent {
+                self.investigate(topic, &scope, &query, &options, interactive, |stage| {
+                    output.progress(stage);
+                })
+                .await
+            } else {
+                self.answer(topic, &scope, question, history, purpose, &mut output)
+                    .await
+            }
+        };
+        let result = tokio::select! {
+            biased;
+            () = tx.closed() => Err(ModelError::Cancelled.into()),
+            () = tokio::time::sleep_until(deadline.into()) => Err(ModelError::Timeout.into()),
+            answer = work => answer,
         };
         let activity = output.activity.take().map(|(start, steps)| AnswerActivity {
             retrieval: self.settings.chat_retrieval(),
@@ -759,22 +778,21 @@ impl AskService {
         }
     }
 
-    async fn answer(
+    async fn document_answer(
         &self,
         topic: TopicId,
         scope: &[PaperId],
         question: &str,
-        history: Vec<Message>,
+        query: &str,
         purpose: Option<&'static str>,
         output: &mut TurnOutput<'_>,
-    ) -> Result<ValidatedAnswer, AppError> {
+    ) -> Result<Option<ValidatedAnswer>, AppError> {
         let tx = output.tx;
         let retriever = Retriever::new(
             self.db.clone(),
             self.embedder.clone(),
             RetrievalConfig::from(self.settings.as_ref()),
         );
-        let query = retrieval_query(question, &history).into_owned();
         let collection = if purpose.is_none() && query == question {
             crate::collection::Plan::parse(question)
         } else {
@@ -784,12 +802,13 @@ impl AskService {
             output.record(&AnswerSources::new(&[]), AttemptReason::IncompleteSet, None);
             let mut answer = ValidatedAnswer::not_found();
             answer.text = "Select one paper so I can verify the complete set of entries.".into();
-            return Ok(answer);
+            return Ok(Some(answer));
         }
         let mut missing_embedded_count = false;
         if purpose.is_none()
             && let Some((page, color)) = boxed_url_question(question)
         {
+            output.progress(AnswerStage::Opening);
             let matches = retriever
                 .boxed_urls(topic, scope, page, color)
                 .await
@@ -811,11 +830,11 @@ impl AskService {
                             },
                         )
                         .await?;
-                        return Ok(answer);
+                        return Ok(Some(answer));
                     }
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(Some(ValidatedAnswer::not_found()));
                 }
-                _ => return Ok(ValidatedAnswer::not_found()),
+                _ => return Ok(Some(ValidatedAnswer::not_found())),
             }
         }
         if purpose.is_none()
@@ -823,27 +842,29 @@ impl AskService {
             && let Some(verifier) = &self.image_verifier
             && let Some((page, property)) = visual_question(question)
         {
+            output.progress(AnswerStage::Opening);
             let passage = retriever
                 .image_region(topic, scope, page)
                 .await
                 .map_err(|error| retrieval_error(SearchError::Store(error)))?;
             if let Some(passage) = passage {
                 if let Some(answer) =
-                    verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
+                    verified_visual_answer(verifier.as_ref(), passage, property, question, output)
                         .await?
                 {
-                    return Ok(answer);
+                    return Ok(Some(answer));
                 }
                 let mut refusal = ValidatedAnswer::not_found();
                 refusal.text =
                     "I couldn’t verify the requested detail in the original PDF image.".into();
-                return Ok(refusal);
+                return Ok(Some(refusal));
             }
             missing_embedded_count = property == VisualProperty::Count;
         }
         if purpose.is_none()
             && let Some((labels, condition)) = chart_gap_question(question)
         {
+            output.progress(AnswerStage::Calculating);
             let rows = retriever
                 .chart_series(topic, scope)
                 .await
@@ -857,13 +878,14 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok(answer);
+                return Ok(Some(answer));
             }
-            return Ok(ValidatedAnswer::not_found());
+            return Ok(Some(ValidatedAnswer::not_found()));
         }
         if purpose.is_none()
             && let Some(condition) = country_max_condition(question)
         {
+            output.progress(AnswerStage::Calculating);
             let rows = retriever
                 .chart_series(topic, scope)
                 .await
@@ -877,12 +899,13 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok(answer);
+                return Ok(Some(answer));
             }
         }
         if purpose.is_none()
             && let Some((metric, operands)) = count_operands(question)
         {
+            output.progress(AnswerStage::Calculating);
             let rows = retriever
                 .count_rows(topic, scope, metric, operands)
                 .await
@@ -896,7 +919,7 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok(answer);
+                return Ok(Some(answer));
             }
         }
         if purpose.is_none()
@@ -907,16 +930,21 @@ impl AskService {
                 .page_snapshot(topic, scope, target.page, target.caption)
                 .await
                 .map_err(|error| retrieval_error(SearchError::Store(error)))?
-            && let Some(answer) =
-                verified_visual_answer(verifier.as_ref(), passage, target.property, question, tx)
-                    .await?
+            && let Some(answer) = verified_visual_answer(
+                verifier.as_ref(),
+                passage,
+                target.property,
+                question,
+                output,
+            )
+            .await?
         {
-            return Ok(answer);
+            return Ok(Some(answer));
         }
         if missing_embedded_count {
             let mut refusal = ValidatedAnswer::not_found();
             refusal.text = "I couldn’t verify a count from the original PDF. Select one paper and specify its PDF page.".into();
-            return Ok(refusal);
+            return Ok(Some(refusal));
         }
         if retriever.image_only(topic, scope).await? {
             if purpose.is_none()
@@ -932,10 +960,10 @@ impl AskService {
                     == Some(1)
                 && let Some(passage) = retriever.page_snapshot(topic, scope, Some(1), None).await?
                 && let Some(answer) =
-                    verified_visual_answer(verifier.as_ref(), passage, property, question, tx)
+                    verified_visual_answer(verifier.as_ref(), passage, property, question, output)
                         .await?
             {
-                return Ok(answer);
+                return Ok(Some(answer));
             }
             output.record(&AnswerSources::new(&[]), AttemptReason::ImageOnly, None);
             emit(
@@ -951,9 +979,10 @@ impl AskService {
             } else {
                 "This paper has images but no searchable text. Import a copy with OCR so I can search it."
             }.into();
-            return Ok(answer);
+            return Ok(Some(answer));
         }
         if let Some(plan) = collection {
+            output.progress(AnswerStage::Calculating);
             let scan = retriever.ordered_body(topic, scope).await?;
             let limit = RetrievalConfig::from(self.settings.as_ref()).top_n;
             if let Some(checked) = plan.execute(scan.as_deref().unwrap_or_default(), limit)? {
@@ -969,14 +998,33 @@ impl AskService {
                     },
                 )
                 .await?;
-                return Ok(checked.answer);
+                return Ok(Some(checked.answer));
             }
             output.record(&AnswerSources::new(&[]), AttemptReason::IncompleteSet, None);
             let mut answer = ValidatedAnswer::not_found();
             answer.text =
                 "I couldn't verify the complete set of entries in the selected source.".into();
-            return Ok(answer);
+            return Ok(Some(answer));
         }
+        Ok(None)
+    }
+
+    async fn answer(
+        &self,
+        topic: TopicId,
+        scope: &[PaperId],
+        question: &str,
+        history: Vec<Message>,
+        purpose: Option<&'static str>,
+        output: &mut TurnOutput<'_>,
+    ) -> Result<ValidatedAnswer, AppError> {
+        let tx = output.tx;
+        let retriever = Retriever::new(
+            self.db.clone(),
+            self.embedder.clone(),
+            RetrievalConfig::from(self.settings.as_ref()),
+        );
+        let query = retrieval_query(question, &history).into_owned();
         let mut retrieval = if purpose.is_none() {
             Some(
                 retriever

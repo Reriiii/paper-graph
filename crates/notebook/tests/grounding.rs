@@ -636,7 +636,7 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
         return Err("expected chart, URL, image and snapshot passages".into());
     };
     let model = Arc::new(StubLanguageModel::new());
-    let service = AskService {
+    let mut service = AskService {
         db: corpus.db.clone(),
         settings: Arc::new(Settings::default()),
         model: model.clone(),
@@ -678,91 +678,97 @@ async fn visual_and_numeric_grounding_use_only_live_single_page_evidence()
     }
     let photo = "How many children are in the photograph on page 3?";
     let numeric = "What is the percentage-point difference between Northland and Eastland for respondents for whom local parks are important?";
-    for (question, scope, expected) in [
-        (
-            "What is the label above the arrow in Figure 7?",
-            vec![paper],
-            Some((*snapshot_id, "2", "Solar input")),
-        ),
-        (
-            "What is the label above the arrow in the diagram on page 2?",
-            vec![paper],
-            Some((*snapshot_id, "2", "Solar input")),
-        ),
-        (
-            "What is the web address in the orange box on page 2?",
-            vec![paper],
-            Some((*url_id, "2", "https://example.org/Sample6gb")),
-        ),
-        (
-            "What is the URL in the green box on page 2?",
-            vec![paper],
-            None,
-        ),
-        (photo, vec![paper], Some((*image_id, "3", "**2**"))),
-        (
-            "What is the color of the pin in the map on page 3?",
-            vec![paper],
-            Some((*image_id, "3", "**yellow**")),
-        ),
-        (
-            "What text is written in the orange box on page 3?",
-            vec![paper],
-            Some((*image_id, "3", "Start search")),
-        ),
-        (
-            "What text is written in the green box on page 3?",
-            vec![paper],
-            None,
-        ),
-        ("How many rows are in Table 3?", vec![paper], None),
-        ("How many rows are in Table 3?", vec![paper, other], None),
-        ("How many rows are in Table 3?", vec![], None),
-        (photo, vec![paper, other], None),
-        (photo, vec![other], None),
-        (
-            "How many children are in the photograph on page 2?",
-            vec![paper],
-            None,
-        ),
-        (
-            numeric,
-            vec![paper],
-            Some((*chart_id, "2", "**3 percentage points**")),
-        ),
-        (numeric, vec![other], None),
+    for provider in [
+        domain::settings::ModelProvider::OpenAi,
+        domain::settings::ModelProvider::Nvidia,
     ] {
-        let (tx, mut rx) = mpsc::channel(16);
-        service
-            .run(corpus.topic, None, question.into(), scope, None, &tx)
-            .await?;
-        let mut answer = String::new();
-        let mut completed = None;
-        while let Ok(event) = rx.try_recv() {
-            match event {
-                AnswerEvent::Delta { text } => answer.push_str(&text),
-                AnswerEvent::Completed {
-                    outcome, citations, ..
-                } => completed = Some((outcome, citations)),
-                _ => {}
+        Arc::make_mut(&mut service.settings).models.provider = provider;
+        for (question, scope, expected) in [
+            (
+                "What is the label above the arrow in Figure 7?",
+                vec![paper],
+                Some((*snapshot_id, "2", "Solar input")),
+            ),
+            (
+                "What is the label above the arrow in the diagram on page 2?",
+                vec![paper],
+                Some((*snapshot_id, "2", "Solar input")),
+            ),
+            (
+                "What is the web address in the orange box on page 2?",
+                vec![paper],
+                Some((*url_id, "2", "https://example.org/Sample6gb")),
+            ),
+            (
+                "What is the URL in the green box on page 2?",
+                vec![paper],
+                None,
+            ),
+            (photo, vec![paper], Some((*image_id, "3", "**2**"))),
+            (
+                "What is the color of the pin in the map on page 3?",
+                vec![paper],
+                Some((*image_id, "3", "**yellow**")),
+            ),
+            (
+                "What text is written in the orange box on page 3?",
+                vec![paper],
+                Some((*image_id, "3", "Start search")),
+            ),
+            (
+                "What text is written in the green box on page 3?",
+                vec![paper],
+                None,
+            ),
+            ("How many rows are in Table 3?", vec![paper], None),
+            ("How many rows are in Table 3?", vec![paper, other], None),
+            ("How many rows are in Table 3?", vec![], None),
+            (photo, vec![paper, other], None),
+            (photo, vec![other], None),
+            (
+                "How many children are in the photograph on page 2?",
+                vec![paper],
+                None,
+            ),
+            (
+                numeric,
+                vec![paper],
+                Some((*chart_id, "2", "**3 percentage points**")),
+            ),
+            (numeric, vec![other], None),
+        ] {
+            let (tx, mut rx) = mpsc::channel(16);
+            service
+                .run(corpus.topic, None, question.into(), scope, None, &tx)
+                .await?;
+            let mut answer = String::new();
+            let mut completed = None;
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    AnswerEvent::Delta { text } => answer.push_str(&text),
+                    AnswerEvent::Completed {
+                        outcome, citations, ..
+                    } => completed = Some((outcome, citations)),
+                    _ => {}
+                }
+            }
+            let (outcome, citations) = completed.ok_or("expected a completed turn")?;
+            if let Some((id, page, value)) = expected {
+                assert_eq!(outcome, Outcome::Answered);
+                let [citation] = citations.as_slice() else {
+                    return Err("expected one citation".into());
+                };
+                assert_eq!(citation.passage_id, Some(id));
+                assert_eq!(citation.page, page);
+                assert!(passages.current_citation(corpus.topic, citation).await?);
+                assert!(answer.contains(value), "{answer}");
+            } else {
+                assert_eq!(outcome, Outcome::NotFound);
+                assert!(citations.is_empty());
             }
         }
-        let (outcome, citations) = completed.ok_or("expected a completed turn")?;
-        if let Some((id, page, value)) = expected {
-            assert_eq!(outcome, Outcome::Answered);
-            let [citation] = citations.as_slice() else {
-                return Err("expected one citation".into());
-            };
-            assert_eq!(citation.passage_id, Some(id));
-            assert_eq!(citation.page, page);
-            assert!(passages.current_citation(corpus.topic, citation).await?);
-            assert!(answer.contains(value), "{answer}");
-        } else {
-            assert_eq!(outcome, Outcome::NotFound);
-            assert!(citations.is_empty());
-        }
+        assert!(model.requests().is_empty());
     }
-    assert!(model.requests().is_empty());
     let changed = AskService {
         image_verifier: Some(Arc::new(ReplacingImageVerifier(corpus.db.clone()))),
         ..service
