@@ -21,6 +21,35 @@ and [en_dict.txt](https://github.com/PaddlePaddle/PaddleOCR/blob/2172c14bf65ceac
 The expected filenames are `ch_PP-OCRv4_det_infer.onnx`,
 `en_PP-OCRv4_rec_infer.onnx` and `en_dict.txt`.
 
+### English word spacing
+
+The pinned English recognizer emits 97 classes, including the CTC blank.
+The upstream dictionary has 95 entries and already ends in a space. With
+`pdf_oxide` 0.3.78 the last class is then skipped, joining words together.
+Keep the original dictionary as a backup and append one additional line
+containing a single ASCII space and LF to the working copy **once**.
+The resulting 96-entry file has SHA-256
+`aab362a7748f5e47d2440f67ecbcb7aab0f1a4d43dda470edb46570fbccf7f82`.
+This adjustment is specific to the pinned model and dictionary above.
+
+### Windows development server
+
+Place the verified runtime DLLs and accompanying notices under `target/debug`
+beside the server executable. Restore them after `cargo clean`. In the existing
+`[ingest]` section, set `ocr_model_dir` to the full model directory and leave
+`ocr_disabled` unset or false. Start the server from the repository root with
+the OCR feature on each restart.
+
+```powershell
+$env:PATH = "$PWD\.codex\bin;$env:PATH"
+cargo leptos watch --bin-features ssr,ocr-ort
+```
+
+Check **Chat settings → PDF text & OCR** for **Files installed**. Import an
+image-only PDF in a test workspace, then search for two adjacent words in
+keyword mode. Verify the page number and word spacing. Existing sources
+retain their previous extraction until you explicitly reprocess them.
+
 ## Kaggle benchmark setup
 
 The [reported run](full-benchmark.md) used private notebooks. To repeat the
