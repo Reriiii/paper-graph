@@ -14,8 +14,8 @@ use std::collections::HashSet;
 
 pub(super) struct Excerpt<'a> {
     pub id: usize,
-    row: &'a RetrievedPassage,
-    text: &'a str,
+    pub(super) row: &'a RetrievedPassage,
+    pub(super) text: &'a str,
 }
 
 impl Excerpt<'_> {

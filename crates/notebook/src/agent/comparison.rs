@@ -1,0 +1,254 @@
+//! Check a closed set of named method columns in a single table.
+//! Keep the caption, header, row and group label in the cited excerpts.
+use super::{
+    Decision, ValidatedAnswer,
+    evidence::{Excerpt, propose},
+};
+
+// A common scale allows exact ordering without rounding or accepting NaN.
+fn decimal(s: &str) -> Option<u128> {
+    let (whole, frac) = match s.split_once('.') {
+        Some((_, "")) => return None,
+        Some(parts) => parts,
+        None => (s, ""),
+    };
+    if whole.is_empty()
+        || frac.len() > 12
+        || !whole
+            .bytes()
+            .chain(frac.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let units = whole.parse::<u128>().ok()?.checked_mul(1_000_000_000_000)?;
+    let fraction = format!("{frac:0<12}").parse::<u128>().ok()?;
+    units.checked_add(fraction)
+}
+
+fn cells<'a>(mut words: &'a [&str], count: usize) -> Option<(Vec<u128>, &'a [&'a str])> {
+    let mut values = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (value, rest) = words.split_first()?;
+        values.push(decimal(value)?);
+        words = rest;
+        if let ["±", error, rest @ ..] = words {
+            decimal(error)?;
+            words = rest;
+        }
+    }
+    Some((values, words))
+}
+
+fn winner<'a>(caption: &str, row: &'a str, question: &str, choices: &str) -> Option<&'a str> {
+    let title = caption.to_ascii_lowercase();
+    let mut metrics = title
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|m| match m {
+            "mae" | "mse" | "rmse" | "wer" | "cer" => Some((m, false)),
+            "accuracy" | "recall" | "precision" | "f1" | "bleu" => Some((m, true)),
+            _ => None,
+        });
+    let (metric, larger) = metrics.next()?;
+    if metrics.next().is_some()
+        || !question
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == metric)
+    {
+        return None;
+    }
+    let largest = question.contains("highest")
+        || question.contains("largest")
+        || question.contains("maximum");
+    let smallest = question.contains("lowest")
+        || question.contains("smallest")
+        || question.contains("minimum");
+    if largest && smallest
+        || [
+            " not ",
+            " except ",
+            "second",
+            "third",
+            "worst",
+            "excluding",
+            "difference",
+            "change",
+            "improvement",
+            "explain",
+            "why",
+            "how much",
+        ]
+        .iter()
+        .any(|term| question.contains(term))
+    {
+        return None;
+    }
+    let maximize = largest || (!smallest && larger);
+    let (_, scope) = question.rsplit_once(" dataset ")?;
+    let (group, selector) = scope.split_once(" with ")?;
+    let (axis, level) = selector.split_once(' ')?;
+    let names: Vec<_> = choices
+        .trim_end_matches('.')
+        .split([',', ' '])
+        .filter(|s| !matches!(*s, "" | "and" | "or"))
+        .collect();
+    if !(2..=12).contains(&names.len()) || group.is_empty() || level.is_empty() {
+        return None;
+    }
+    let tokens: Vec<_> = row.split_whitespace().collect();
+    let (heading, body) = tokens.split_first()?;
+    if !heading.eq_ignore_ascii_case(axis) {
+        return None;
+    }
+    let (columns, body) = body.split_at_checked(names.len())?;
+    for (i, col) in columns.iter().enumerate() {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(col))
+            || columns[..i].iter().any(|n| n.eq_ignore_ascii_case(col))
+            || !col
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            return None;
+        }
+    }
+    let group: Vec<_> = group.split_whitespace().collect();
+    let group_at = |tokens: &[&str]| {
+        tokens.get(..group.len()).is_some_and(|prefix| {
+            prefix
+                .iter()
+                .zip(&group)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+    };
+    if group.is_empty() || body.windows(group.len()).filter(|w| group_at(w)).count() != 1 {
+        return None;
+    }
+    let leading = group_at(body);
+    let body = if leading {
+        body.get(group.len()..)?
+    } else {
+        body
+    };
+    let (label, body) = body.split_first()?;
+    if !label.eq_ignore_ascii_case(level) {
+        return None;
+    }
+    let (values, rest) = cells(body, columns.len())?;
+    if leading {
+        // A standalone row must end after the last complete cell.
+        if !rest.is_empty() {
+            return None;
+        }
+    } else {
+        // Multirow PDF labels can be centered. Only bind the first row if
+        // the group is a complete three-level cycle with a repeated axis.
+        if !group_at(rest) {
+            return None;
+        }
+        let (second, rest) = rest.get(group.len()..)?.split_first()?;
+        let (_, rest) = cells(rest, columns.len())?;
+        let (third, rest) = rest.split_first()?;
+        let (_, rest) = cells(rest, columns.len())?;
+        if [second, third]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(level) || !name.chars().all(char::is_alphabetic))
+            || second.eq_ignore_ascii_case(third)
+            || !rest.first()?.eq_ignore_ascii_case(level)
+        {
+            return None;
+        }
+        cells(rest.get(1..)?, columns.len())?;
+    }
+    let best = if maximize {
+        values.iter().max()?
+    } else {
+        values.iter().min()?
+    };
+    let mut matching = columns.iter().zip(&values).filter(|(_, v)| *v == best);
+    let (name, _) = matching.next()?;
+    matching.next().is_none().then_some(*name)
+}
+
+// None leaves ordinary prose questions on their reviewed path. Once a
+// supported comparison is recognized, never guess through an ambiguous row.
+pub(super) fn compare(
+    question: &str,
+    all: &[Excerpt<'_>],
+    index: usize,
+) -> Option<ValidatedAnswer> {
+    let header = all.get(index)?;
+    let lower = question.to_ascii_lowercase();
+    let (ask, format) = lower.split_once('?')?;
+    let (_, choices) = format.split_once("one of ")?;
+    if !ask.contains("table ")
+        || !ask.contains("which ")
+        || !ask.contains(" dataset ")
+        || !ask.contains(" with ")
+        || ![
+            "better", "best", "lowest", "highest", "largest", "smallest", "minimum", "maximum",
+        ]
+        .iter()
+        .any(|key| ask.contains(key))
+    {
+        return None;
+    }
+    let verify = || {
+        let data = all.get(index + 1)?;
+        if format.contains('?')
+            || !header
+                .text
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("table ")
+            || data.row.page_start > header.row.page_end
+            || data.row.paper_id != header.row.paper_id
+        {
+            return None;
+        }
+        let name = winner(header.text, data.text, ask, choices)?;
+        let step = Decision {
+            action: "answer".into(),
+            value: name.to_owned(),
+            ids: vec![header.id, data.id],
+        };
+        Some(propose(&step, &[header, data]).ok()?.answer)
+    };
+    Some(verify().unwrap_or_else(ValidatedAnswer::not_found))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_exact_values_in_header_order_and_rejects_other_scopes() {
+        let ask = "which model has the best accuracy for dataset lake with split test";
+        let caption = "Table 3: Accuracy";
+        let cells = "Split Oak Elm Lake Test 0.701 0.702";
+        let run = |ask: &str, choices: &str| winner(caption, cells, ask, choices);
+        assert_eq!(run(ask, "elm or oak"), Some("Elm"));
+        assert_eq!(
+            run(&ask.replace("best", "lowest"), "oak and elm"),
+            Some("Oak")
+        );
+        assert_eq!(run(ask, "oak and maple"), None);
+        assert_eq!(run(&ask.replace("lake", "hill"), "oak and elm"), None);
+        assert_eq!(run(&ask.replace("test", "train"), "oak and elm"), None);
+        assert_eq!(
+            run(&ask.replace("best", "second best"), "oak and elm"),
+            None
+        );
+        assert_eq!(run(&ask.replace("accuracy", "mae"), "oak and elm"), None);
+        for invalid in [
+            "1.2.3",
+            "-0.4",
+            "NaN",
+            "0.7020",
+            "1e308",
+            "99999999999999999999999999999999999",
+            "0.2 ±",
+        ] {
+            assert!(winner(caption, &cells.replace("0.701", invalid), ask, "oak elm").is_none());
+        }
+    }
+}

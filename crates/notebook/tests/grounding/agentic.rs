@@ -22,8 +22,15 @@ struct Anchor {
 async fn setup(
     model: Arc<StubLanguageModel>,
 ) -> Result<(AskService, GraphCorpus, Cases), Box<dyn Error>> {
-    let corpus = graph_corpus().await?;
     let source = include_str!("../../../../fixtures/grounding/agentic/sources/groups.md");
+    setup_source(model, source).await
+}
+
+async fn setup_source(
+    model: Arc<StubLanguageModel>,
+    source: &str,
+) -> Result<(AskService, GraphCorpus, Cases), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
     let cases = toml::from_str(include_str!(
         "../../../../fixtures/grounding/agentic/cases.toml"
     ))?;
@@ -67,6 +74,51 @@ fn options() -> AgentOptions {
         reviewer: None,
         progress: |_| {},
     }
+}
+
+#[tokio::test]
+async fn verified_comparison_uses_only_the_selected_group_and_cites_the_caption()
+-> Result<(), Box<dyn Error>> {
+    let table = include_str!("../../../../fixtures/grounding/agentic/sources/comparison.md");
+    let question = "In Table 4, which method has the lowest MAE for dataset Coastal Air with resolution Fine? Choose one of Oak, Pine and Cedar.";
+    for (source, valid) in [
+        (table.to_string(), true),
+        (table.replace("2.91", "3.01"), false),
+        (table.replace("3.12", "3.12.7"), false),
+        (table.replace("Coastal Air", "Elsewhere"), false),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &source).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let (tx, mut rx) = mpsc::channel(20);
+        let paper = corpus.paper_ids["origin.md"];
+        service
+            .run(corpus.topic, None, question.into(), vec![paper], None, &tx)
+            .await?;
+        assert!(reader.requests().is_empty());
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => assert_eq!(text, "Pine [S1] [S2]"),
+                AnswerEvent::Completed {
+                    citations, outcome, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    assert_eq!(citations.len(), if valid { 2 } else { 0 });
+                    assert!(
+                        citations
+                            .iter()
+                            .all(|c| c.paper_id == Some(paper) && source.contains(&c.quote))
+                    );
+                    completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(completed);
+    }
+    Ok(())
 }
 
 #[tokio::test]
