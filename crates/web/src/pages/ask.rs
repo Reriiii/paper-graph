@@ -421,7 +421,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             thread.try_set(Some(saved));
         }
         persist();
-        Ok(answered)
+        Ok(answered || show_saved)
     };
 
     let action = Action::new(move |command: &Command| {
@@ -1166,6 +1166,30 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
             .into_any();
     }
     let id = message.id;
+    let activity = message.activity.map(|log| {
+        let model = NvidiaModel::from_id(&log.model).map(NvidiaModel::label)
+            .or_else(|| ASK_MODELS.iter().find(|m| m.id == log.model).map(|m| m.label))
+            .unwrap_or(&log.model).to_owned();
+        let outcome = match message.outcome {
+            Some(Outcome::Answered) => match message.citations.len() {
+                1 => "Answered with 1 citation".to_owned(),
+                n => format!("Answered with {n} citations"),
+            },
+            Some(Outcome::NotFound) => "Insufficient evidence".into(),
+            Some(Outcome::RefusedBudget) => "Spending limit reached".into(),
+            _ => "Answer failed".into(),
+        };
+        let total = activity_time(log.elapsed_ms);
+        view! {
+            <details class="answer-activity">
+                <summary><span>"Activity · "{model}</span><span class="activity-time">{total.clone()}</span></summary>
+                <ol>
+                    {activity_rows(log.steps)}
+                    <li><span>{outcome}</span><span class="activity-time">{total}</span></li>
+                </ol>
+            </details>
+        }
+    });
     let save = Action::new(move |title: &String| {
         let title = title.clone();
         async move { save_note(topic, NoteKind::Answer, title, None, Some(id), None).await }
@@ -1179,6 +1203,7 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
     view!{
         <article>
             <p class="chat-speaker"><BrandMark/>"Paper Graph"</p>
+            {activity}
             <CitedText text citations=message.citations/>
             {message.flags.into_iter().map(|flag|view!{<p class="answer-warning">{match flag{
                 AnswerFlag::InvalidCitationsRemoved=>"Invalid citations were removed.",
