@@ -298,6 +298,21 @@ pub enum AnswerStage {
     Reviewing,
 }
 
+/// An observed operation and its offset from the beginning of the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerStep {
+    pub stage: AnswerStage,
+    pub elapsed_ms: u64,
+}
+
+/// Presentation metadata kept separate from the answer and future prompts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerActivity {
+    pub model: String,
+    pub steps: Vec<AnswerStep>,
+    pub elapsed_ms: u64,
+}
+
 /// An event in a streamed answer or analysis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnswerEvent {

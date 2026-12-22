@@ -43,7 +43,7 @@ let s=citation.source;
 let paper_id=match s.passage_id {Some(id)=>Some(passages.get(id).await?.paper_id),None=>None};
 citations.push(CitationView{marker:s.marker,paper_id,passage_id:s.passage_id,paper_title:s.snapshot_paper_title,page:s.snapshot_page,quote:s.snapshot_quote});
 }
-messages.push(MessageView{id:m.id,role:m.role,content:m.content,outcome:m.outcome,flags:m.flags,citations});
+messages.push(MessageView{id:m.id,role:m.role,content:m.content,outcome:m.outcome,flags:m.flags,citations,activity:m.activity});
 }
 let scope_mode = if c.scope_is_fixed { ConversationScope::Fixed } else { ConversationScope::AllReady };
 Ok(ConversationView{summary:ConversationSummary{id:c.summary.id,topic_id:c.summary.topic_id,title:c.summary.title},scope_mode:Some(scope_mode),scope_paper_ids:c.scope_paper_ids,messages})

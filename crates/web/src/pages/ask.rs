@@ -1063,6 +1063,7 @@ mod tests {
             id: MessageId::new(8),
             role: MessageRole::Assistant,
             content: "Other answer".into(),
+            activity: None,
             outcome: Some(Outcome::Answered),
             flags: vec![],
             citations: vec![],

@@ -3,7 +3,7 @@
 use std::{collections::HashSet, fmt, str::FromStr};
 
 use domain::{
-    dto::CitationView,
+    dto::{AnswerActivity, CitationView},
     enums::{AnswerFlag, MessageRole, Outcome},
     ids::{CitationId, ConversationId, MessageId, NoteId, PaperId, PassageId, TopicId},
 };
@@ -66,6 +66,8 @@ pub struct Message {
     pub flags: Vec<AnswerFlag>,
     /// The model that generated the answer, when recorded.
     pub model: Option<String>,
+    /// Optional activity for turns saved by newer versions.
+    pub activity: Option<AnswerActivity>,
     /// The SQLite ID of the usage record, when recorded and still available.
     pub usage_record_id: Option<i64>,
     /// Citations in insertion order.
@@ -726,7 +728,7 @@ fn read_scope(db: &Connection, id: ConversationId) -> Result<Vec<PaperId>, Store
 
 fn read_messages(db: &Connection, id: ConversationId) -> Result<Vec<Message>, StoreError> {
     let mut statement = db.prepare(
-        "SELECT id, ordinal, role, content, outcome, model, usage_record_id
+        "SELECT id, ordinal, role, content, outcome, model, usage_record_id, activity
          FROM message WHERE conversation_id = ?1 ORDER BY ordinal",
     )?;
     statement
@@ -746,6 +748,11 @@ fn read_messages(db: &Connection, id: ConversationId) -> Result<Vec<Message>, St
                 outcome,
                 flags: read_flags(db, message)?,
                 model: column(row, "model")?,
+                activity: column::<Option<String>>(row, "activity")?
+                    .map(|raw| {
+                        serde_json::from_str(&raw).map_err(|_| corrupt("invalid answer activity"))
+                    })
+                    .transpose()?,
                 usage_record_id: column(row, "usage_record_id")?,
                 citations: read_message_citations(db, message)?,
             })

@@ -1,6 +1,6 @@
 //! Conversation data returned to the notebook UI.
 use crate::{
-    dto::CitationView,
+    dto::{AnswerActivity, CitationView},
     enums::{AnswerFlag, MessageRole, Outcome},
     ids::{ConversationId, MessageId, PaperId, TopicId},
 };
@@ -36,4 +36,6 @@ pub struct MessageView {
     pub outcome: Option<Outcome>,
     pub flags: Vec<AnswerFlag>,
     pub citations: Vec<CitationView>,
+    #[serde(default)]
+    pub activity: Option<AnswerActivity>,
 }

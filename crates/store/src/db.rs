@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_topic_evidence_graph.sql"),
     include_str!("../migrations/0003_local_passage_vectors.sql"),
     include_str!("../migrations/0004_bge_vectors.sql"),
+    include_str!("../migrations/0005_answer_activity.sql"),
 ];
 const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 static NEXT_INCIDENT: AtomicU64 = AtomicU64::new(1);
@@ -271,11 +272,18 @@ mod tests {
     fn migration_keeps_existing_vectors_and_isolates_bge() -> Result<(), StoreError> {
         let mut db = Connection::open_in_memory()?;
         db.execute_batch(
-            "CREATE TABLE passage (id INTEGER PRIMARY KEY); INSERT INTO passage VALUES (1);",
+            "CREATE TABLE passage (id INTEGER PRIMARY KEY); INSERT INTO passage VALUES (1);
+             CREATE TABLE message (id INTEGER PRIMARY KEY, role TEXT);
+             INSERT INTO message VALUES (1, 'assistant');",
         )?;
         db.execute_batch(include_str!("../migrations/0003_local_passage_vectors.sql"))?;
         db.execute_batch("INSERT INTO passage_local_vector VALUES (1,'old',zeroblob(2048)); PRAGMA user_version=3;")?;
         migrate(&mut db, 3)?;
+        assert!(db.query_row(
+            "SELECT activity IS NULL FROM message WHERE id=1",
+            [],
+            |row| row.get::<_, bool>(0)
+        )?);
         let model = domain::settings::BGE_M3;
         let insert = "INSERT INTO passage_local_vector VALUES(1,?1,zeroblob(?2))";
         assert!(db.execute(insert, (model, 2048)).is_err());
