@@ -13,6 +13,7 @@ use crate::{
             read_stream, set_conversation_scope,
         },
         graph::graph_comparison_candidates,
+        health::{ModelCheck, check_chat_models},
         notes::save_note,
     },
     components::{
@@ -660,7 +661,10 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         index_target.track();
         prepare.value().set(None);
     });
-    let busy = Signal::derive(move || action.pending().get() || prepare.pending().get());
+    let checks = Action::new(|_: &()| check_chat_models());
+    let busy = Signal::derive(move || {
+        action.pending().get() || prepare.pending().get() || checks.pending().get()
+    });
     let missing = Resource::new(
         move || (index_target.get(), prepare.version().get()),
         move |(target, _)| async move {
@@ -801,7 +805,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         </div>
         <section class="ask-thread" aria-label="Conversation" node_ref=conversation tabindex="-1">
 
-            <Show when=move || selected.get().is_none() && !busy.get() && !awaiting_read.get()>
+            <Show when=move || selected.get().is_none() && !action.pending().get() && !awaiting_read.get()>
                 <div class="ask-intro">
                     <h3>"Ask your sources"</h3>
                     <div class="chat-starters" hidden=move || !question.with(String::is_empty)>
@@ -910,7 +914,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                     </button>
                     {move || paid.get().and_then(|status| status.chat_retrieval.map(|defaults| view! {
                         <RetrievalControls defaults cohere=status.cohere_key_configured retrieval set_retrieval
-                            locked=sources_locked/>
+                            checks locked=sources_locked model default_reader=status.nvidia_model.unwrap_or_default()/>
                     }))}
                     <Show when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some()))
                         fallback=move || view! {
@@ -1012,15 +1016,78 @@ fn reranker_name(model: ChatReranker) -> &'static str {
     }
 }
 
+fn check_label(id: &str) -> &'static str {
+    use domain::settings::{BGE_M3, COHERE_RERANK, NVIDIA_EMBED, NVIDIA_RERANK};
+    match id {
+        NVIDIA_EMBED => "NVIDIA Embed 8B",
+        BGE_M3 => "Cloudflare BGE-M3",
+        NVIDIA_RERANK => "NVIDIA Rerank 8B",
+        COHERE_RERANK => "Cohere Rerank v5.0 Pro",
+        _ => NvidiaModel::from_id(id).map_or("Unknown model", NvidiaModel::label),
+    }
+}
+
+type ModelChecks = Action<(), Result<Vec<ModelCheck>, AppError>>;
+
+#[component]
+fn ModelHealth(checks: ModelChecks) -> impl IntoView {
+    let checking = checks.pending();
+    view! {
+        <div class="model-health">
+            <div class="health-heading">
+                <strong>{move || checks.value().with(|last| match last {
+                    Some(Ok(rows)) if !checking.get() => {
+                        let active = rows.iter().filter(|item| item.status == "Active").count();
+                        format!("Last check · {active}/{} active", rows.len())
+                    }
+                    _ => "Model status".to_owned(),
+                })}</strong>
+                <button type="button" disabled=move || checking.get()
+                    on:click=move |_| { checks.dispatch(()); }>
+                    {move || if checking.get() { "Checking…" } else { "Check models" }}
+                </button>
+            </div>
+            <p>"Tests all six models with sample text. May use credits. No documents are sent."</p>
+            <div role="status">
+                {move || if checking.get() {
+                    "Checking providers…".into_any()
+                } else {
+                    match checks.value().get() {
+                        None => "Not checked yet".into_any(),
+                        Some(Err(err)) => err.to_string().into_any(),
+                        Some(Ok(results)) => view! {
+                            <ul aria-label="Last model check">
+                                {results.into_iter().map(|item| {
+                                    let active = item.status == "Active";
+                                    view! {
+                                    <li>
+                                        <span>{check_label(&item.id)}</span>
+                                        <strong class:active=active>{item.status}</strong>
+                                        <span>{activity_time(item.elapsed_ms)}</span>
+                                    </li>
+                                }}).collect_view()}
+                            </ul>
+                        }.into_any(),
+                    }
+                }}
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn RetrievalControls(
     defaults: ChatRetrieval,
     cohere: bool,
+    checks: ModelChecks,
+    model: Memo<&'static str>,
+    default_reader: NvidiaModel,
     retrieval: Memo<Option<ChatRetrieval>>,
     set_retrieval: Callback<Option<ChatRetrieval>>,
     locked: Signal<bool>,
 ) -> impl IntoView {
     let current = move || retrieval.get().unwrap_or(defaults);
+    let reader = move || NvidiaModel::from_id(model.get()).unwrap_or(default_reader);
     let update = move |next| set_retrieval.run((next != defaults).then_some(next));
     let mut depths = ChatRetrieval::DEPTHS.to_vec();
     if !depths.contains(&defaults.passages) {
@@ -1029,11 +1096,12 @@ fn RetrievalControls(
     }
     view! {
         <details class="chat-retrieval" class:custom=move || retrieval.get().is_some()>
-            <summary title="Retrieval settings" aria-label="Retrieval settings">
+            <summary title="Retrieval, reader, reviewer and synthesis models" aria-label="Retrieval settings">
                 <Icon glyph=Glyph::Filter/><span>"Retrieval"</span>
             </summary>
             <fieldset disabled=move || locked.get()>
                 <legend class="sr-only">"Retrieval for this conversation"</legend>
+                <ModelHealth checks/>
                 <label>"Embedding"
                     <select aria-label="Embedding" on:change=move |ev| {
                         let embedding = if event_target_value(&ev) == ChatEmbedding::Bge.id() { ChatEmbedding::Bge } else { ChatEmbedding::Nvidia };
@@ -1072,6 +1140,29 @@ fn RetrievalControls(
                         }).collect_view()}
                     </select>
                 </label>
+                <div class="chat-roles">
+                    <strong>{move || format!("Reader · {}", reader().label())}</strong>
+                    <p>"Change the reader next to Send. Review checks the answer. Synthesis runs only if reading stalls."</p>
+                    {["Reviewer", "Synthesis"].map(|role| {
+                        let review = role == "Reviewer";
+                        let selected = move || if review { current().reviewer } else { current().synthesis };
+                        view! {
+                            <label>{role}
+                                <select aria-label=role on:change=move |event| {
+                                    let choice = NvidiaModel::from_id(&event_target_value(&event));
+                                    let mut next = untrack(current);
+                                    if review { next.reviewer = choice; } else { next.synthesis = choice; }
+                                    update(next);
+                                }>
+                                    <option value="" prop:selected=move || selected().is_none()>"Same as reader"</option>
+                                    {NvidiaModel::CHOICES.map(|choice| view! {
+                                        <option value=choice.id() prop:selected=move || selected()==Some(choice)>{choice.label()}</option>
+                                    })}
+                                </select>
+                            </label>
+                        }
+                    })}
+                </div>
                 <p>"For this chat in this tab. Selected services receive queries or source text and may use credits."</p>
                 <button type="button" disabled=move || retrieval.get().is_none()
                     on:click=move |_| set_retrieval.run(None)>"Reset to workspace defaults"</button>
@@ -1347,6 +1438,9 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
                 <summary><span>"Activity · "{model}</span><span class="activity-time">{total.clone()}</span></summary>
                 {log.retrieval.map(|c| view! {
                     <p>{format!("Requested {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
+                    <p>{format!("Reviewer · {} / Synthesis if needed · {}",
+                        c.reviewer.map_or("Same as reader", NvidiaModel::label),
+                        c.synthesis.map_or("Same as reader", NvidiaModel::label))}</p>
                 })}
                 <ol>
                     {activity_rows(log.steps)}

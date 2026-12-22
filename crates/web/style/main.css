@@ -1212,9 +1212,9 @@ button.cite-chip:hover { background: #434953; }
     position: absolute;
     z-index: 4;
     inset: auto 0 calc(100% + .4rem);
-    width: min(100%, 23rem);
+    width: min(100%, 26rem);
     min-width: 0;
-    max-height: min(46dvh, 24rem);
+    max-height: min(52dvh, 34rem);
     overflow: auto;
     display: grid;
     gap: .65rem;
@@ -1227,6 +1227,22 @@ button.cite-chip:hover { background: #434953; }
 }
 .ask-controls .chat-retrieval label { font-size: .8rem; gap: .2rem; }
 .ask-controls .chat-retrieval select { width: 100%; color: var(--ink); border: 1px solid var(--border); }
+.chat-roles, .model-health { display: grid; gap: .4rem; font-size: .8rem; }
+.chat-roles { border-top: 1px solid var(--border); padding-top: .65rem; }
+.model-health { border-bottom: 1px solid var(--border); padding-bottom: .65rem; }
+.health-heading { display: flex; align-items: center; justify-content: space-between; }
+.model-health [role="status"] { color: #b9bec6; font-size: .75rem; }
+.model-health ul { list-style: none; margin: 0; padding: 0; }
+.model-health li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 3.5rem;
+    align-items: center;
+    gap: .4rem;
+    padding-block: .24rem;
+}
+.model-health li strong { color: #f9bf88; }
+.model-health li strong.active { color: #8ed9bd; }
+.model-health li span:last-child { font-variant-numeric: tabular-nums; text-align: right; }
 .chat-retrieval p, .chat-index, .answer-activity p { font-size: .78rem; color: #b9bec6; margin: 0; overflow-wrap: anywhere; }
 .chat-index { grid-column: 1 / -1; padding: .35rem; }
 .chat-index button, .chat-retrieval button { font-size: .8rem; padding: .4rem .6rem; }
