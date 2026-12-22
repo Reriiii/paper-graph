@@ -14,7 +14,7 @@ pub(super) struct Excerpt<'a> {
 
 impl Excerpt<'_> {
     pub fn data(&self) -> Value {
-        json!({"id":self.id,"paper":self.row.paper_id.get(),
+        json!({"id":self.id,
             "title":preview(self.row,String::new()).paper_title,
             "section":self.row.section.as_deref().unwrap_or_default().chars().take(100).collect::<String>(),
             "quote":self.text})
@@ -126,13 +126,9 @@ pub(super) fn propose(
                 )?
                 .to_string()
         }
-        "answer" if !action.value.trim().is_empty() && !action.value.contains("[S") => {
-            action.value.trim().to_owned()
-        }
+        "answer" if !action.value.trim().is_empty() => action.value.trim().to_owned(),
         _ => {
-            return Err(
-                "Supply a plain answer without citation markers, or choose another action.",
-            );
+            return Err("Supply a nonempty answer or choose another action.");
         }
     };
     if proof.is_empty() || proof.len() > 10 {
@@ -150,14 +146,62 @@ pub(super) fn propose(
             .find(|s| s.id == *id)
             .ok_or("Use only evidence IDs shown in this request.")?;
         let citation = row.citation(answer.citations.len() + 1);
-        answer.text.push_str(&format!(" [{}]", citation.marker));
         answer.citations.push(citation);
+    }
+    let multiple_papers = answer
+        .citations
+        .windows(2)
+        .any(|pair| pair[0].paper_id != pair[1].paper_id);
+    if text.contains("[S") || (multiple_papers && (text.contains('[') || text.contains('\n'))) {
+        answer.text = inline_citations(&text, &proof)?;
+    } else {
+        for citation in &answer.citations {
+            answer.text.push_str(&format!(" [{}]", citation.marker));
+        }
     }
     Ok(Proposal {
         answer,
         claim: text,
         proof,
     })
+}
+
+// The reviewer sees excerpt IDs. The saved answer uses compact, answer-local IDs.
+fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str> {
+    const INVALID: &str = "Cite each line with [S17] style excerpt IDs matching ids.";
+    let mut used = HashSet::new();
+    let mut rendered = String::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        if !rendered.is_empty() {
+            rendered.push_str("\n\n");
+        }
+        let (claim, markers) = line.split_once('[').ok_or(INVALID)?;
+        if claim.trim().is_empty() {
+            return Err(INVALID);
+        }
+        rendered.push_str(claim);
+        for marker in markers.split('[') {
+            let (group, rest) = marker.split_once(']').ok_or(INVALID)?;
+            rendered.push('[');
+            for (i, token) in group.split(',').enumerate() {
+                let token = token.trim();
+                let num = token.strip_prefix('S').unwrap_or(token);
+                let id = num.parse::<usize>().map_err(|_| INVALID)?;
+                let index = proof.iter().position(|p| *p == id).ok_or(INVALID)?;
+                used.insert(id);
+                if i > 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(&format!("S{}", index + 1));
+            }
+            rendered.push(']');
+            rendered.push_str(rest);
+        }
+    }
+    if used.len() != proof.len() {
+        return Err(INVALID);
+    }
+    Ok(rendered)
 }
 
 // Evaluate an integer expression with normal precedence. No host calls, free
@@ -223,6 +267,72 @@ fn calculate(
 mod tests {
     use super::*;
     use domain::ids::{PaperId, PassageId};
+
+    #[test]
+    fn grouped_excerpt_ids_are_not_displayed_as_article_numbers() {
+        for claim in [
+            "First [170, 232]. Second [10].",
+            "First [S170, S232]. Second [S10].",
+        ] {
+            assert_eq!(
+                inline_citations(claim, &[170, 232, 10]).as_deref(),
+                Ok("First [S1, S2]. Second [S3].")
+            );
+        }
+        assert!(inline_citations("First [170, 999].", &[170, 232]).is_err());
+    }
+
+    #[test]
+    fn inline_markers_bind_only_to_their_visible_excerpt() -> Result<(), &'static str> {
+        let source = include_str!("../../../../fixtures/grounding/agentic/sources/groups.md");
+        let rows = source
+            .lines()
+            .filter(|line| !line.is_empty())
+            .enumerate()
+            .map(|(i, text)| RetrievedPassage {
+                passage_id: PassageId::new(i as i64 + 5),
+                paper_id: PaperId::new(i as i64 + 8),
+                paper_title: format!("Study {i}"),
+                year: None,
+                page_start: 1,
+                page_end: 1,
+                section: None,
+                text: text.into(),
+                char_start: 0,
+                char_end: text.len() as i64,
+                score: 1.,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            })
+            .collect::<Vec<_>>();
+        let all = excerpts(&rows);
+        let visible = initial(&all, &[]);
+        let mut step = Decision {
+            action: "answer".into(),
+            value: "Cedar 106 [S1].\nMaple 163 [S2].".into(),
+            ids: vec![2, 1],
+        };
+        let answer = propose(&step, &visible)?.answer;
+        assert_eq!(answer.text, "Cedar 106 [S2].\n\nMaple 163 [S1].");
+        let [maple, cedar] = answer.citations.as_slice() else {
+            return Err("missing citations");
+        };
+        assert_eq!(maple.marker, "S1");
+        assert!(maple.quote.contains("163"));
+        assert_eq!(cedar.passage_id, Some(PassageId::new(5)));
+        assert!(cedar.quote.contains("106"));
+        for bad in [
+            "Cedar [S3]",
+            "Cedar [S1]",
+            "Cedar\nMaple [S2] [S1]",
+            "Cedar [S1] [Sx]",
+        ] {
+            step.value = bad.into();
+            assert!(propose(&step, &visible).is_err(), "{bad}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn programs_bind_whole_operands_and_fail_closed() {
