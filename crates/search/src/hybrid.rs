@@ -482,7 +482,8 @@ impl Retriever {
         };
         let mut degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
-        let rerank = config.rerank_model.filter(|_| !config.keyword_only);
+        // A pinned reranker can also score keyword candidates without a vector index.
+        let rerank = config.rerank_model;
         if rerank.is_some() && !use_graph {
             config.top_n = config.top_n.max(24);
         }
@@ -1875,6 +1876,13 @@ mod tests {
             return Err("missing scoped result".into());
         };
         assert_eq!(passages.first().map(|p| p.paper_id), Some(PaperId::new(1)));
+        search.config.keyword_only = true;
+        let Retrieval::Hits { passages, degraded } = search.retrieve(TOPIC, &[], "solar").await?
+        else {
+            return Err("missing keyword candidates".into());
+        };
+        assert!(!degraded);
+        assert_eq!(passages.first().map(|p| p.paper_id), Some(PaperId::new(2)));
         Ok(())
     }
 
