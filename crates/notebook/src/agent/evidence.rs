@@ -16,9 +16,34 @@ pub(super) struct Excerpt<'a> {
     pub id: usize,
     pub(super) row: &'a RetrievedPassage,
     pub(super) text: &'a str,
+    // First excerpt ID of a labelled row, never a database identifier.
+    row_id: Option<usize>,
 }
 
 impl Excerpt<'_> {
+    pub fn typed_data(&self) -> Value {
+        let mut data = self.data();
+        let key = if let Some(id) = self.row_id {
+            data["row_id"] = json!(id);
+            data["kind"] = json!("table_row");
+            caption(&self.row.text)
+        } else {
+            let key = caption(self.text);
+            data["kind"] = json!(match key.as_deref() {
+                Some(k) if k.starts_with("table ") => "table_caption",
+                Some(k) if k.starts_with("chart ") => "chart_caption",
+                Some(_) => "figure_caption",
+                None => "text",
+            });
+            key
+        };
+        if let Some(label) = key {
+            data["label"] = json!(label);
+            data["page"] = json!(preview(self.row, String::new()).page);
+        }
+        data
+    }
+
     pub fn data(&self) -> Value {
         json!({"id":self.id,
             "title":preview(self.row,String::new()).paper_title,
@@ -63,11 +88,118 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
                 id: all.len() + 1,
                 row,
                 text,
+                row_id: None,
             });
             rest = tail.trim_start();
         }
     }
     all
+}
+
+pub(super) fn group_rows(all: &mut [Excerpt<'_>]) {
+    for parts in all.chunk_by_mut(|a, b| a.row.passage_id == b.row.passage_id) {
+        if let Some(first) = parts.first()
+            && let Some((header, fields)) = first.row.text.trim().split_once('\n')
+            && fields.contains(" | ")
+            && !fields.contains('\n')
+            && caption(header).is_some_and(|key| key.starts_with("table "))
+        {
+            let id = first.id;
+            for part in parts {
+                part.row_id = Some(id);
+            }
+        }
+    }
+}
+
+// Searches can start inside a row. Admit the entire row in document order
+// or skip it if the prompt or the ten-citation limit would split it.
+pub(super) fn window<'a>(
+    all: &'a [Excerpt<'a>],
+    ranked: &[&'a Excerpt<'a>],
+    limit: usize,
+) -> Vec<&'a Excerpt<'a>> {
+    let mut visible = Vec::new();
+    let mut groups = HashSet::new();
+    for &item in ranked {
+        if visible.len() == limit {
+            break;
+        }
+        if let Some(first) = item.row_id {
+            if groups.insert(first) {
+                let row = all
+                    .iter()
+                    .skip(first - 1)
+                    .take_while(|s| s.row_id == Some(first));
+                let remaining = (limit - visible.len()).min(10);
+                if row.clone().take(remaining + 1).count() <= remaining {
+                    visible.extend(row);
+                }
+            }
+        } else {
+            visible.push(item);
+        }
+    }
+    visible
+}
+
+pub(super) fn caption_request(question: &str) -> Option<String> {
+    let lower = question.trim().trim_end_matches(['?', '.']).to_lowercase();
+    let target = [
+        "what is the caption of ",
+        "what is the caption for ",
+        "quote the caption of ",
+        "chú thích của ",
+    ]
+    .iter()
+    .find_map(|prefix| lower.strip_prefix(prefix))?;
+    let (kind, label) = target.trim_end_matches(" là gì").split_once(' ')?;
+    visual_caption_key(
+        match kind {
+            "hình" => "figure",
+            "bảng" => "table",
+            _ => kind,
+        },
+        label,
+    )
+}
+
+// Only quote a standalone printed line. Leave wrapped captions to the reader.
+pub(super) fn lookup_caption(key: &str, all: &[Excerpt<'_>]) -> Option<ValidatedAnswer> {
+    let mut found = None;
+    for parts in all.chunk_by(|a, b| a.row.passage_id == b.row.passage_id) {
+        let item = parts.first()?;
+        for line in item
+            .row
+            .text
+            .lines()
+            .filter(|line| caption(line).as_deref() == Some(key))
+        {
+            if let Some((_, previous)) = found {
+                if previous != line.trim() {
+                    return Some(ValidatedAnswer::not_found());
+                }
+                continue;
+            }
+            found = Some((item, line.trim()));
+        }
+    }
+    let Some((item, line)) = found else {
+        return Some(ValidatedAnswer::not_found());
+    };
+    if line != item.row.text.trim()
+        || line != item.text
+        || line.contains(['[', ']', '`'])
+        || !line.split_whitespace().skip(2).any(has_claim)
+    {
+        return None;
+    }
+    Some(ValidatedAnswer {
+        text: format!("`{line}` [S1]"),
+        outcome: Outcome::Answered,
+        flags: vec![],
+        citations: vec![item.citation(1)],
+    })
 }
 
 pub(super) fn initial<'a>(
@@ -233,6 +365,18 @@ pub(super) fn propose(
             return Err("Supply a nonempty answer or choose another action.");
         }
     };
+    // A value at the end of a row needs the earlier headers and dimensions.
+    // Inline answers still have to name every part in their own markers.
+    for item in visible {
+        if let Some(group) = item.row_id
+            && !proof.contains(&item.id)
+            && visible
+                .iter()
+                .any(|s| s.row_id == Some(group) && proof.contains(&s.id))
+        {
+            proof.push(item.id);
+        }
+    }
     if proof.is_empty() || proof.len() > 10 {
         return Err("Provide 1 to 10 evidence IDs for this answer.");
     }
@@ -495,6 +639,18 @@ mod tests {
         assert!(visible.iter().any(|s| s.id == 5));
         assert!(!visible.iter().any(|s| s.id == 6));
         assert_eq!(visible.iter().filter(|s| s.id == 1).count(), 1);
+        let mut table = rows[2].clone();
+        table.text = format!("Table 2: Counts\nGroup: {} | Oak: 47", "A ".repeat(155));
+        let mut entries = excerpts(std::slice::from_ref(&table));
+        group_rows(&mut entries);
+        let tail = [&entries[1]];
+        assert!(window(&entries, &tail, 1).is_empty());
+        assert_eq!(window(&entries, &tail, 2)[0].id, 1);
+        assert_eq!(
+            caption_request("Chú thích của Hình 2 là gì?").as_deref(),
+            Some("figure 2")
+        );
+        assert!(caption_request("What is the caption of Figure 2 and Figure 3?").is_none());
         let mut separated = rows.clone();
         separated[3].page_start = 2;
         separated[3].page_end = 2;

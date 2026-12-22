@@ -262,6 +262,15 @@ impl AskService {
                 &evidence::excerpts(&body),
             ));
         }
+        if interactive
+            && let [paper] = scope
+            && let Some(key) = evidence::caption_request(question)
+            && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
+            && let Some(answer) = evidence::lookup_caption(&key, &evidence::excerpts(&body))
+        {
+            on_stage(AnswerStage::Opening);
+            return Ok(answer);
+        }
         let hits = match retriever
             .retrieve_mode(
                 topic,
@@ -324,7 +333,10 @@ impl AskService {
                 rows.extend(hits.iter().filter(|r| r.paper_id == *paper).cloned());
             }
         }
-        let all = evidence::excerpts(&rows);
+        let mut all = evidence::excerpts(&rows);
+        if interactive {
+            evidence::group_rows(&mut all);
+        }
         if all.is_empty() {
             return Err(failed("No searchable text available for agent review."));
         }
@@ -350,7 +362,11 @@ impl AskService {
             }
             self.check_budget().await?;
             // The window limits one prompt. Further matches remain searchable.
-            visible.truncate(32);
+            if interactive {
+                visible = evidence::window(&all, &visible, 32);
+            } else {
+                visible.truncate(32);
+            }
             let last_read = interactive && reads == 1;
             let tools = if last_read {
                 "This is the final read. Only answer, calculate or abstain. If any required evidence is missing, abstain."
@@ -358,9 +374,12 @@ impl AskService {
                 SEARCH_TOOLS
             };
             let (req, mut data) = loop {
+                if visible.is_empty() {
+                    return Ok(ValidatedAnswer::not_found());
+                }
                 let data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),
                     "feedback":feedback,"recent_searches":searches,"unseen_count":all.iter().filter(|e| !seen.contains(&e.id) && !visible.iter().any(|v| v.id==e.id)).count(),
-                    "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
+                    "evidence":visible.iter().map(|s|if interactive {s.typed_data()} else {s.data()}).collect::<Vec<_>>()});
                 let req = request(
                     topic,
                     name,
@@ -375,7 +394,12 @@ impl AskService {
                         "Reader context cannot fit the question and evidence.",
                     ));
                 }
-                visible.truncate(visible.len() * 3 / 4);
+                let limit = visible.len() * 3 / 4;
+                if interactive {
+                    visible = evidence::window(&all, &visible, limit);
+                } else {
+                    visible.truncate(limit);
+                }
             };
             // Only new evidence resets the stall detector. Changing an empty
             // query or shuffling old IDs must not consume the whole session.
@@ -528,7 +552,9 @@ impl AskService {
                 if items.len() <= 1 || step.action == "abstain" {
                     return Err(failed("Reviewer context cannot fit the original evidence."));
                 }
-                items.remove(index);
+                if let Some(group) = items.remove(index).get("row_id") {
+                    items.retain(|item| item.get("row_id") != Some(group));
+                }
             };
             let verdict = generate_typed::<Verdict>(reviewer, review, schema(Step::Review))
                 .await?

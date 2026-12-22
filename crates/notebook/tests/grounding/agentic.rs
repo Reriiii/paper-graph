@@ -68,6 +68,86 @@ async fn setup_source(
     Ok((service, corpus, cases))
 }
 
+async fn interactive(
+    reader: Arc<StubLanguageModel>,
+    source: &str,
+    question: &str,
+) -> Result<(Outcome, Vec<CitationView>), Box<dyn Error>> {
+    let (mut service, corpus, _) = setup_source(reader, source).await?;
+    Arc::make_mut(&mut service.settings).models.provider = domain::settings::ModelProvider::Nvidia;
+    let (tx, mut rx) = mpsc::channel(30);
+    service
+        .run(
+            corpus.topic,
+            None,
+            question.into(),
+            vec![corpus.paper_ids["origin.md"]],
+            None,
+            &tx,
+        )
+        .await?;
+    while let Ok(event) = rx.try_recv() {
+        if let AnswerEvent::Completed {
+            outcome, citations, ..
+        } = event
+        {
+            assert!(
+                citations
+                    .iter()
+                    .all(|c| c.paper_id == Some(corpus.paper_ids["origin.md"])
+                        && source.contains(&c.quote)
+                        && c.quote.chars().count() <= 300)
+            );
+            return Ok((outcome, citations));
+        }
+    }
+    Err("missing completion".into())
+}
+
+#[tokio::test]
+async fn caption_lookup_requires_one_printed_caption() -> Result<(), Box<dyn Error>> {
+    for (source, expected) in [
+        ("See Figure 3 for Cedar.", Outcome::NotFound),
+        ("Figure 3: Cedar.\n\nFigure 3: Maple.", Outcome::NotFound),
+        ("Figure 3: Cedar.", Outcome::Answered),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (outcome, citations) =
+            interactive(reader.clone(), source, "What is the caption of Figure 3?").await?;
+        assert_eq!(outcome, expected);
+        assert_eq!(citations.len(), usize::from(expected == Outcome::Answered));
+        assert!(reader.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn labelled_row_is_one_unit_for_reader_review_and_citations() -> Result<(), Box<dyn Error>> {
+    let source = format!(
+        "Table 4: Accuracy\nDataset: {} | Fir: 89 | Ash: 81",
+        "Sandy ".repeat(53)
+    );
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","ids":[2],"value":"89"}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (_, citations) =
+        interactive(reader.clone(), &source, "What is Fir accuracy in Table 4?").await?;
+    assert_eq!(citations.len(), 2);
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        let input = format!("{:?}", call.request.input);
+        assert!(
+            input.contains("table_row")
+                && input.contains("Table 4: Accuracy")
+                && input.contains("Fir: 89")
+        );
+    }
+    Ok(())
+}
+
 fn options() -> AgentOptions {
     AgentOptions {
         deadline: Instant::now() + Duration::from_secs(10),
