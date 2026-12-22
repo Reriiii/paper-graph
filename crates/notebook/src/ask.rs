@@ -513,7 +513,8 @@ impl AskService {
                 (id, scope)
             }
         };
-        if agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none() {
+        let interactive = agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none();
+        if interactive {
             agent = Some(crate::agent::AgentOptions {
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(300),
                 reviewer: None,
@@ -552,7 +553,7 @@ impl AskService {
                 biased;
                 () = tx.closed() => Err(ModelError::Cancelled.into()),
                 () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
-                answer = self.investigate(topic,&scope,&query,&options) => answer,
+                answer = self.investigate(topic,&scope,&query,&options,interactive.then_some(tx)) => answer,
             }
         } else {
             within_deadline(

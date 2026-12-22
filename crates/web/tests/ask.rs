@@ -79,6 +79,21 @@ async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() 
         .build()?;
     let (topic, paper) = seed(&app).await?;
     let answer=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?","model":"gpt-6.2-sol","scope_paper_ids":[paper]})).await?;
+    use domain::dto::AnswerStage;
+    assert!(matches!(
+        answer.as_slice(),
+        [
+            AnswerEvent::Started { .. },
+            AnswerEvent::Progress {
+                stage: AnswerStage::Reading
+            },
+            AnswerEvent::Progress {
+                stage: AnswerStage::Reviewing
+            },
+            AnswerEvent::Delta { .. },
+            AnswerEvent::Completed { .. },
+        ]
+    ));
     assert!(answer.iter().any(|event|matches!(event,AnswerEvent::Completed{outcome:Outcome::Answered,citations,..} if citations.len()==1)));
     let calls = app.stub_model.requests();
     assert_eq!(calls.len(), 2);

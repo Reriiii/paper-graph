@@ -23,7 +23,7 @@ use crate::{
 };
 use domain::{
     chat::{ConversationScope, ConversationSummary, ConversationView, MessageView},
-    dto::AnswerEvent,
+    dto::{AnswerEvent, AnswerStage},
     enums::{AnswerFlag, MessageRole, NoteKind, Outcome},
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
@@ -254,6 +254,19 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     let preview = RwSignal::new(String::new());
     let progress = RwSignal::new(String::new());
     let pending_turn = RwSignal::new(None::<String>);
+    let elapsed = RwSignal::new(0_u32);
+    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+    Effect::new(move |_| {
+        elapsed.set(0);
+        if pending_turn.with(Option::is_some)
+            && let Ok(timer) = set_interval_with_handle(
+                move || elapsed.update(|seconds| *seconds += 1),
+                std::time::Duration::from_secs(1),
+            )
+        {
+            on_cleanup(move || timer.clear());
+        }
+    });
     let error = RwSignal::new(String::new());
     let source_error = RwSignal::new(String::new());
     let saving_sources = RwSignal::new(false);
@@ -505,6 +518,12 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                                     }));
                                     persist();
                                 }
+                                AnswerEvent::Progress { stage } => {
+                                    progress.try_set(match stage {
+                                        AnswerStage::Reading => "Reading passages…",
+                                        AnswerStage::Reviewing => "Verifying the answer against sources…",
+                                    }.into());
+                                }
                                 AnswerEvent::Sources { sources } => { progress.try_set(format!("Checking {} passages…", sources.len())); }
                                 AnswerEvent::Delta { text } => { preview.try_update(|value| value.push_str(&text)); }
                                 _ => {}
@@ -737,7 +756,10 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             </Show>
             {move || messages.get().into_iter().map(|message| view! { <Turn topic message/> }).collect_view()}
             {move || pending_turn.get().map(|text| view! { <p class="ask-question"><strong>"You"</strong>{text}</p> })}
-            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty)>{move || progress.get()}</p>
+            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty)>
+                {move || progress.get()}
+                <span aria-hidden="true">{move || (elapsed.get() > 0).then(|| format!(" {}s", elapsed.get()))}</span>
+            </p>
             <div class="answer-preview" hidden=move || preview.with(String::is_empty)>
                 <strong>"Assistant · Draft response"</strong>
                 <p>{move || preview.get()}</p>

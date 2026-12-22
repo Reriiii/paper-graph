@@ -3,6 +3,7 @@ mod evidence;
 
 use crate::{ask::AskService, validate::ValidatedAnswer};
 use domain::{
+    dto::{AnswerEvent, AnswerStage},
     enums::UsageOperation,
     error::AppError,
     ids::{PaperId, TopicId},
@@ -140,9 +141,10 @@ impl AskService {
         question: &str,
         visible: &[&evidence::Excerpt<'_>],
         options: &AgentOptions,
+        progress: impl Fn(&'static str) + Send,
     ) -> Result<ValidatedAnswer, AppError> {
         self.check_budget().await?;
-        (options.progress)("synthesize");
+        progress("synthesize");
         let mut data = json!({"question":question,
             "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
         let name = self.settings.models.answer();
@@ -175,7 +177,7 @@ impl AskService {
         let proposal = evidence::propose(&step, visible).map_err(failed)?;
         data["candidate"] = json!({"answer":proposal.claim,"cited_ids":proposal.proof});
         self.check_budget().await?;
-        (options.progress)("final review");
+        progress("final review");
         let (reviewer, review_name) = options
             .reviewer
             .as_ref()
@@ -215,8 +217,20 @@ impl AskService {
         scope: &[PaperId],
         question: &str,
         options: &AgentOptions,
+        stream: Option<&tokio::sync::mpsc::Sender<AnswerEvent>>,
     ) -> Result<ValidatedAnswer, AppError> {
-        let progress = options.progress;
+        let progress = |name| {
+            (options.progress)(name);
+            if let Some(tx) = stream {
+                let stage = match name {
+                    "read" | "synthesize" => AnswerStage::Reading,
+                    "review" | "final review" => AnswerStage::Reviewing,
+                    _ => return,
+                };
+                // An unread status update must never block the answer.
+                let _ = tx.try_send(AnswerEvent::Progress { stage });
+            }
+        };
         progress("retrieve");
         let retriever = Retriever::new(
             self.db.clone(),
@@ -309,12 +323,16 @@ impl AskService {
             }
             if stalled >= 3 {
                 progress("no new evidence");
-                return self.resolve_stall(topic, question, &visible, options).await;
+                return self
+                    .resolve_stall(topic, question, &visible, options, progress)
+                    .await;
             }
             let step = match generate_typed::<Decision>(reader, req, schema(false)).await {
                 Ok(response) => response.value,
                 Err(ModelError::InvalidResponse { .. }) => {
-                    return self.resolve_stall(topic, question, &visible, options).await;
+                    return self
+                        .resolve_stall(topic, question, &visible, options, progress)
+                        .await;
                 }
                 Err(error) => return Err(error.into()),
             };
@@ -329,7 +347,9 @@ impl AskService {
             if (step.action == "abstain" && (!step.value.trim().is_empty() || !step.ids.is_empty()))
                 || !states.insert(state)
             {
-                return self.resolve_stall(topic, question, &visible, options).await;
+                return self
+                    .resolve_stall(topic, question, &visible, options, progress)
+                    .await;
             }
             if step.action == "open" {
                 progress("open");
@@ -415,7 +435,9 @@ impl AskService {
             let verdict = match generate_typed::<Verdict>(reviewer, review, schema(true)).await {
                 Ok(response) => response.value,
                 Err(ModelError::InvalidResponse { .. }) => {
-                    return self.resolve_stall(topic, question, &visible, options).await;
+                    return self
+                        .resolve_stall(topic, question, &visible, options, progress)
+                        .await;
                 }
                 Err(error) => return Err(error.into()),
             };

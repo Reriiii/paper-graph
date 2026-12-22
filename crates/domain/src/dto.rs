@@ -289,6 +289,15 @@ pub fn image_region_order(quote: &str) -> Option<usize> {
     (order == value.to_string()).then_some(value)
 }
 
+/// Current work on an answer, without any unverified content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnswerStage {
+    /// Reading the retrieved evidence.
+    Reading,
+    /// Checking a candidate against the evidence.
+    Reviewing,
+}
+
 /// An event in a streamed answer or analysis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnswerEvent {
@@ -298,6 +307,11 @@ pub enum AnswerEvent {
         conversation_id: ConversationId,
         /// Message receiving the answer.
         message_id: MessageId,
+    },
+    /// A stage change during reviewed chat.
+    Progress {
+        /// Work in progress.
+        stage: AnswerStage,
     },
     /// Retrieved source previews are available before text deltas.
     Sources {
