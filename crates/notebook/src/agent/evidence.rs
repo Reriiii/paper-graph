@@ -23,7 +23,11 @@ pub(super) struct Excerpt<'a> {
 impl Excerpt<'_> {
     pub fn typed_data(&self) -> Value {
         let mut data = self.data();
-        let key = if self.row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION) {
+        let key = if self.row.section.as_deref() == Some(domain::dto::EQUATION_SECTION) {
+            data["kind"] = json!("equation");
+            data["page"] = json!(self.row.page_start);
+            None
+        } else if self.row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION) {
             data["kind"] = json!("chart_series");
             data["row_id"] = json!(self.row_id);
             caption(&self.row.text)
@@ -238,6 +242,46 @@ pub(super) fn caption(text: &str) -> Option<String> {
         }
         visual_caption_key(kind, number)
     })
+}
+
+// Include variable definitions next to a unique printed equation. Never cross papers.
+pub(super) fn prefer_equation<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    visible: &mut Vec<&'a Excerpt<'a>>,
+) -> Option<()> {
+    let lower = question.to_lowercase();
+    let mut ids = ["equation (", "formula (", "phương trình (", "công thức ("]
+        .into_iter()
+        .flat_map(|p| lower.match_indices(p))
+        .filter_map(|(i, p)| lower.get(i + p.len()..)?.split_once(')').map(|v| v.0));
+    let id = ids.next()?;
+    if ids.next().is_some() || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let suffix = format!(" ({id})");
+    let mut hits = all.iter().enumerate().filter(|(_, e)| {
+        e.row.section.as_deref() == Some(domain::dto::EQUATION_SECTION) && e.text.ends_with(&suffix)
+    });
+    let (i, eq) = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    let mut context = vec![eq];
+    for item in all.iter().skip(i.saturating_sub(1)).take(3) {
+        if item.id != eq.id
+            && item.row.paper_id == eq.row.paper_id
+            && item.row.page_start == eq.row.page_start
+            && item.row.page_end == eq.row.page_end
+            && item.row_id.is_none()
+            && caption(item.text).is_none()
+        {
+            context.push(item);
+        }
+    }
+    visible.retain(|v| !context.iter().any(|c| v.id == c.id));
+    visible.splice(..0, context);
+    Some(())
 }
 
 // A caption can be above or below the data. Neighbors are candidates only.
@@ -674,6 +718,29 @@ mod tests {
         let tail = [&entries[1]];
         assert!(window(&entries, &tail, 1).is_empty());
         assert_eq!(window(&entries, &tail, 2)[0].id, 1);
+        let mut equations = rows.clone();
+        equations[3].section = Some(domain::dto::EQUATION_SECTION.into());
+        equations[3].text = "y = 2x (7)".into();
+        let eq = excerpts(&equations);
+        let mut v = initial(&eq, &equations[..1]);
+        prefer_equation("Giải thích công thức (7)", &eq, &mut v).unwrap();
+        assert_eq!(v[0].text, "y = 2x (7)");
+        assert_eq!(v[1].text, "Oak 47");
+        assert!(prefer_equation("Equation (7) and equation (8)", &eq, &mut v).is_none());
+        let mut paired = rows[2].clone();
+        paired.section = Some(domain::dto::TABLE_ROW_SECTION.into());
+        paired.text="Table 1: Cedar error on 3 regions. The XL model is gray-filled while S is unfilled. Base represents no tuning.\nRegions: Filled Base | East: 4 | West: 2 | North: 3".into();
+        let query = "on which region does cedar xl with no tuning reach its second highest error?";
+        let rank = |row: &RetrievedPassage| {
+            super::super::comparison::rank_row(
+                super::super::comparison::rank_request(query).unwrap(),
+                &excerpts(std::slice::from_ref(row)),
+            )
+            .unwrap()
+        };
+        assert!(rank(&paired).text.starts_with("North "));
+        paired.text = paired.text.replace("North: 3", "North: 2");
+        assert_eq!(rank(&paired).outcome, Outcome::NotFound);
         let mut distant = rows.clone();
         table.passage_id = PassageId::new(17);
         distant.push(table);

@@ -63,16 +63,25 @@ pub(crate) async fn pdf_comparison(
 ) -> Result<Option<ValidatedAnswer>, AppError> {
     let lower = question.to_lowercase();
     let explicit = comparison::parse(&lower);
+    let rank = comparison::rank_request(&lower);
     let caption = evidence::caption_request(question);
     let panels = panels::request(&lower);
     let group = comparison::group(&lower);
-    if panels.is_none() && group.is_none() && explicit.is_none() && caption.is_none() {
+    if rank.is_none()
+        && panels.is_none()
+        && group.is_none()
+        && explicit.is_none()
+        && caption.is_none()
+    {
         return Ok(None);
     }
     let Some(body) = retriever.ordered_body(topic, scope).await? else {
         return Ok(None);
     };
     let excerpts = evidence::excerpts(&body);
+    if let Some(query) = rank {
+        return Ok(comparison::rank_row(query, &excerpts));
+    }
     if let Some((ask, choices)) = explicit {
         return Ok(Some(comparison::compare(ask, choices, &excerpts)));
     }
@@ -398,6 +407,9 @@ impl AskService {
             return Err(failed("No searchable text available for agent review."));
         }
         let mut visible = evidence::initial(&all, &hits);
+        if interactive && !partial && selected.len() == 1 {
+            evidence::prefer_equation(question, &all, &mut visible);
+        }
         evidence::prefer_caption(question, &all, &mut visible);
         let mut seen = HashSet::new();
         let mut states = HashSet::new();

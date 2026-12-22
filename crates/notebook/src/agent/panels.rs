@@ -9,7 +9,7 @@ pub(super) enum Request<'a> {
     Mean {
         key: String,
         highest: bool,
-        decrease: bool,
+        change: Option<(&'a str, &'a str)>,
     },
     Drop {
         names: Vec<String>,
@@ -32,16 +32,19 @@ pub(super) fn request(lower: &str) -> Option<Request<'_>> {
         return None;
     }
     if let Some(rest) = question.strip_prefix("looking at ") {
-        let (reference, measure) =
-            rest.split_once(", which model has the most negative average percentage change in ")?;
+        let (reference, rest) = rest.split_once(", which model has the most negative ")?;
+        let (metric, scope) = rest
+            .strip_prefix("average percentage change in ")?
+            .split_once(" across all ")?;
+        let condition = scope.strip_suffix(" tasks and lengths")?;
         let (kind, number) = reference.split_once(' ')?;
-        if measure != "accuracy across all history tasks and lengths" {
+        if metric.is_empty() || condition.is_empty() {
             return None;
         }
         return Some(Request::Mean {
             key: domain::dto::visual_caption_key(kind, number)?,
             highest: false,
-            decrease: true,
+            change: Some((metric, condition)),
         });
     }
     if let Some(rest) = question
@@ -61,7 +64,7 @@ pub(super) fn request(lower: &str) -> Option<Request<'_>> {
         return Some(Request::Mean {
             key,
             highest,
-            decrease: false,
+            change: None,
         });
     }
     let (models, rest) = question
@@ -132,13 +135,14 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
         let total = total.parse::<usize>().ok()?;
         let lower = caption.to_ascii_lowercase();
         match &query {
-            Request::Mean { key, decrease, .. } => {
+            Request::Mean { key, change, .. } => {
                 if super::evidence::caption(caption).as_ref() != Some(key) {
                     continue;
                 }
-                if *decrease
-                    && (!lower.contains("% change in accuracy relative to ")
-                        || !legend.eq_ignore_ascii_case("conversation history task"))
+                if let Some((metric, condition)) = change
+                    && (!lower.contains(&format!("% change in {metric} relative to "))
+                        || !format!(" {}", legend.to_ascii_lowercase().trim_end_matches(" task"))
+                            .ends_with(&format!(" {condition}")))
                 {
                     return Some(ValidatedAnswer::not_found());
                 }
@@ -201,7 +205,11 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
         // The extracted means are estimates. Do not rank near ties.
         if (matches!(
             query,
-            Request::Drop { .. } | Request::Mean { decrease: true, .. }
+            Request::Drop { .. }
+                | Request::Mean {
+                    change: Some(_),
+                    ..
+                }
         ) && *lowest >= 0.)
             || (next - lowest).abs() < 0.1
         {
@@ -275,6 +283,19 @@ mod tests {
         )
         .unwrap();
         assert!(low.text.starts_with("Ash "));
+        let mean = "looking at figure 7, which model has the most negative average percentage change in recall across all domain tasks and lengths?";
+        let compare_mean = |q: &str| {
+            compare(
+                request(q).unwrap(),
+                &super::super::evidence::excerpts(&rows),
+            )
+            .unwrap()
+        };
+        assert!(compare_mean(mean).text.starts_with("Ash "));
+        assert_eq!(
+            compare_mean(&mean.replace("recall", "precision")).outcome,
+            Outcome::NotFound
+        );
         assert!(answer.text.starts_with("Ash "));
         assert_eq!(answer.citations.len(), 3);
         assert_eq!(run(&rows[..2]).unwrap().outcome, Outcome::NotFound);

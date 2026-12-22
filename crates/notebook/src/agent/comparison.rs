@@ -325,6 +325,140 @@ pub(super) fn group(lower: &str) -> Option<Group<'_>> {
     })
 }
 
+pub(super) struct Rank<'a> {
+    axis: &'a str,
+    family: &'a str,
+    variant: &'a str,
+    condition: &'a str,
+    position: usize,
+    high: bool,
+    measure: &'a str,
+}
+
+pub(super) fn rank_request(lower: &str) -> Option<Rank<'_>> {
+    let (q, tail) = lower.split_once('?')?;
+    if tail.contains('?')
+        || !(tail.trim().is_empty() || tail.trim().starts_with("your answer should be "))
+    {
+        return None;
+    }
+    let (axis, rest) = q.strip_prefix("on which ")?.split_once(" does ")?;
+    let (model, rest) = rest.split_once(" with ")?;
+    let (family, variant) = model.rsplit_once(' ')?;
+    let (condition, rest) = rest
+        .split_once(" reach its ")
+        .or_else(|| rest.split_once(" reaches its "))?;
+    let (position, rest) = match rest.split_once(' ')? {
+        ("second", v) => (1, v),
+        ("third", v) => (2, v),
+        _ => (0, rest),
+    };
+    let (direction, measure) = rest.split_once(' ')?;
+    let high = match direction {
+        "highest" => true,
+        "lowest" => false,
+        _ => return None,
+    };
+    if [axis, family, variant, condition, measure]
+        .iter()
+        .any(|v| v.trim().is_empty())
+    {
+        return None;
+    }
+    Some(Rank {
+        axis,
+        family,
+        variant,
+        condition,
+        position,
+        high,
+        measure,
+    })
+}
+
+// A printed caption must explain both the shaded variant and the requested column.
+pub(super) fn rank_row(query: Rank<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedAnswer> {
+    let mut found = None;
+    for parts in all.chunk_by(|a, b| a.row.passage_id == b.row.passage_id) {
+        let p = parts.first()?.row;
+        if p.section.as_deref() != Some(domain::dto::TABLE_ROW_SECTION) {
+            continue;
+        }
+        let Some((title, line)) = p.text.split_once('\n') else {
+            continue;
+        };
+        let title = title.to_ascii_lowercase().replace(['‘', '’', '\''], "");
+        let mut fields = line.split(" | ");
+        let Some((axis, column)) = fields.next()?.split_once(": ") else {
+            continue;
+        };
+        let Some((fill, name)) = column.split_once(' ') else {
+            continue;
+        };
+        let style = match fill {
+            "Filled" => "gray-filled",
+            "Unfilled" => "unfilled",
+            _ => continue,
+        };
+        if !axis.trim_end_matches('s').eq_ignore_ascii_case(query.axis)
+            || !title.contains(&format!(" {} {} ", query.family, query.measure))
+            || !title.contains(&format!(" {} model is {style}", query.variant))
+            || !title.contains(&format!(
+                " {} represents {}.",
+                name.to_ascii_lowercase(),
+                query.condition
+            ))
+        {
+            continue;
+        }
+        if found.is_some() {
+            return Some(ValidatedAnswer::not_found());
+        }
+        let checked = || {
+            let mut scores = Vec::new();
+            for field in fields {
+                let (label, v) = field.split_once(": ")?;
+                if label.is_empty()
+                    || !label
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " -_".contains(c))
+                    || scores.iter().any(|(_, l)| *l == label)
+                {
+                    return None;
+                }
+                scores.push((decimal(v)?, label));
+            }
+            let count = scores.len().to_string();
+            let words = title.split_whitespace();
+            if !words.clone().zip(words.skip(1)).any(|(n, label)| {
+                n == count
+                    && label
+                        .trim_end_matches(['.', ',', ':'])
+                        .eq_ignore_ascii_case(axis)
+            }) {
+                return None;
+            }
+            scores.sort_by_key(|t| t.0);
+            if query.high {
+                scores.reverse();
+            }
+            let (value, label) = scores.get(query.position)?;
+            if scores.iter().filter(|(v, _)| v == value).count() != 1 {
+                return None;
+            }
+            let visible = parts.iter().collect::<Vec<_>>();
+            let step = Decision {
+                action: "answer".into(),
+                value: (*label).into(),
+                ids: parts.iter().map(|e| e.id).collect(),
+            };
+            Some(propose(&step, &visible).ok()?.answer)
+        };
+        found = Some(checked().unwrap_or_else(ValidatedAnswer::not_found));
+    }
+    found
+}
+
 // The comparison set comes from a parenthesized definition in the paper.
 // A lower score from a method outside that group is not a candidate.
 pub(super) fn compare_group(query: Group<'_>, all: &[Excerpt<'_>]) -> ValidatedAnswer {
