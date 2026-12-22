@@ -247,28 +247,67 @@ fn number(word: &str) -> Option<usize> {
 
 pub(super) struct Group<'a> {
     count: usize,
-    label: &'a str,
+    label: String,
+    order: Option<(&'a str, bool)>,
     key: String,
     dataset: &'a str,
 }
 
 pub(super) fn group(lower: &str) -> Option<Group<'_>> {
     let (ask, format) = lower.split_once('?')?;
-    if !format.trim().is_empty()
-        && (!format.trim().starts_with("your answer should be ") || format.contains('?'))
+    if format.contains('?')
+        || !(format.trim().is_empty()
+            || format.trim().starts_with("your answer should be ")
+            || format.trim().trim_end_matches('.') == "chỉ trả lời tên phương pháp")
     {
         return None;
     }
-    let (scope, dataset) = ask
-        .strip_prefix("among ")
-        .and_then(|s| s.split_once(", which performs best on "))
-        .or_else(|| {
-            ask.strip_prefix("which of the ")?
-                .split_once(" performs best on ")
-        })?;
-    let (names, table) = scope.split_once(" in table ")?;
+    let (table, names, dataset, order) = if let Some(rest) = ask.strip_prefix("trong bảng ") {
+        let (table, rest) = rest.split_once(", xét riêng ")?;
+        let (names, rest) = rest.split_once(", phương pháp nào có ")?;
+        let (measure, rest) = rest.split_once(' ')?;
+        let (direction, dataset) = rest.split_once(" trên ")?;
+        let high = match direction {
+            "thấp nhất" => false,
+            "cao nhất" => true,
+            _ => return None,
+        };
+        (table, names, dataset, Some((measure, high)))
+    } else if let Some(rest) = ask.strip_prefix("in table ") {
+        let (table, rest) = rest.split_once(", which of the ")?;
+        let (names, rest) = rest.split_once(" has the ")?;
+        let (direction, rest) = rest.split_once(' ')?;
+        let (measure, dataset) = rest.split_once(" on ")?;
+        let high = match direction {
+            "lowest" | "smallest" => false,
+            "highest" | "largest" => true,
+            _ => return None,
+        };
+        (table, names, dataset, Some((measure, high)))
+    } else {
+        let (scope, dataset) = ask
+            .strip_prefix("among ")
+            .and_then(|s| s.split_once(", which performs best on "))
+            .or_else(|| {
+                ask.strip_prefix("which of the ")?
+                    .split_once(" performs best on ")
+            })?;
+        let (names, table) = scope.split_once(" in table ")?;
+        (table, names, dataset, None)
+    };
     let (n, label) = names.split_once(' ')?;
-    let count = number(n)?;
+    let count = match n {
+        "hai" => 2,
+        "ba" => 3,
+        "bốn" => 4,
+        "năm" => 5,
+        _ => number(n)?,
+    };
+    let label = if let Some(name) = label.strip_prefix("phương pháp ") {
+        format!("{name} baselines")
+    } else {
+        label.to_owned()
+    };
     if !(2..=10).contains(&count)
         || ![" baselines", " models", " methods"]
             .iter()
@@ -277,11 +316,11 @@ pub(super) fn group(lower: &str) -> Option<Group<'_>> {
     {
         return None;
     }
-    let key = format!("table {}", number(table)?);
     Some(Group {
         count,
         label,
-        key,
+        order,
+        key: format!("table {}", number(table)?),
         dataset,
     })
 }
@@ -357,7 +396,13 @@ pub(super) fn compare_group(query: Group<'_>, all: &[Excerpt<'_>]) -> ValidatedA
         }
         let (names, definition) = definition?;
         let (title, fields, row) = selected?;
-        let (_, larger) = metric(&title.to_ascii_lowercase())?;
+        let title = title.to_ascii_lowercase();
+        let (measure, best_high) = metric(&title)?;
+        let larger = match query.order {
+            Some((requested, high)) if requested == measure => high,
+            Some(_) => return None,
+            None => best_high,
+        };
         let mut scores: Vec<(u128, &str)> = Vec::new();
         for field in fields {
             let (name, value) = field.split_once(": ")?;

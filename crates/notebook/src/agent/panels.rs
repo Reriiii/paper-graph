@@ -9,6 +9,7 @@ pub(super) enum Request<'a> {
     Mean {
         key: String,
         highest: bool,
+        decrease: bool,
     },
     Drop {
         names: Vec<String>,
@@ -30,16 +31,38 @@ pub(super) fn request(lower: &str) -> Option<Request<'_>> {
     {
         return None;
     }
-    if let Some(rest) = question.strip_prefix("which panel in ") {
-        let (reference, direction) = rest.split_once(" has the ")?;
+    if let Some(rest) = question.strip_prefix("looking at ") {
+        let (reference, measure) =
+            rest.split_once(", which model has the most negative average percentage change in ")?;
         let (kind, number) = reference.split_once(' ')?;
+        if measure != "accuracy across all history tasks and lengths" {
+            return None;
+        }
+        return Some(Request::Mean {
+            key: domain::dto::visual_caption_key(kind, number)?,
+            highest: false,
+            decrease: true,
+        });
+    }
+    if let Some(rest) = question
+        .strip_prefix("which panel in ")
+        .or_else(|| question.strip_prefix("ô nào trong "))
+    {
+        let normalized = rest.split_once(" có giá trị trung bình ");
+        let (reference, direction) = rest.split_once(" has the ").or(normalized)?;
+        let (kind, number) = reference.split_once(' ')?;
+        let kind = if kind == "hình" { "figure" } else { kind };
         let key = domain::dto::visual_caption_key(kind, number)?;
         let highest = match direction {
-            "highest mean" | "highest average" => true,
-            "lowest mean" | "lowest average" => false,
+            "highest mean" | "highest average" | "cao nhất" => true,
+            "lowest mean" | "lowest average" | "thấp nhất" => false,
             _ => return None,
         };
-        return Some(Request::Mean { key, highest });
+        return Some(Request::Mean {
+            key,
+            highest,
+            decrease: false,
+        });
     }
     let (models, rest) = question
         .strip_prefix("which model, among ")
@@ -109,9 +132,15 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
         let total = total.parse::<usize>().ok()?;
         let lower = caption.to_ascii_lowercase();
         match &query {
-            Request::Mean { key, .. } => {
+            Request::Mean { key, decrease, .. } => {
                 if super::evidence::caption(caption).as_ref() != Some(key) {
                     continue;
+                }
+                if *decrease
+                    && (!lower.contains("% change in accuracy relative to ")
+                        || !legend.eq_ignore_ascii_case("conversation history task"))
+                {
+                    return Some(ValidatedAnswer::not_found());
                 }
             }
             Request::Drop {
@@ -170,7 +199,12 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
             return None;
         };
         // The extracted means are estimates. Do not rank near ties.
-        if (matches!(query, Request::Drop { .. }) && *lowest >= 0.) || (next - lowest).abs() < 0.1 {
+        if (matches!(
+            query,
+            Request::Drop { .. } | Request::Mean { decrease: true, .. }
+        ) && *lowest >= 0.)
+            || (next - lowest).abs() < 0.1
+        {
             return None;
         }
         let visible = candidates
@@ -235,6 +269,12 @@ mod tests {
         )
         .unwrap();
         assert!(highest.text.starts_with("Fir "));
+        let low = compare(
+            request("ô nào trong hình 7 có giá trị trung bình thấp nhất?").unwrap(),
+            &super::super::evidence::excerpts(&rows),
+        )
+        .unwrap();
+        assert!(low.text.starts_with("Ash "));
         assert!(answer.text.starts_with("Ash "));
         assert_eq!(answer.citations.len(), 3);
         assert_eq!(run(&rows[..2]).unwrap().outcome, Outcome::NotFound);

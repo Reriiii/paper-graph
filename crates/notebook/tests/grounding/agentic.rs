@@ -146,6 +146,16 @@ async fn a_caption_cut_mid_sentence_needs_its_continuation() -> Result<(), Box<d
 async fn named_group_uses_membership_and_a_complete_row() -> Result<(), Box<dyn Error>> {
     let question = "Among three coastal baselines in table two, which performs best on Sand Bay?";
     let source = "We compared coastal baselines (Elm, Ash, Fir) to all other methods.\n\nTable 2: Test MSE\nMethod: Sand Bay | Elm: 9.1 | Ash: 2.3 | Fir: 3.1 | AshXL: 0.1";
+    for q in [
+        "Trong Bảng 2, xét riêng ba phương pháp coastal, phương pháp nào có MSE thấp nhất trên Sand Bay? Chỉ trả lời tên phương pháp.",
+        "In Table 2, which of the three coastal baselines has the lowest MSE on Sand Bay?",
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (outcome, cites) = interactive(reader.clone(), source, q).await?;
+        assert_eq!(outcome, Outcome::Answered);
+        assert!(reader.requests().is_empty());
+        assert_eq!(cites.len(), 2);
+    }
     for (text, valid) in [
         (source.to_owned(), true),
         (
