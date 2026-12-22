@@ -122,6 +122,79 @@ async fn verified_comparison_uses_only_the_selected_group_and_cites_the_caption(
 }
 
 #[tokio::test]
+async fn structured_comparison_supports_multiple_rows_and_rejects_conflicts()
+-> Result<(), Box<dyn Error>> {
+    let table = "Table 7: Accuracy\nDataset: Sand | Split: Test | Ash: 81 | Fir: 79\n\nTable 7: Accuracy\nDataset: Rock | Split: Test | Ash: 71 | Fir: 80";
+    for (source, valid) in [
+        (table.to_owned(), true),
+        (table.replace("Rock", "Sand"), false),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &source).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let (tx, mut rx) = mpsc::channel(20);
+        service.run(corpus.topic,None,"Among Fir and Ash, which method has the highest accuracy in Table 7 for dataset Sand with split Test?".into(),vec![corpus.paper_ids["origin.md"]],None,&tx).await?;
+        assert!(reader.requests().is_empty());
+        let mut completed = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => assert_eq!(text, "Ash [S1]"),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    assert_eq!(citations.len(), usize::from(valid));
+                    assert!(citations.iter().all(|c| c.quote.contains("Ash: 81")));
+                    completed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(completed);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn opening_visible_evidence_reads_the_adjacent_passage_once() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"open","ids":[1],"value":""}))
+            .with_json(json!({"action":"answer","ids":[1,2],"value":"163"}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (mut service, corpus, _) = setup_source(
+        reader.clone(),
+        "Cedar templates counted in the second cohort.\n\nThere were 163.",
+    )
+    .await?;
+    Arc::make_mut(&mut service.settings).models.provider = domain::settings::ModelProvider::Nvidia;
+    let (tx, mut rx) = mpsc::channel(20);
+    service
+        .run(
+            corpus.topic,
+            None,
+            "How many Cedar templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            None,
+            &tx,
+        )
+        .await?;
+    let requests = reader.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(!format!("{:?}", requests[0].request.input).contains("There were 163."));
+    assert!(format!("{:?}", requests[1].request.input).contains("There were 163."));
+    while let Ok(event) = rx.try_recv() {
+        if let AnswerEvent::Completed { citations, .. } = event {
+            assert_eq!(citations.len(), 2);
+            return Ok(());
+        }
+    }
+    Err("missing completion".into())
+}
+
+#[tokio::test]
 async fn interactive_chat_stops_after_one_recovery() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

@@ -2,7 +2,7 @@
 //! Keep the caption, header, row and group label in the cited excerpts.
 use super::{
     Decision, ValidatedAnswer,
-    evidence::{Excerpt, propose},
+    evidence::{Excerpt, caption, propose},
 };
 
 // A common scale allows exact ordering without rounding or accepting NaN.
@@ -169,17 +169,77 @@ fn winner<'a>(caption: &str, row: &'a str, question: &str, choices: &str) -> Opt
     matching.next().is_none().then_some(*name)
 }
 
+// Extraction can repeat the same caption for every structured row. Select
+// by both dimensions before comparing, and reject duplicate matching rows.
+fn labelled<'a>(
+    all: &'a [Excerpt<'_>],
+    key: &str,
+    ask: &str,
+    choices: &str,
+) -> Option<(&'a Excerpt<'a>, String)> {
+    let (_, scope) = ask.rsplit_once(" dataset ")?;
+    let (group, selector) = scope.split_once(" with ")?;
+    let (axis, level) = selector.split_once(' ')?;
+    let mut found = None;
+    for excerpt in all {
+        let Some((header, row)) = excerpt.text.split_once('\n') else {
+            continue;
+        };
+        if !row.contains(" | ") || caption(header).as_deref() != Some(key) {
+            continue;
+        }
+        let mut dataset = None;
+        let mut dimension = None;
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for field in row.split(" | ") {
+            let (name, value) = field.trim().split_once(": ")?;
+            if name.eq_ignore_ascii_case("dataset") {
+                if dataset.replace(value).is_some() {
+                    return None;
+                }
+            } else if name.eq_ignore_ascii_case(axis) {
+                if dimension.replace(value).is_some() {
+                    return None;
+                }
+            } else {
+                names.push(name);
+                values.push(value);
+            }
+        }
+        if !dataset?.eq_ignore_ascii_case(group) || !dimension?.eq_ignore_ascii_case(level) {
+            continue;
+        }
+        if found.is_some()
+            || names.iter().any(|n| n.split_whitespace().count() != 1)
+            || values.iter().any(|v| decimal(v).is_none())
+        {
+            return None;
+        }
+        let flat = format!(
+            "{axis} {} {group} {level} {}",
+            names.join(" "),
+            values.join(" ")
+        );
+        found = Some((excerpt, winner(header, &flat, ask, choices)?.to_owned()));
+    }
+    found
+}
+
 // None leaves ordinary prose questions on their reviewed path. Once a
 // supported comparison is recognized, never guess through an ambiguous row.
 pub(super) fn compare(
     question: &str,
     all: &[Excerpt<'_>],
-    index: usize,
+    index: Option<usize>,
 ) -> Option<ValidatedAnswer> {
-    let header = all.get(index)?;
     let lower = question.to_ascii_lowercase();
     let (ask, format) = lower.split_once('?')?;
-    let (_, choices) = format.split_once("one of ")?;
+    let choices = format.split_once("one of ").map(|(_, s)| s).or_else(|| {
+        ask.strip_prefix("among ")?
+            .split_once(", which ")
+            .map(|(s, _)| s)
+    })?;
     if !ask.contains("table ")
         || !ask.contains("which ")
         || !ask.contains(" dataset ")
@@ -193,13 +253,31 @@ pub(super) fn compare(
         return None;
     }
     let verify = || {
+        let words = ask.split_whitespace();
+        let mut labels = words
+            .clone()
+            .zip(words.skip(1))
+            .filter_map(|(k, n)| domain::dto::visual_caption_key(k, n));
+        let key = labels.next()?;
+        if labels.next().is_some() || !key.starts_with("table ") || format.contains('?') {
+            return None;
+        }
+        if let Some((row, value)) = labelled(all, &key, ask, choices) {
+            let step = Decision {
+                action: "answer".into(),
+                value,
+                ids: vec![row.id],
+            };
+            return Some(propose(&step, &[row]).ok()?.answer);
+        }
+        let index = index?;
+        let header = all.get(index)?;
         let data = all.get(index + 1)?;
-        if format.contains('?')
-            || !header
-                .text
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("table ")
+        if !header
+            .text
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("table ")
             || data.row.page_start > header.row.page_end
             || data.row.paper_id != header.row.paper_id
         {

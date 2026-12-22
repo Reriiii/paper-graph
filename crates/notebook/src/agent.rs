@@ -300,8 +300,8 @@ impl AskService {
         let anchor = evidence::prefer_caption(question, &all, &mut visible);
         if interactive
             && !partial
-            && let Some(index) = anchor
-            && let Some(answer) = comparison::compare(question, &all, index)
+            && scope.len() == 1
+            && let Some(answer) = comparison::compare(question, &all, anchor)
         {
             progress("calculate");
             return Ok(answer);
@@ -383,11 +383,32 @@ impl AskService {
                 progress("open");
                 stalled += 1;
                 let mut selected = Vec::new();
-                for id in step.ids {
+                for id in step
+                    .ids
+                    .into_iter()
+                    .take(if interactive { 10 } else { usize::MAX })
+                {
                     if let Some(row) = id.checked_sub(1).and_then(|i| all.get(i))
                         && !selected.iter().any(|s: &&evidence::Excerpt<'_>| s.id == id)
                     {
                         selected.push(row);
+                        if interactive {
+                            // Opening a visible excerpt should expose its continuation.
+                            for neighbor in
+                                [id.checked_sub(2).and_then(|i| all.get(i)), all.get(id)]
+                                    .into_iter()
+                                    .flatten()
+                            {
+                                if neighbor.row.paper_id == row.row.paper_id
+                                    && neighbor.row.page_start <= row.row.page_end
+                                    && neighbor.row.page_end >= row.row.page_start
+                                    && !seen.contains(&neighbor.id)
+                                    && !selected.iter().any(|s| s.id == neighbor.id)
+                                {
+                                    selected.push(neighbor);
+                                }
+                            }
+                        }
                     }
                 }
                 feedback = format!("Opened {} requested excerpts.", selected.len());
