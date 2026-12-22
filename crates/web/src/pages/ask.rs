@@ -23,7 +23,7 @@ use crate::{
 };
 use domain::{
     chat::{ConversationScope, ConversationSummary, ConversationView, MessageView},
-    dto::{AnswerEvent, AnswerStage},
+    dto::{AnswerEvent, AnswerStage, AnswerStep},
     enums::{AnswerFlag, MessageRole, NoteKind, Outcome},
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
@@ -256,6 +256,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     let model = Memo::new(move |_| drafts.with(Drafts::selected_model));
     let preview = RwSignal::new(String::new());
     let progress = RwSignal::new(String::new());
+    let steps = RwSignal::new(Vec::<AnswerStep>::new());
     let pending_turn = RwSignal::new(None::<String>);
     let elapsed = RwSignal::new(0_u32);
     #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
@@ -510,6 +511,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             _ => None,
                         };
                         let model = model.get_untracked();
+                        steps.set(vec![AnswerStep {stage: AnswerStage::Searching, elapsed_ms: 0}]);
                         pending_turn.set(Some(text.clone()));
                         progress.set("Finding passages…".into());
                         scroll_to_latest(conversation);
@@ -521,13 +523,17 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                                     }));
                                     persist();
                                 }
-                                AnswerEvent::Progress { stage } => {
-                                    progress.try_set(match stage {
-                                        AnswerStage::Reading => "Reading passages…",
-                                        AnswerStage::Reviewing => "Verifying the answer against sources…",
-                                    }.into());
+                                AnswerEvent::Progress { step } => {
+                                    progress.try_set(format!("{}…", stage_label(step.stage)));
+                                    steps.try_update(|log| log.push(step));
                                 }
-                                AnswerEvent::Sources { sources } => { progress.try_set(format!("Checking {} passages…", sources.len())); }
+                                AnswerEvent::Sources { sources } => {
+                                    progress.try_set(format!("Checking {} passages…", sources.len()));
+                                    if !sources.is_empty() {
+                                        let elapsed_ms = u64::from(elapsed.get_untracked()) * 1000;
+                                        steps.try_update(|log| log.push(AnswerStep {stage: AnswerStage::Reading, elapsed_ms}));
+                                    }
+                                }
                                 AnswerEvent::Delta { text } => { preview.try_update(|value| value.push_str(&text)); }
                                 _ => {}
                             }).await.map(|_| ()),
@@ -759,9 +765,17 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             </Show>
             {move || messages.get().into_iter().map(|message| view! { <Turn topic message/> }).collect_view()}
             {move || pending_turn.get().map(|text| view! { <p class="ask-question"><strong>"You"</strong>{text}</p> })}
-            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty)>
+            <Show when=move || pending_turn.with(Option::is_some)>
+                <details class="answer-activity live" open>
+                    <summary>
+                        <span role="status">{move || progress.get()}</span>
+                        <span class="activity-time" aria-hidden="true">{move || format!("{}s", elapsed.get())}</span>
+                    </summary>
+                    <ol>{move || activity_rows(steps.get())}</ol>
+                </details>
+            </Show>
+            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty) || pending_turn.with(Option::is_some)>
                 {move || progress.get()}
-                <span aria-hidden="true">{move || (elapsed.get() > 0).then(|| format!(" {}s", elapsed.get()))}</span>
             </p>
             <div class="answer-preview" hidden=move || preview.with(String::is_empty)>
                 <strong>"Assistant · Draft response"</strong>
@@ -1112,6 +1126,37 @@ mod tests {
         assert_eq!(restored.new_scope, vec![PaperId::new(3)]);
         Ok(())
     }
+}
+
+fn stage_label(stage: AnswerStage) -> String {
+    match stage {
+        AnswerStage::Searching => "Finding passages",
+        AnswerStage::Matched(0) => "No initial matches",
+        AnswerStage::Matched(1) => "Found 1 passage",
+        AnswerStage::Matched(count) => return format!("Found {count} passages"),
+        AnswerStage::SearchingMore => "Searching for more evidence",
+        AnswerStage::Reading => "Reading passages",
+        AnswerStage::Opening => "Opening related excerpts",
+        AnswerStage::Degraded => "Continuing with limited retrieval",
+        AnswerStage::Calculating => "Checking a calculation",
+        AnswerStage::Revising => "Revising the answer",
+        AnswerStage::Reviewing => "Verifying the answer against sources",
+    }
+    .into()
+}
+
+fn activity_time(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.)
+    }
+}
+
+fn activity_rows(steps: Vec<AnswerStep>) -> impl IntoView {
+    steps.into_iter().map(|step| view! {
+        <li><span>{stage_label(step.stage)}</span><span class="activity-time" title="Time since the question was sent">"+"{activity_time(step.elapsed_ms)}</span></li>
+    }).collect_view()
 }
 
 #[component]

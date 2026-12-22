@@ -463,7 +463,7 @@ impl ConversationRepo {
             content,
             outcome,
             flags,
-            AnswerCitations::Snapshots(citations),
+            (AnswerCitations::Snapshots(citations), None),
         )
         .await?;
         Ok(())
@@ -498,12 +498,12 @@ impl ConversationRepo {
     /// Returns a storage error if the scope or turn cannot be read or written.
     pub async fn finish_assisted_answer(
         &self,
-        conversation: ConversationId,
-        id: MessageId,
+        (conversation, id): (ConversationId, MessageId),
         content: String,
         outcome: Outcome,
         flags: Vec<AnswerFlag>,
-        (snapshot, citations): (SourceSnapshot, Vec<CitationView>),
+        evidence: Option<(SourceSnapshot, Vec<CitationView>)>,
+        activity: Option<AnswerActivity>,
     ) -> Result<bool, StoreError> {
         self.finish(
             conversation,
@@ -511,7 +511,14 @@ impl ConversationRepo {
             content,
             outcome,
             flags,
-            AnswerCitations::Current(snapshot, citations),
+            (
+                match evidence {
+                    Some((snapshot, citations)) => AnswerCitations::Current(snapshot, citations),
+                    None if outcome != Outcome::Answered => AnswerCitations::Snapshots(Vec::new()),
+                    None => return Err(corrupt("missing answer evidence")),
+                },
+                activity,
+            ),
         )
         .await
     }
@@ -523,7 +530,7 @@ impl ConversationRepo {
         content: String,
         outcome: Outcome,
         flags: Vec<AnswerFlag>,
-        citations: AnswerCitations,
+        (citations, activity): (AnswerCitations, Option<AnswerActivity>),
     ) -> Result<bool, StoreError> {
         self.db.call(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -559,10 +566,13 @@ impl ConversationRepo {
                 }
             };
             let flags = serde_json::to_string(&flags).map_err(|_| corrupt("invalid answer flags"))?;
+            let model = activity.as_ref().map(|a| a.model.as_str());
+            let metadata = activity.as_ref().map(serde_json::to_string).transpose()
+                .map_err(|_| corrupt("invalid answer activity"))?;
             if tx.execute(
-                "UPDATE message SET content=?1,outcome=?2,flags=?3
+                "UPDATE message SET content=?1,outcome=?2,flags=?3,model=?6,activity=?7
                  WHERE conversation_id=?4 AND id=?5 AND role='assistant' AND outcome IS NULL",
-                params![content, outcome.as_str(), flags, conversation.get(), id.get()],
+                params![content, outcome.as_str(), flags, conversation.get(), id.get(), model, metadata],
             )? != 1 {
                 return Err(CONVERSATION_NOT_FOUND);
             }

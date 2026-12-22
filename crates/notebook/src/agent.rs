@@ -3,7 +3,7 @@ mod evidence;
 
 use crate::{ask::AskService, validate::ValidatedAnswer};
 use domain::{
-    dto::{AnswerEvent, AnswerStage},
+    dto::AnswerStage,
     enums::UsageOperation,
     error::AppError,
     ids::{PaperId, TopicId},
@@ -141,7 +141,7 @@ impl AskService {
         question: &str,
         visible: &[&evidence::Excerpt<'_>],
         options: &AgentOptions,
-        progress: impl Fn(&'static str) + Send,
+        mut progress: impl FnMut(&'static str) + Send,
     ) -> Result<ValidatedAnswer, AppError> {
         self.check_budget().await?;
         progress("synthesize");
@@ -217,21 +217,9 @@ impl AskService {
         scope: &[PaperId],
         question: &str,
         options: &AgentOptions,
-        stream: Option<&tokio::sync::mpsc::Sender<AnswerEvent>>,
+        mut on_stage: impl FnMut(AnswerStage) + Send,
     ) -> Result<ValidatedAnswer, AppError> {
-        let progress = |name| {
-            (options.progress)(name);
-            if let Some(tx) = stream {
-                let stage = match name {
-                    "read" | "synthesize" => AnswerStage::Reading,
-                    "review" | "final review" => AnswerStage::Reviewing,
-                    _ => return,
-                };
-                // An unread status update must never block the answer.
-                let _ = tx.try_send(AnswerEvent::Progress { stage });
-            }
-        };
-        progress("retrieve");
+        (options.progress)("retrieve");
         let retriever = Retriever::new(
             self.db.clone(),
             self.embedder.clone(),
@@ -244,16 +232,30 @@ impl AskService {
         {
             search::hybrid::Retrieval::Hits { passages, degraded } => {
                 if degraded {
-                    progress("degraded retrieval");
+                    (options.progress)("degraded retrieval");
+                    on_stage(AnswerStage::Degraded);
                 } else {
-                    progress("retrieved");
+                    (options.progress)("retrieved");
                 }
                 passages
             }
             search::hybrid::Retrieval::NotRelevant { .. } => {
-                progress("no initial hits");
+                (options.progress)("no initial hits");
                 Vec::new()
             }
+        };
+        on_stage(AnswerStage::Matched(hits.len()));
+        let mut progress = |name| {
+            (options.progress)(name);
+            on_stage(match name {
+                "read" | "synthesize" => AnswerStage::Reading,
+                "open" => AnswerStage::Opening,
+                "grep" => AnswerStage::SearchingMore,
+                "calculate" => AnswerStage::Calculating,
+                "repair" | "revise" => AnswerStage::Revising,
+                "review" | "final review" => AnswerStage::Reviewing,
+                _ => return,
+            });
         };
         let mut rows = Vec::new();
         let mut partial = scope.is_empty();

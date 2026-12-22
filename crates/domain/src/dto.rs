@@ -292,6 +292,20 @@ pub fn image_region_order(quote: &str) -> Option<usize> {
 /// Current work on an answer, without any unverified content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AnswerStage {
+    /// Looking for relevant passages in the authorized scope.
+    Searching,
+    /// Number of passages returned by the initial search.
+    Matched(usize),
+    /// Looking for additional matching excerpts.
+    SearchingMore,
+    /// Opening adjacent evidence.
+    Opening,
+    /// Evaluating supported arithmetic.
+    Calculating,
+    /// Revising a candidate after a check.
+    Revising,
+    /// Retrieval continued with fewer ranking signals.
+    Degraded,
     /// Reading the retrieved evidence.
     Reading,
     /// Checking a candidate against the evidence.
@@ -326,7 +340,8 @@ pub enum AnswerEvent {
     /// A stage change during reviewed chat.
     Progress {
         /// Work in progress.
-        stage: AnswerStage,
+        #[serde(flatten)]
+        step: AnswerStep,
     },
     /// Retrieved source previews are available before text deltas.
     Sources {

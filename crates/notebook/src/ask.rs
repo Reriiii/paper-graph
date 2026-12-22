@@ -10,7 +10,9 @@ use crate::{
     },
 };
 use domain::{
-    dto::{AnswerEvent, PdfVisual, SourceRef, pdf_url_label},
+    dto::{
+        AnswerActivity, AnswerEvent, AnswerStage, AnswerStep, PdfVisual, SourceRef, pdf_url_label,
+    },
     enums::{MessageRole, Outcome, PaperStatus, UsageOperation},
     error::AppError,
     ids::{ConversationId, PaperId, PassageId, TopicId},
@@ -86,9 +88,23 @@ pub struct BenchmarkAttempt {
 struct TurnOutput<'a> {
     tx: &'a Sender<AnswerEvent>,
     trace: Option<&'a mut Vec<BenchmarkAttempt>>,
+    activity: Option<(std::time::Instant, Vec<AnswerStep>)>,
 }
 
 impl TurnOutput<'_> {
+    fn step(&mut self, stage: AnswerStage) -> Option<AnswerStep> {
+        let (start, steps) = self.activity.as_mut()?;
+        if steps.len() >= 64 || steps.last().is_some_and(|last| last.stage == stage) {
+            return None;
+        }
+        let step = AnswerStep {
+            stage,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        };
+        steps.push(step);
+        Some(step)
+    }
+
     fn record(
         &mut self,
         sources: &AnswerSources<'_>,
@@ -345,7 +361,11 @@ impl AskService {
             question,
             TurnScope::Regular(scope),
             purpose,
-            TurnOutput { tx, trace: None },
+            TurnOutput {
+                tx,
+                trace: None,
+                activity: None,
+            },
         )
         .await
     }
@@ -386,7 +406,11 @@ impl AskService {
             question,
             TurnScope::Agent(scope, options),
             None,
-            TurnOutput { tx, trace: None },
+            TurnOutput {
+                tx,
+                trace: None,
+                activity: None,
+            },
         )
         .await
     }
@@ -413,6 +437,7 @@ impl AskService {
             TurnOutput {
                 tx,
                 trace: Some(&mut attempts),
+                activity: None,
             },
         )
         .await?;
@@ -445,7 +470,11 @@ impl AskService {
             question,
             TurnScope::GraphPair(pair),
             None,
-            TurnOutput { tx, trace: None },
+            TurnOutput {
+                tx,
+                trace: None,
+                activity: None,
+            },
         )
         .await
     }
@@ -513,6 +542,9 @@ impl AskService {
                 (id, scope)
             }
         };
+        if agent.is_none() && purpose.is_none() && output.trace.is_none() {
+            output.activity = Some((std::time::Instant::now(), Vec::new()));
+        }
         let interactive = agent.is_none() && self.settings.models.is_nvidia() && purpose.is_none();
         if interactive {
             agent = Some(crate::agent::AgentOptions {
@@ -547,13 +579,19 @@ impl AskService {
             },
         )
         .await?;
+        output.step(AnswerStage::Searching);
         let result = if let Some(options) = agent {
             let query = retrieval_query(question, &history);
             tokio::select! {
                 biased;
                 () = tx.closed() => Err(ModelError::Cancelled.into()),
                 () = tokio::time::sleep_until(options.deadline.into()) => Err(ModelError::Timeout.into()),
-                answer = self.investigate(topic,&scope,&query,&options,interactive.then_some(tx)) => answer,
+                answer = self.investigate(topic,&scope,&query,&options,|stage| {
+                    if let Some(step) = output.step(stage) {
+                        // A slow client must never block the answer.
+                        let _ = tx.try_send(AnswerEvent::Progress { step });
+                    }
+                }) => answer,
             }
         } else {
             within_deadline(
@@ -562,6 +600,11 @@ impl AskService {
             )
             .await
         };
+        let activity = output.activity.take().map(|(start, steps)| AnswerActivity {
+            model: self.settings.models.answer().to_owned(),
+            steps,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        });
         match result {
             Ok(mut answer) => {
                 if purpose.is_none() {
@@ -570,12 +613,12 @@ impl AskService {
                 // Only the validated, persisted message can leave the server.
                 if !repo
                     .finish_assisted_answer(
-                        conversation_id,
-                        message_id,
+                        (conversation_id, message_id),
                         answer.text.clone(),
                         answer.outcome,
                         answer.flags.clone(),
-                        (snapshot, answer.citations.clone()),
+                        Some((snapshot, answer.citations.clone())),
+                        activity.clone(),
                     )
                     .await?
                 {
@@ -585,13 +628,13 @@ impl AskService {
                     }
                     answer = ValidatedAnswer::not_found();
                     answer.scope_refusal(question, scope.len());
-                    repo.finish_answer(
-                        conversation_id,
-                        message_id,
+                    repo.finish_assisted_answer(
+                        (conversation_id, message_id),
                         answer.text.clone(),
                         answer.outcome,
                         answer.flags.clone(),
-                        Vec::new(),
+                        None,
+                        activity,
                     )
                     .await?;
                 }
@@ -612,13 +655,13 @@ impl AskService {
                 } else {
                     Outcome::Error
                 };
-                repo.finish_answer(
-                    conversation_id,
-                    message_id,
+                repo.finish_assisted_answer(
+                    (conversation_id, message_id),
                     error.to_string(),
                     outcome,
                     vec![],
-                    vec![],
+                    None,
+                    activity,
                 )
                 .await?;
                 Err(error)
@@ -1245,6 +1288,7 @@ impl AskService {
         recovery: Option<&RecoveryClaims<'_>>,
         output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
+        output.step(AnswerStage::Reading);
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         while let Some(event) = stream.next().await {
@@ -1258,6 +1302,7 @@ impl AskService {
                     text.push_str(&delta);
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
+                    output.step(AnswerStage::Reviewing);
                     let (mut answer, missing) = if checks.purpose.is_none() {
                         sources.validate_chat(
                             &text,

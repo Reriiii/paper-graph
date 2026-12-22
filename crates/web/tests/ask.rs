@@ -123,6 +123,78 @@ async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
         [NVIDIA_SUPER, NVIDIA_SUPER, NVIDIA_CHAT, NVIDIA_CHAT]
     );
     assert_eq!(app.state.settings.models.answer(), NVIDIA_CHAT);
+    let saved = app
+        .post_json(
+            "/api/get_conversation",
+            &json!({"conversation_id":conversation_id}),
+        )
+        .await?
+        .json::<domain::chat::ConversationView>()?;
+    let logs = saved
+        .messages
+        .iter()
+        .filter_map(|m| m.activity.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        logs.iter().map(|a| a.model.as_str()).collect::<Vec<_>>(),
+        [NVIDIA_SUPER, NVIDIA_CHAT]
+    );
+    for log in logs {
+        use domain::dto::AnswerStage;
+        assert_eq!(
+            log.steps.iter().map(|s| s.stage).collect::<Vec<_>>(),
+            [
+                AnswerStage::Searching,
+                AnswerStage::Matched(1),
+                AnswerStage::Reading,
+                AnswerStage::Reviewing
+            ]
+        );
+        assert!(
+            log.steps
+                .windows(2)
+                .all(|pair| pair[0].elapsed_ms <= pair[1].elapsed_ms)
+        );
+        assert!(log.steps.iter().all(|s| s.elapsed_ms <= log.elapsed_ms));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_reader_preserves_activity_without_review_or_private_data() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(StubLanguageModel::new().with_error(llm::traits::ModelError::Timeout))
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let stream = events(
+        &app,
+        json!({"topic_id":topic,"scope_paper_ids":[paper],
+        "question":"What does the solar flare paper discuss?"}),
+    )
+    .await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = stream.first()
+    else {
+        return Err("missing conversation".into());
+    };
+    assert!(matches!(stream.last(), Some(AnswerEvent::Failed { .. })));
+    let saved = app
+        .post_json(
+            "/api/get_conversation",
+            &json!({"conversation_id":conversation_id}),
+        )
+        .await?
+        .json::<domain::chat::ConversationView>()?;
+    let answer = saved.messages.last().ok_or("missing failed turn")?;
+    assert_eq!(answer.outcome, Some(Outcome::Error));
+    let log = answer.activity.as_ref().ok_or("missing activity")?;
+    assert_eq!(log.steps.len(), 3);
+    assert_eq!(log.steps[2].stage, domain::dto::AnswerStage::Reading);
+    assert!(!serde_json::to_string(log)?.to_lowercase().contains("solar"));
+    assert!(answer.citations.is_empty());
     Ok(())
 }
 
@@ -145,10 +217,22 @@ async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() 
         [
             AnswerEvent::Started { .. },
             AnswerEvent::Progress {
-                stage: AnswerStage::Reading
+                step: domain::dto::AnswerStep {
+                    stage: AnswerStage::Matched(1),
+                    ..
+                }
             },
             AnswerEvent::Progress {
-                stage: AnswerStage::Reviewing
+                step: domain::dto::AnswerStep {
+                    stage: AnswerStage::Reading,
+                    ..
+                }
+            },
+            AnswerEvent::Progress {
+                step: domain::dto::AnswerStep {
+                    stage: AnswerStage::Reviewing,
+                    ..
+                }
             },
             AnswerEvent::Delta { .. },
             AnswerEvent::Completed { .. },
@@ -495,6 +579,11 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
     assert_eq!(saved["scope_mode"], "fixed");
     assert_eq!(saved["scope_paper_ids"], json!([paper]));
     assert_eq!(saved["messages"][1]["content"], "Result [S1]");
+    assert_eq!(
+        saved["messages"][1]["activity"]["model"],
+        app.state.settings.models.answer()
+    );
+    assert!(saved["messages"][0]["activity"].is_null());
     let next = events(
         &app,
         json!({"topic_id":topic,"question":"solar","conversation_id":conversation_id}),
