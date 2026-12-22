@@ -633,6 +633,10 @@ impl AskService {
         });
         match result {
             Ok(mut answer) => {
+                if answer.outcome == Outcome::Answered && !crate::validate::has_claim(&answer.text)
+                {
+                    answer = ValidatedAnswer::not_found();
+                }
                 if purpose.is_none() {
                     answer.scope_refusal(question, scope.len());
                 }

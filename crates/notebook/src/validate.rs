@@ -639,16 +639,25 @@ fn trailing_citations(claim: &str) -> Option<usize> {
     (prose.len() < unpunctuated.len()).then_some(prose.len())
 }
 
-fn has_number(prose: &str) -> bool {
-    prose.split('[').enumerate().any(|(index, part)| {
-        let text = if index > 0
+fn without_markers(prose: &str) -> impl Iterator<Item = &str> {
+    prose.split('[').enumerate().map(|(index, part)| {
+        if index > 0
             && let Some((group, tail)) = part.split_once(']')
             && group.split(',').map(str::trim).all(is_numeric_marker)
         {
             tail
         } else {
             part
-        };
+        }
+    })
+}
+
+pub(crate) fn has_claim(prose: &str) -> bool {
+    without_markers(prose).any(|text| text.chars().any(char::is_alphanumeric))
+}
+
+fn has_number(prose: &str) -> bool {
+    without_markers(prose).any(|text| {
         text.chars().any(char::is_numeric)
             || text.split(|ch: char| !ch.is_alphabetic()).any(|word| {
                 matches!(

@@ -1,6 +1,9 @@
 //! Local, read-only operations on the authorized turn snapshot.
 use super::Decision;
-use crate::{prompt::preview, validate::ValidatedAnswer};
+use crate::{
+    prompt::preview,
+    validate::{ValidatedAnswer, has_claim},
+};
 use domain::{dto::CitationView, enums::Outcome};
 use search::hybrid::RetrievedPassage;
 use serde_json::{Value, json};
@@ -126,7 +129,7 @@ pub(super) fn propose(
                 )?
                 .to_string()
         }
-        "answer" if !action.value.trim().is_empty() => action.value.trim().to_owned(),
+        "answer" if has_claim(&action.value) => action.value.trim().to_owned(),
         _ => {
             return Err("Supply a nonempty answer or choose another action.");
         }
@@ -176,7 +179,7 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
             rendered.push_str("\n\n");
         }
         let (claim, markers) = line.split_once('[').ok_or(INVALID)?;
-        if claim.trim().is_empty() {
+        if !has_claim(claim) {
             return Err(INVALID);
         }
         rendered.push_str(claim);
@@ -327,9 +330,24 @@ mod tests {
             "Cedar [S1]",
             "Cedar\nMaple [S2] [S1]",
             "Cedar [S1] [Sx]",
+            "... [S1]\nMaple [S2]",
         ] {
             step.value = bad.into();
             assert!(propose(&step, &visible).is_err(), "{bad}");
+        }
+        let mut same_paper = rows;
+        for row in &mut same_paper {
+            row.paper_id = PaperId::new(8);
+        }
+        let all = excerpts(&same_paper);
+        let visible = initial(&all, &[]);
+        for bad in ["[", "[ [S1] [S2]", "... [S1, S2]", "[S2] [S1]"] {
+            step.value = bad.into();
+            assert!(propose(&step, &visible).is_err(), "{bad}");
+        }
+        for good in ["0", "Có", "−uᵀv/τ", "[1, 2]"] {
+            step.value = good.into();
+            assert_eq!(propose(&step, &visible)?.claim, good);
         }
         Ok(())
     }

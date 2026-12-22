@@ -207,7 +207,6 @@ async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Erro
     let reader = Arc::new(
         StubLanguageModel::new()
             .with_json(invalid.clone())
-            .with_json(invalid.clone())
             .with_json(invalid)
             .with_json(json!({"answer":"fiction","ids":[999]})),
     );
@@ -255,7 +254,6 @@ async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft
         } else {
             StubLanguageModel::new()
                 .with_json(invalid.clone())
-                .with_json(invalid.clone())
                 .with_json(invalid)
         };
         let reader = Arc::new(
@@ -294,5 +292,42 @@ async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft
         assert_eq!(outcome == Outcome::Answered, supported);
         assert_eq!(citations.len(), usize::from(supported));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_rejection_and_empty_synthesis_do_not_trigger_more_reviews()
+-> Result<(), Box<dyn Error>> {
+    let answer = json!({"action":"answer","value":"106","ids":[1]});
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(answer.clone())
+            .with_json(json!({"verdict":"revise","gap":"Check the other group"}))
+            .with_json(answer)
+            .with_json(json!({"answer":"[ [S1] [S2]","ids":[1,2]})),
+    );
+    let (service, corpus, _) = setup(reader.clone()).await?;
+    let (tx, mut rx) = mpsc::channel(10);
+    service
+        .run_agentic(
+            corpus.topic,
+            "How many Cedar templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await?;
+    let names = reader
+        .requests()
+        .into_iter()
+        .filter_map(|call| call.schema.map(|s| s.name))
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 4);
+    assert_eq!(names.last().map(String::as_str), Some("synthesis"));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Delta {text} if !text.contains("[S1]")));
+    assert!(
+        matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::NotFound,citations,..} if citations.is_empty())
+    );
     Ok(())
 }

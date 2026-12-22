@@ -174,13 +174,12 @@ impl AskService {
         let draft = generate_typed::<Synthesis>(reader, req, format)
             .await?
             .value;
+        if !crate::validate::has_claim(&draft.answer) {
+            progress("abstained");
+            return Ok(ValidatedAnswer::not_found());
+        }
         let step = Decision {
-            action: if draft.answer.trim().is_empty() {
-                "abstain"
-            } else {
-                "answer"
-            }
-            .into(),
+            action: "answer".into(),
             value: draft.answer,
             ids: draft.ids,
         };
@@ -309,7 +308,6 @@ impl AskService {
             .map_or((reader, name), |(m, n)| (m.as_ref(), n.as_str()));
         loop {
             self.check_budget().await?;
-            progress("read");
             // The window limits one prompt. Further matches remain searchable.
             visible.truncate(32);
             let (req, mut data) = loop {
@@ -340,6 +338,7 @@ impl AskService {
                     .resolve_stall(topic, question, &visible, options, progress)
                     .await;
             }
+            progress("read");
             let step = match generate_typed::<Decision>(reader, req, schema(false)).await {
                 Ok(response) => response.value,
                 Err(ModelError::InvalidResponse { .. }) => {
@@ -355,7 +354,8 @@ impl AskService {
                 step.action.clone(),
                 step.value.clone(),
                 step.ids.clone(),
-                feedback.is_empty(),
+                // Review sees the candidate and evidence, never reader feedback.
+                feedback.is_empty() && !matches!(step.action.as_str(), "answer" | "calculate"),
             );
             if (step.action == "abstain" && (!step.value.trim().is_empty() || !step.ids.is_empty()))
                 || !states.insert(state)
