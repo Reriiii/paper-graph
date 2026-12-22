@@ -134,6 +134,44 @@ async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes(
 }
 
 #[tokio::test]
+async fn identical_review_is_reused_only_for_the_same_packet() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let answer = json!({"action":"answer","value":"Solar flare","ids":[1]});
+    let approve = json!({"verdict":"publish","gap":""});
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(answer.clone())
+                .with_json(approve.clone())
+                .with_json(answer.clone())
+                .with_json(answer)
+                .with_json(approve),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    for (question, count) in [
+        ("What does the solar flare paper discuss?", 2),
+        ("What does the solar flare paper discuss?", 3),
+        ("What does the solar flare paper describe?", 5),
+    ] {
+        let output=events(&app,json!({"topic_id":topic,"question":question,"scope_paper_ids":[paper],"retrieval":{"embedding":"keyword","reranker":"off","passages":5}})).await?;
+        assert!(
+            matches!(
+                output.last(),
+                Some(AnswerEvent::Completed {
+                    outcome: Outcome::Answered,
+                    ..
+                })
+            ),
+            "{output:?}"
+        );
+        assert_eq!(app.stub_model.requests().len(), count);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_resolves_a_caption_before_testing_models() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()

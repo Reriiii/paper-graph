@@ -112,6 +112,10 @@ pub async fn ask(
         use super::health::probes;
         if service.settings.models.is_nvidia() {
             service.model = Arc::new(probes::ObservedChat {
+                source: match (conversation_id, scope_paper_ids.as_deref()) {
+                    (None, Some([paper])) => Some((app.db.clone(), *paper)),
+                    _ => None,
+                },
                 model: service.model,
                 checks: app.model_checks.clone(),
             });
