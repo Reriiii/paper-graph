@@ -195,6 +195,67 @@ async fn opening_visible_evidence_reads_the_adjacent_passage_once() -> Result<()
 }
 
 #[tokio::test]
+async fn ambiguous_split_requests_the_denominator_then_reuses_the_question()
+-> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"0.25","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (mut service, corpus, _) =
+        setup_source(reader.clone(), "Cedar samples: 20 training and 80 test.").await?;
+    Arc::make_mut(&mut service.settings).models.provider = domain::settings::ModelProvider::Nvidia;
+    let (tx, mut rx) = mpsc::channel(20);
+    let question = "Give one proportion for the training and test sets of Cedar.";
+    service
+        .run(
+            corpus.topic,
+            None,
+            question.into(),
+            vec![corpus.paper_ids["origin.md"]],
+            None,
+            &tx,
+        )
+        .await?;
+    assert!(reader.requests().is_empty());
+    let mut conversation = None;
+    let mut clarified = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            AnswerEvent::Started {
+                conversation_id, ..
+            } => conversation = Some(conversation_id),
+            AnswerEvent::Delta { text } => {
+                clarified = text.contains("train/test") && text.contains("total")
+            }
+            AnswerEvent::Completed {
+                outcome, citations, ..
+            } => {
+                assert_eq!(outcome, Outcome::NotFound);
+                assert!(citations.is_empty());
+            }
+            _ => {}
+        }
+    }
+    assert!(clarified);
+    service
+        .run(
+            corpus.topic,
+            conversation,
+            "train/test".into(),
+            vec![],
+            None,
+            &tx,
+        )
+        .await?;
+    let requests = reader.requests();
+    let input = format!("{:?}", requests[0].request.input);
+    assert!(input.contains(question) && input.contains("train/test"));
+    assert_eq!(requests.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn interactive_chat_stops_after_one_recovery() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

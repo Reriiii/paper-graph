@@ -220,7 +220,63 @@ fn is_follow_up(question: &str) -> bool {
     )
 }
 
+const SPLIT_QUESTION: &str = "Which proportion do you need for each dataset? Reply train/test for training count divided by test count, or train/total for the training share of all samples.";
+
+fn ambiguous_split(question: &str) -> bool {
+    let q = question.to_ascii_lowercase();
+    q.contains("proportion")
+        && [
+            "training and test sets",
+            "training and testing sets",
+            "train and test sets",
+        ]
+        .iter()
+        .any(|s| q.contains(s))
+        && [
+            "one proportion",
+            "single proportion",
+            "one number",
+            "one value",
+            "per dataset",
+            "each dataset",
+            "dictionary",
+        ]
+        .iter()
+        .any(|s| q.contains(s))
+        && ![
+            "total",
+            "each set",
+            "separately",
+            "respectively",
+            "train/",
+            "training/",
+            "divided by",
+            "relative to",
+            "out of",
+            "train to test",
+            "training to test",
+        ]
+        .iter()
+        .any(|s| q.contains(s))
+}
+
 fn retrieval_query<'a>(question: &'a str, history: &[Message]) -> Cow<'a, str> {
+    if let [.., user, answer] = history
+        && user.role == MessageRole::User
+        && answer.role == MessageRole::Assistant
+        && answer.outcome == Some(Outcome::NotFound)
+        && answer.content == SPLIT_QUESTION
+        && ambiguous_split(&user.content)
+    {
+        let denominator = match question.trim_end_matches('.').to_ascii_lowercase().as_str() {
+            "train/test" => Some("train/test (training count divided by test count)"),
+            "train/total" => Some("train/total (training count divided by total count)"),
+            _ => None,
+        };
+        if let Some(ratio) = denominator {
+            return Cow::Owned(format!("{}\nUse {ratio}.", user.content));
+        }
+    }
     if is_follow_up(question) {
         // Follow a chain of pronouns to one answered user question. Never use
         // generated answers as search terms or look past an unsuccessful turn.
@@ -605,7 +661,11 @@ impl AskService {
         )
         .await?;
         output.step(AnswerStage::Searching);
-        let result = if let Some(options) = agent {
+        let result = if interactive && ambiguous_split(question) {
+            let mut clarification = ValidatedAnswer::not_found();
+            clarification.text = SPLIT_QUESTION.into();
+            Ok(clarification)
+        } else if let Some(options) = agent {
             let query = retrieval_query(question, &history);
             tokio::select! {
                 biased;

@@ -11,3 +11,5 @@ Use the paired findings in ../037-qa-pilot/results.vi.md. Keep current provider 
 ## Constitution after design
 
 I–V pass as above. No exceptions. Unknown or unsafe comparison layouts cannot be treated as certified. Benchmark results stay separate from fixture checks. No uploaded sources or model transcripts in Git.
+
+After the live ratio failure, add a narrow clarification for ambiguous train/test proportions to interactive chat. Use only the preceding user question for a direct choice, under the current scope. Keep normal follow-ups and explicit denominator requests unchanged. No answer or citation is implied by a clarification.

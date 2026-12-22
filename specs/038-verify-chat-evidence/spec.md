@@ -14,4 +14,5 @@
 - FR2. Compute supported extrema locally. Never infer a missing model value from silence. Provide citations for the label and values, with ordinary snapshot revalidation.
 - FR3. Prefer bounded same-page evidence for a unique caption and a matching definition when available. Preserve stable IDs, the user selection, provider preferences and review of general claims.
 - FR4. Allow at most two interactive reads and two reviews. Preserve explicitly requested evaluation workflows except for malformed responses.
+- FR5. When a split question ambiguously requests one proportion for two sets, ask which denominator to use. Preserve the question for a direct clarification. A clarification earns no benchmark credit.
 - SC1. Offline controls pass for error propagation, scope, typed comparison and recovery. Check the six pilot prompts on the isolated public corpus through Playwright. Report timing, refusals, provider errors and support separately. No target for unseen data.
