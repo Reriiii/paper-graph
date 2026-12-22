@@ -14,11 +14,44 @@ use std::collections::HashSet;
 
 pub(super) struct Excerpt<'a> {
     pub id: usize,
-    row: &'a RetrievedPassage,
-    text: &'a str,
+    pub(super) row: &'a RetrievedPassage,
+    pub(super) text: &'a str,
+    // First excerpt ID of a labelled row, never a database identifier.
+    row_id: Option<usize>,
 }
 
 impl Excerpt<'_> {
+    pub fn typed_data(&self) -> Value {
+        let mut data = self.data();
+        let key = if self.row.section.as_deref() == Some(domain::dto::EQUATION_SECTION) {
+            data["kind"] = json!("equation");
+            data["page"] = json!(self.row.page_start);
+            None
+        } else if self.row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION) {
+            data["kind"] = json!("chart_series");
+            data["row_id"] = json!(self.row_id);
+            caption(&self.row.text)
+        } else if let Some(id) = self.row_id {
+            data["row_id"] = json!(id);
+            data["kind"] = json!("table_row");
+            caption(&self.row.text)
+        } else {
+            let key = caption(self.text);
+            data["kind"] = json!(match key.as_deref() {
+                Some(k) if k.starts_with("table ") => "table_caption",
+                Some(k) if k.starts_with("chart ") => "chart_caption",
+                Some(_) => "figure_caption",
+                None => "text",
+            });
+            key
+        };
+        if let Some(label) = key {
+            data["label"] = json!(label);
+            data["page"] = json!(preview(self.row, String::new()).page);
+        }
+        data
+    }
+
     pub fn data(&self) -> Value {
         json!({"id":self.id,
             "title":preview(self.row,String::new()).paper_title,
@@ -63,11 +96,127 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
                 id: all.len() + 1,
                 row,
                 text,
+                row_id: None,
             });
             rest = tail.trim_start();
         }
     }
     all
+}
+
+pub(super) fn group_rows(all: &mut [Excerpt<'_>]) {
+    for parts in all.chunk_by_mut(|a, b| a.row.passage_id == b.row.passage_id) {
+        if let Some(first) = parts.first()
+            && (first.row.section.as_deref() == Some(domain::dto::VECTOR_SERIES_SECTION)
+                || first
+                    .row
+                    .text
+                    .trim()
+                    .split_once('\n')
+                    .is_some_and(|(header, fields)| {
+                        fields.contains(" | ")
+                            && !fields.contains('\n')
+                            && caption(header).is_some_and(|key| key.starts_with("table "))
+                    }))
+        {
+            let id = first.id;
+            for part in parts {
+                part.row_id = Some(id);
+            }
+        }
+    }
+}
+
+// Searches can start inside a row. Admit the entire row in document order
+// or skip it if the prompt or the ten-citation limit would split it.
+pub(super) fn window<'a>(
+    all: &'a [Excerpt<'a>],
+    ranked: &[&'a Excerpt<'a>],
+    limit: usize,
+) -> Vec<&'a Excerpt<'a>> {
+    let mut visible = Vec::new();
+    let mut groups = HashSet::new();
+    for &item in ranked {
+        if visible.len() == limit {
+            break;
+        }
+        if let Some(first) = item.row_id {
+            if groups.insert(first) {
+                let row = all
+                    .iter()
+                    .skip(first - 1)
+                    .take_while(|s| s.row_id == Some(first));
+                let remaining = (limit - visible.len()).min(10);
+                if row.clone().take(remaining + 1).count() <= remaining {
+                    visible.extend(row);
+                }
+            }
+        } else {
+            visible.push(item);
+        }
+    }
+    visible
+}
+
+pub(super) fn caption_request(question: &str) -> Option<String> {
+    let lower = question.trim().trim_end_matches(['?', '.']).to_lowercase();
+    let target = [
+        "what is the caption of ",
+        "what is the caption for ",
+        "quote the caption of ",
+        "chú thích của ",
+    ]
+    .iter()
+    .find_map(|prefix| lower.strip_prefix(prefix))?;
+    let (kind, label) = target.trim_end_matches(" là gì").split_once(' ')?;
+    visual_caption_key(
+        match kind {
+            "hình" => "figure",
+            "bảng" => "table",
+            _ => kind,
+        },
+        label,
+    )
+}
+
+// Only quote a standalone printed line. Leave wrapped captions to the reader.
+pub(super) fn lookup_caption(key: &str, all: &[Excerpt<'_>]) -> Option<ValidatedAnswer> {
+    let mut found = None;
+    for parts in all.chunk_by(|a, b| a.row.passage_id == b.row.passage_id) {
+        let item = parts.first()?;
+        for line in item
+            .row
+            .text
+            .lines()
+            .filter(|line| caption(line).as_deref() == Some(key))
+        {
+            if let Some((_, previous)) = found {
+                if previous != line.trim() {
+                    return Some(ValidatedAnswer::not_found());
+                }
+                continue;
+            }
+            found = Some((item, line.trim()));
+        }
+    }
+    let Some((item, line)) = found else {
+        return Some(ValidatedAnswer::not_found());
+    };
+    if line != item.row.text.trim()
+        || line != item.text
+        // PDF layout can leave the rest of a sentence in the next passage.
+        || !line.ends_with(['.', '!', '?', '。'])
+        || line.contains(['[', ']', '`'])
+        || !line.split_whitespace().skip(2).any(has_claim)
+    {
+        return None;
+    }
+    Some(ValidatedAnswer {
+        text: format!("`{line}` [S1]"),
+        outcome: Outcome::Answered,
+        flags: vec![],
+        citations: vec![item.citation(1)],
+    })
 }
 
 pub(super) fn initial<'a>(
@@ -84,54 +233,155 @@ pub(super) fn initial<'a>(
     rows
 }
 
-// A caption and the first cells can fall on opposite sides of a chunk boundary.
-// Only promote a unique numbered caption in a single authorized document.
+pub(super) fn caption(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let (kind, number) = (words.next()?, words.next()?);
+        if !number.ends_with([':', '.']) {
+            return None;
+        }
+        visual_caption_key(kind, number)
+    })
+}
+
+// Include variable definitions next to a unique printed equation. Never cross papers.
+pub(super) fn prefer_equation<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    visible: &mut Vec<&'a Excerpt<'a>>,
+) -> Option<()> {
+    let lower = question.to_lowercase();
+    let mut ids = ["equation (", "formula (", "phương trình (", "công thức ("]
+        .into_iter()
+        .flat_map(|p| lower.match_indices(p))
+        .filter_map(|(i, p)| lower.get(i + p.len()..)?.split_once(')').map(|v| v.0));
+    let id = ids.next()?;
+    if ids.next().is_some() || id.is_empty() || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let suffix = format!(" ({id})");
+    let mut hits = all.iter().enumerate().filter(|(_, e)| {
+        e.row.section.as_deref() == Some(domain::dto::EQUATION_SECTION) && e.text.ends_with(&suffix)
+    });
+    let (i, eq) = hits.next()?;
+    if hits.next().is_some() {
+        return None;
+    }
+    let mut context = vec![eq];
+    for item in all.iter().skip(i.saturating_sub(1)).take(3) {
+        if item.id != eq.id
+            && item.row.paper_id == eq.row.paper_id
+            && item.row.page_start == eq.row.page_start
+            && item.row.page_end == eq.row.page_end
+            && item.row_id.is_none()
+            && caption(item.text).is_none()
+        {
+            context.push(item);
+        }
+    }
+    visible.retain(|v| !context.iter().any(|c| v.id == c.id));
+    visible.splice(..0, context);
+    Some(())
+}
+
+// A caption can be above or below the data. Neighbors are candidates only.
 pub(super) fn prefer_caption<'a>(
     question: &str,
     all: &'a [Excerpt<'a>],
     visible: &mut Vec<&'a Excerpt<'a>>,
-) {
+) -> Option<usize> {
+    if all
+        .windows(2)
+        .any(|p| p[0].row.paper_id != p[1].row.paper_id)
+    {
+        return None;
+    }
     let words = question.split_whitespace();
     let mut labels = words
         .clone()
         .zip(words.skip(1))
         .filter_map(|(kind, label)| visual_caption_key(kind, label.trim_end_matches('?')));
-    let Some(label) = labels.next() else { return };
-    if labels.next().is_some()
-        || all
-            .windows(2)
-            .any(|p| p[0].row.paper_id != p[1].row.paper_id)
-    {
-        return;
+    let explicit = labels.next();
+    if labels.next().is_some() {
+        return None;
     }
     let mut matches = all.iter().enumerate().filter(|(_, s)| {
-        s.text.lines().any(|line| {
-            let mut parts = line.split_whitespace();
-            let Some((kind, number)) = parts.next().zip(parts.next()) else {
-                return false;
-            };
-            number.ends_with([':', '.'])
-                && visual_caption_key(kind, number).as_ref() == Some(&label)
-        })
+        if s.row_id.is_some() {
+            return false;
+        }
+        let Some(key) = caption(s.text) else {
+            return false;
+        };
+        if let Some(label) = &explicit {
+            return *label == key;
+        }
+        // A high ranking passage may continue a split figure caption.
+        key.starts_with("figure ")
+            && visible.iter().take(12).any(|hit| {
+                (hit.id == s.id || hit.id == s.id + 1)
+                    && hit.row.page_start <= s.row.page_end
+                    && hit.text.split_whitespace().any(|w| {
+                        w.len() >= 5
+                            && question
+                                .split_whitespace()
+                                .any(|q| q.eq_ignore_ascii_case(w))
+                    })
+            })
     });
-    let Some((index, caption)) = matches.next() else {
-        return;
-    };
+    let (index, anchor) = matches.next()?;
     if matches.next().is_some() {
-        return;
+        return None;
     }
-    let nearby = all
+    let same_region = |s: &&Excerpt<'_>| {
+        s.row.page_start <= anchor.row.page_end
+            && s.row.page_end >= anchor.row.page_start
+            && caption(s.text).is_none()
+    };
+    let mut nearby = all[..index]
         .iter()
-        .enumerate()
-        .skip(index.saturating_sub(1))
-        .take_while(|(i, _)| *i <= index + 1)
-        .map(|(_, s)| s)
-        .filter(|s| {
-            s.row.page_start <= caption.row.page_end && s.row.page_end >= caption.row.page_start
-        })
+        .rev()
+        .take(6)
+        .take_while(same_region)
         .collect::<Vec<_>>();
+    nearby.reverse();
+    nearby.push(anchor);
+    // Derived rows are appended after the page body, far from the printed caption.
+    let label = caption(anchor.text)?;
+    nearby.extend(
+        all.iter()
+            .filter(|s| {
+                s.row_id == Some(s.id)
+                    && s.row.paper_id == anchor.row.paper_id
+                    && s.row.page_start == anchor.row.page_start
+                    && caption(&s.row.text).as_ref() == Some(&label)
+            })
+            .take(16),
+    );
+    nearby.extend(all[index + 1..].iter().take(6).take_while(same_region));
+    if question
+        .split_whitespace()
+        .any(|w| w.eq_ignore_ascii_case("baselines") || w.eq_ignore_ascii_case("baseline"))
+    {
+        let mut headings = all.iter().enumerate().filter(|(_, s)| {
+            s.text.lines().any(|line| {
+                line.trim()
+                    .trim_end_matches(['.', ':'])
+                    .eq_ignore_ascii_case("baselines")
+            })
+        });
+        if let Some((start, _)) = headings.next()
+            && headings.next().is_none()
+        {
+            for s in all.iter().skip(start).take(4) {
+                if !nearby.iter().any(|r| r.id == s.id) {
+                    nearby.push(s);
+                }
+            }
+        }
+    }
     visible.retain(|s| !nearby.iter().any(|r| r.id == s.id));
     visible.splice(..0, nearby);
+    explicit.map(|_| index)
 }
 
 pub(super) fn grep<'a>(
@@ -187,6 +437,18 @@ pub(super) fn propose(
             return Err("Supply a nonempty answer or choose another action.");
         }
     };
+    // A value at the end of a row needs the earlier headers and dimensions.
+    // Inline answers still have to name every part in their own markers.
+    for item in visible {
+        if let Some(group) = item.row_id
+            && !proof.contains(&item.id)
+            && visible
+                .iter()
+                .any(|s| s.row_id == Some(group) && proof.contains(&s.id))
+        {
+            proof.push(item.id);
+        }
+    }
     if proof.is_empty() || proof.len() > 10 {
         return Err("Provide 1 to 10 evidence IDs for this answer.");
     }
@@ -409,9 +671,10 @@ mod tests {
     fn numbered_caption_brings_adjacent_rows_without_relabeling_evidence() {
         let rows = [
             "Overview",
-            "Unrelated text",
+            "Figure 4: Network",
             "Table 2: Results",
             "Maple 163",
+            "Oak 47",
             "Table 20: Other",
         ]
         .into_iter()
@@ -435,12 +698,74 @@ mod tests {
         .collect::<Vec<_>>();
         let all = excerpts(&rows);
         let mut visible = initial(&all, &rows[..1]);
+        prefer_caption("What is the Network diagram?", &all, &mut visible);
+        assert_eq!(visible.len(), 1);
+        let mut figure = initial(&all, &rows[1..2]);
+        prefer_caption("What is the Network diagram?", &all, &mut figure);
+        assert!(figure.iter().any(|s| s.id == 1));
+        assert!(!figure.iter().any(|s| s.id == 3));
         prefer_caption("Compare Table 2 and Table 20", &all, &mut visible);
         assert_eq!(visible.len(), 1);
         prefer_caption("Maple in Table 2?", &all, &mut visible);
         assert!(visible.iter().any(|s| s.id == 4 && s.text == "Maple 163"));
-        assert!(!visible.iter().any(|s| s.id == 5));
+        assert!(visible.iter().any(|s| s.id == 5));
+        assert!(!visible.iter().any(|s| s.id == 6));
         assert_eq!(visible.iter().filter(|s| s.id == 1).count(), 1);
+        let mut table = rows[2].clone();
+        table.text = format!("Table 2: Counts\nGroup: {} | Oak: 47", "A ".repeat(155));
+        let mut entries = excerpts(std::slice::from_ref(&table));
+        group_rows(&mut entries);
+        let tail = [&entries[1]];
+        assert!(window(&entries, &tail, 1).is_empty());
+        assert_eq!(window(&entries, &tail, 2)[0].id, 1);
+        let mut equations = rows.clone();
+        equations[3].section = Some(domain::dto::EQUATION_SECTION.into());
+        equations[3].text = "y = 2x (7)".into();
+        let eq = excerpts(&equations);
+        let mut v = initial(&eq, &equations[..1]);
+        prefer_equation("Giải thích công thức (7)", &eq, &mut v).unwrap();
+        assert_eq!(v[0].text, "y = 2x (7)");
+        assert_eq!(v[1].text, "Oak 47");
+        assert!(prefer_equation("Equation (7) and equation (8)", &eq, &mut v).is_none());
+        let mut paired = rows[2].clone();
+        paired.section = Some(domain::dto::TABLE_ROW_SECTION.into());
+        paired.text="Table 1: Cedar error on 3 regions. The XL model is gray-filled while S is unfilled. Base represents no tuning.\nRegions: Filled Base | East: 4 | West: 2 | North: 3".into();
+        let query = "on which region does cedar xl with no tuning reach its second highest error?";
+        let rank = |row: &RetrievedPassage| {
+            super::super::comparison::rank_row(
+                super::super::comparison::rank_request(query).unwrap(),
+                &excerpts(std::slice::from_ref(row)),
+            )
+            .unwrap()
+        };
+        assert!(rank(&paired).text.starts_with("North "));
+        paired.text = paired.text.replace("North: 3", "North: 2");
+        assert_eq!(rank(&paired).outcome, Outcome::NotFound);
+        let mut distant = rows.clone();
+        table.passage_id = PassageId::new(17);
+        distant.push(table);
+        let mut all = excerpts(&distant);
+        group_rows(&mut all);
+        let mut selection = initial(&all, &distant[..1]);
+        prefer_caption("Show Table 2", &all, &mut selection);
+        assert!(selection.iter().any(|s| s.row_id.is_some()));
+        assert_eq!(
+            caption_request("Chú thích của Hình 2 là gì?").as_deref(),
+            Some("figure 2")
+        );
+        assert!(caption_request("What is the caption of Figure 2 and Figure 3?").is_none());
+        let mut separated = rows.clone();
+        separated[3].page_start = 2;
+        separated[3].page_end = 2;
+        let all = excerpts(&separated);
+        let mut selected = initial(&all, &separated[..1]);
+        prefer_caption("Maple in Table 2?", &all, &mut selected);
+        assert!(!selected.iter().any(|s| s.id >= 4));
+        separated[3].paper_id = PaperId::new(2);
+        let all = excerpts(&separated);
+        let mut selected = initial(&all, &separated[..1]);
+        prefer_caption("Maple in Table 2?", &all, &mut selected);
+        assert_eq!(selected.len(), 1);
     }
 
     #[test]

@@ -134,6 +134,62 @@ async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes(
 }
 
 #[tokio::test]
+async fn identical_review_is_reused_only_for_the_same_packet() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let answer = json!({"action":"answer","value":"Solar flare","ids":[1]});
+    let approve = json!({"verdict":"publish","gap":""});
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(answer.clone())
+                .with_json(approve.clone())
+                .with_json(answer.clone())
+                .with_json(answer)
+                .with_json(approve),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    for (question, count) in [
+        ("What does the solar flare paper discuss?", 2),
+        ("What does the solar flare paper discuss?", 3),
+        ("What does the solar flare paper describe?", 5),
+    ] {
+        let output=events(&app,json!({"topic_id":topic,"question":question,"scope_paper_ids":[paper],"retrieval":{"embedding":"keyword","reranker":"off","passages":5}})).await?;
+        assert!(
+            matches!(
+                output.last(),
+                Some(AnswerEvent::Completed {
+                    outcome: Outcome::Answered,
+                    ..
+                })
+            ),
+            "{output:?}"
+        );
+        assert_eq!(app.stub_model.requests().len(), count);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_resolves_a_caption_before_testing_models() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(StubLanguageModel::new())
+        .build()?;
+    let (topic, paper) = seed_papers(&app, ["Other", "Figure 3: Solar flare activity."]).await?;
+    let output=events(&app,json!({"topic_id":topic,"question":"What is the caption of Figure 3?",
+        "scope_paper_ids":[paper],"model":"auto","retrieval":{"embedding":"auto","reranker":"auto","passages":5}})).await?;
+    assert!(app.stub_model.requests().is_empty(), "{output:?}");
+    assert!(
+        matches!(output.last(),Some(AnswerEvent::Completed{outcome:Outcome::Answered,citations,..}) if citations.len()==1),
+        "{output:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> TestResult {
     use domain::settings::{ChatModel, NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;
@@ -161,6 +217,7 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
         ),
         "{output:?}"
     );
+    assert!(output.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::CheckingModels)));
     let calls = app.stub_model.requests();
     let groq = ChatModel::Groq.id();
     assert_eq!(
@@ -216,6 +273,29 @@ async fn real_rate_limit_supersedes_cached_health_for_next_auto_turn() -> TestRe
             NVIDIA_SUPER
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nvidia_local_image_verification_requires_an_explicit_nonconflicting_port() -> TestResult {
+    let mut settings = domain::settings::Settings::default();
+    settings.models.provider = ModelProvider::Nvidia;
+    settings.models.local_vision_port = Some(settings.models.local_port);
+    assert!(settings.validate().is_err());
+    for enabled in [false, true] {
+        let app = TestApp::builder()
+            .settings(|s| {
+                s.models.provider = ModelProvider::Nvidia;
+                if enabled {
+                    s.models.local_vision_port = std::num::NonZeroU16::new(8082);
+                }
+            })
+            .build()?;
+        assert_eq!(
+            app.state.ask_service().await?.image_verifier.is_some(),
+            enabled
+        );
+    }
     Ok(())
 }
 

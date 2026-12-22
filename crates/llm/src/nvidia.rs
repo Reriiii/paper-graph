@@ -18,11 +18,34 @@ use futures::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+// A disconnected chat drops the future before the usual usage event.
+struct Attempt {
+    start: Instant,
+    phase: &'static str,
+    number: u32,
+    headers_ms: Option<u64>,
+    status: Option<u16>,
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        tracing::debug!(
+            attempt = self.number,
+            phase = self.phase,
+            status = self.status,
+            headers_ms = self.headers_ms,
+            elapsed_ms = self.start.elapsed().as_millis() as u64,
+            "model HTTP attempt"
+        );
+    }
+}
 
 const CHAT: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
 const EMBED: &str = "https://integrate.api.nvidia.com/v1/embeddings";
 const RANK: &str = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-8b/reranking";
+const VISION: &str = "kaggle/vision";
 
 pub struct Nvidia {
     client: reqwest::Client,
@@ -125,6 +148,7 @@ impl Nvidia {
             ),
             (KAGGLE_EMBED, "KAGGLE_EMBED_URL", "KAGGLE_INFERENCE_KEY"),
             (KAGGLE_RERANK, "KAGGLE_RERANK_URL", "KAGGLE_INFERENCE_KEY"),
+            (VISION, "KAGGLE_VISION_URL", "KAGGLE_INFERENCE_KEY"),
         ] {
             let Some(token) = env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
                 continue;
@@ -157,6 +181,36 @@ impl Nvidia {
         }
     }
 
+    /// Explicit vision configuration is independent of text and embedding endpoints.
+    pub fn vision_model<'a>(
+        &self,
+        env: &'a std::collections::BTreeMap<String, String>,
+    ) -> Option<&'a str> {
+        let model = env.get("KAGGLE_VISION_MODEL")?.trim();
+        (self.routes.contains_key(VISION)
+            && !model.is_empty()
+            && model.len() <= 128
+            && !model.chars().any(char::is_control))
+        .then_some(model)
+    }
+
+    /// Inspect a worker-produced inline image on the configured vision route only.
+    pub async fn inspect_image(
+        &self,
+        model: &str,
+        instruction: &str,
+        question: &str,
+        image: &str,
+    ) -> Result<String, ModelError> {
+        if !image.starts_with("data:image/") || !image.contains(";base64,") {
+            return Err(invalid());
+        }
+        let body = crate::local::image_request(model, instruction, question, image);
+        let result =
+            serde_json::from_slice(&self.routed(VISION, &body).await?).map_err(|_| invalid())?;
+        crate::local::image_answer(model, &result)
+    }
+
     async fn routed(&self, model: &str, body: &Value) -> Result<Vec<u8>, ModelError> {
         let (url, key) = self.routes.get(model).ok_or(ModelError::MissingApiKey)?;
         self.send(url, key, Some(body), false).await
@@ -184,6 +238,13 @@ impl Nvidia {
     ) -> Result<Vec<u8>, ModelError> {
         let mut retries = 0;
         loop {
+            let mut attempt = Attempt {
+                start: Instant::now(),
+                phase: "awaiting_headers",
+                number: retries + 1,
+                headers_ms: None,
+                status: None,
+            };
             let req = match body {
                 Some(value) => self.client.post(url).json(value),
                 None => self.client.get(url).timeout(Duration::from_secs(12)),
@@ -192,8 +253,14 @@ impl Nvidia {
                 .header(reqwest::header::AUTHORIZATION, key.clone())
                 .send()
                 .await
-                .map_err(transport)?;
+                .map_err(|error| {
+                    attempt.phase = "transport_error";
+                    transport(error)
+                })?;
             let status = r.status().as_u16();
+            attempt.headers_ms = Some(attempt.start.elapsed().as_millis() as u64);
+            attempt.status = Some(status);
+            attempt.phase = "http_error";
             let retry_after = r
                 .headers()
                 .get("retry-after")
@@ -205,7 +272,12 @@ impl Nvidia {
                 && matches!(status, 429 | 502..=504)
                 && let Some(delay) = retry_delay(url, retries, retry_after)
             {
-                tracing::warn!(status, "Retrying NVIDIA request");
+                attempt.phase = "backoff";
+                tracing::warn!(
+                    status,
+                    delay_ms = delay.as_millis() as u64,
+                    "Retrying NVIDIA request"
+                );
                 tokio::time::sleep(delay).await;
                 retries += 1;
                 continue;
@@ -230,12 +302,18 @@ impl Nvidia {
                 }
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = r.chunk().await.map_err(transport)? {
+            attempt.phase = "reading_body";
+            while let Some(chunk) = r.chunk().await.map_err(|error| {
+                attempt.phase = "body_error";
+                transport(error)
+            })? {
                 if bytes.len().saturating_add(chunk.len()) > 4 * 1024 * 1024 {
+                    attempt.phase = "oversize";
                     return Err(invalid());
                 }
                 bytes.extend_from_slice(&chunk);
             }
+            attempt.phase = "complete";
             return Ok(bytes);
         }
     }
@@ -273,7 +351,14 @@ impl Nvidia {
             }
             self.routed(&model, &body).await?
         };
-        decode_chat(&bytes, &model)
+        let start = Instant::now();
+        let result = decode_chat(&bytes, &model);
+        tracing::debug!(
+            parse_us = start.elapsed().as_micros() as u64,
+            valid = result.is_ok(),
+            "decoded chat response"
+        );
+        result
     }
 
     async fn vectors(
@@ -384,26 +469,26 @@ fn chat_body(model: &str, operation: UsageOperation, messages: Vec<Value>) -> Va
 }
 
 fn decode_chat(bytes: &[u8], model: &str) -> Result<(String, Usage), ModelError> {
-    #[derive(Deserialize)]
-    struct Response {
-        choices: Vec<Choice>,
-        usage: Counts,
+    let mut response: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let usage = response
+        .get("usage")
+        .and_then(|value| Counts::deserialize(value).ok())
+        .map(|counts| counts.usage(model));
+    // A truncated reasoning response can have null content.
+    let choice = &response["choices"][0];
+    if choice["finish_reason"] == "length" {
+        return Err(ModelError::OutputLimit { usage });
     }
-    #[derive(Deserialize)]
-    struct Choice {
-        message: Message,
-        finish_reason: String,
+    let usage = usage.ok_or_else(invalid)?;
+    if choice["finish_reason"] == "stop"
+        && let Some(Value::String(content)) = response
+            .pointer_mut("/choices/0/message/content")
+            .map(Value::take)
+        && !content.trim().is_empty()
+    {
+        return Ok((content, usage));
     }
-    #[derive(Deserialize)]
-    struct Message {
-        content: String,
-    }
-    let r: Response = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    let choice = r.choices.into_iter().next().ok_or_else(invalid)?;
-    if choice.finish_reason != "stop" || choice.message.content.trim().is_empty() {
-        return Err(invalid());
-    }
-    Ok((choice.message.content, r.usage.usage(model)))
+    Err(ModelError::InvalidOutput { usage })
 }
 
 impl LanguageModel for Nvidia {
@@ -431,7 +516,9 @@ impl LanguageModel for Nvidia {
         Box::pin(async move {
             let (s, usage) = self.complete(request, Some(schema)).await?;
             Ok(JsonResponse {
-                value: serde_json::from_str(&s).map_err(|_| invalid())?,
+                value: serde_json::from_str(&s).map_err(|_| ModelError::InvalidOutput {
+                    usage: usage.clone(),
+                })?,
                 usage,
             })
         })
@@ -506,6 +593,25 @@ impl Embedder for Nvidia {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kaggle_vision_is_separate_and_requires_https() {
+        let mut env = std::collections::BTreeMap::from([
+            ("KAGGLE_CHAT_URL".into(), "https://example.org/chat".into()),
+            ("KAGGLE_INFERENCE_KEY".into(), "test".into()),
+            ("KAGGLE_VISION_MODEL".into(), "vision".into()),
+        ]);
+        for (url, allowed) in [
+            ("", false),
+            ("http://example.org/v1", false),
+            ("https://example.org/v1?key=x", false),
+            ("https://example.org/v1/chat/completions", true),
+        ] {
+            env.insert("KAGGLE_VISION_URL".into(), url.to_owned());
+            let mut c = super::Nvidia::new(None).unwrap();
+            c.configure_chat(&env);
+            assert_eq!(c.vision_model(&env).is_some(), allowed);
+        }
+    }
     use super::*;
     #[test]
     fn interactive_backoff_is_short_and_respects_retry_after() {
@@ -561,7 +667,15 @@ mod tests {
             "result"
         );
         r["choices"][0]["finish_reason"] = json!("length");
-        assert!(decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT).is_err());
+        r["choices"][0]["message"]["content"] = Value::Null;
+        let error = decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT).unwrap_err();
+        assert!(error.to_string().contains("output limit"));
+        assert_eq!(error.usage().map(|u| u.output_tokens), Some(2));
+        r["choices"][0]["finish_reason"] = json!("stop");
+        assert!(matches!(
+            decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT),
+            Err(ModelError::InvalidOutput { .. })
+        ));
         Ok(())
     }
     #[tokio::test]

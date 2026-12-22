@@ -279,12 +279,34 @@ pub enum ModelError {
         /// Sanitized diagnostic for the caller.
         reason: String,
     },
+    /// Generation stopped before the model could finish its output.
+    #[error("The model reached its output limit before finishing the response.")]
+    OutputLimit {
+        /// Counts returned with the incomplete answer, if available.
+        usage: Option<Usage>,
+    },
+    /// The provider reported usage but its answer was unusable.
+    #[error("The model returned an invalid response.")]
+    InvalidOutput {
+        /// Counts returned with the rejected answer.
+        usage: Usage,
+    },
     /// The call exceeded its deadline.
     #[error("The model request timed out.")]
     Timeout,
     /// The call was stopped before completion.
     #[error("The model request was cancelled.")]
     Cancelled,
+}
+
+impl ModelError {
+    pub(crate) fn usage(&self) -> Option<&Usage> {
+        match self {
+            Self::OutputLimit { usage } => usage.as_ref(),
+            Self::InvalidOutput { usage } => Some(usage),
+            _ => None,
+        }
+    }
 }
 
 impl From<ModelError> for AppError {

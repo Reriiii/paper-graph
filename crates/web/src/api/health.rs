@@ -51,17 +51,29 @@ pub(crate) mod probes {
     use tokio::sync::Mutex;
     type Entry = std::sync::Arc<Mutex<Option<(Instant, ModelCheck)>>>;
     #[derive(Default)]
-    pub struct Cache(Mutex<std::collections::BTreeMap<&'static str, Entry>>);
+    pub struct Cache {
+        checks: Mutex<std::collections::BTreeMap<&'static str, Entry>>,
+        approval: Mutex<Option<Approval>>,
+    }
+
+    // One exact approval, scoped to the current source revision. Never replay answer text.
+    struct Approval {
+        expires: Instant,
+        request: GenerationRequest,
+        schema: JsonSchema,
+        source: store::conversations::SourceSnapshot,
+    }
 
     impl Cache {
         async fn entry(&self, id: &'static str) -> Entry {
-            self.0.lock().await.entry(id).or_default().clone()
+            self.checks.lock().await.entry(id).or_default().clone()
         }
     }
 
     // Actual chat calls can exhaust quotas even after a successful small probe.
     // Only affect future Auto choices. Never replay evidence on another service.
     pub(crate) struct ObservedChat {
+        pub source: Option<(store::db::Db, domain::ids::PaperId)>,
         pub model: Arc<dyn LanguageModel>,
         pub checks: Arc<Cache>,
     }
@@ -89,8 +101,53 @@ pub(crate) mod probes {
         ) -> BoxFuture<'_, Result<JsonResponse, ModelError>> {
             Box::pin(async move {
                 let id = ChatModel::from_id(&request.context.model).map(ChatModel::id);
+                let pending = if schema.name == "review"
+                    && request.input_bytes() <= 64 * 1024
+                    && let Some((db, paper)) = &self.source
+                    && let Some(topic) = request.context.topic_id
+                    && let Ok(source) = store::conversations::ConversationRepo::new(db.clone())
+                        .source_snapshot(topic, &[*paper])
+                        .await
+                {
+                    let mut previous = self.checks.approval.lock().await;
+                    if previous
+                        .as_ref()
+                        .is_some_and(|a| a.expires <= Instant::now())
+                    {
+                        *previous = None;
+                    }
+                    if let Some(a) = previous.as_ref()
+                        && a.request == request
+                        && a.schema == schema
+                        && a.source.same_source(&source, *paper)
+                    {
+                        tracing::debug!("Reused matching review approval");
+                        return Ok(JsonResponse {
+                            value: json!({"verdict":"publish","gap":""}),
+                            usage: llm::traits::Usage {
+                                model: request.context.model,
+                                input_tokens: 0,
+                                output_tokens: 0,
+                            },
+                        });
+                    }
+                    Some((source, request.clone(), schema.clone()))
+                } else {
+                    None
+                };
                 let start = Instant::now();
                 let result = self.model.generate_json(request, schema).await;
+                if let Some((source, request, schema)) = pending
+                    && let Ok(response) = &result
+                    && response.value == json!({"verdict":"publish","gap":""})
+                {
+                    *self.checks.approval.lock().await = Some(Approval {
+                        source,
+                        request,
+                        schema,
+                        expires: Instant::now() + Duration::from_secs(60),
+                    });
+                }
                 if let Some(id) = id
                     && let Err(error) = &result
                 {
@@ -186,7 +243,11 @@ pub(crate) mod probes {
         let result = tokio::time::timeout(Duration::from_secs(12), run(app, id)).await;
         let status = match result.unwrap_or(Err(ModelError::Timeout)) {
             Ok(true) => "Active",
-            Ok(false) | Err(ModelError::InvalidResponse { .. }) => "Invalid response",
+            Ok(false)
+            | Err(ModelError::InvalidResponse { .. } | ModelError::InvalidOutput { .. }) => {
+                "Invalid response"
+            }
+            Err(ModelError::OutputLimit { .. }) => "Output limit reached",
             Err(ModelError::MissingApiKey) if id.starts_with("kaggle/") => "Not connected",
             Err(ModelError::MissingApiKey) => "Key missing",
             Err(ModelError::Unauthorized) => "Access denied",

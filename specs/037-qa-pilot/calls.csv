@@ -1,0 +1,54 @@
+id,seq,role,effort,limit,elapsed_ms,input_tokens,output_tokens,finish,action,verdict,evidence_ids
+a0,1,decision,none,8192,1098,3468,22,stop,answer,,125
+a0,2,review,none,8192,1698,3254,56,stop,,abstain,
+a1,1,decision,none,8192,1186,1960,27,stop,answer,,102
+a1,2,review,none,8192,1217,1751,48,stop,,abstain,
+a2,1,decision,none,8192,929,3443,32,stop,answer,,125
+a2,2,review,none,8192,1497,3239,49,stop,,abstain,
+a3,1,decision,none,8192,1198,3879,55,stop,answer,,78 80
+a3,2,review,none,8192,1624,3697,67,stop,,abstain,
+a4,1,decision,none,8192,2057,3743,24,stop,answer,,77 78
+a4,2,decision,none,8192,1017,3784,24,stop,answer,,77 78
+a5,1,decision,none,8192,1028,3379,49,stop,answer,,79
+a5,2,review,none,8192,1549,3192,40,stop,,abstain,
+b0,1,decision,none,8192,800,3472,21,stop,answer,,125
+b0,2,review,none,8192,747,3257,13,stop,,publish,
+b1,1,decision,none,8192,1197,1960,21,stop,answer,,102
+b1,2,decision,none,8192,807,1998,21,stop,answer,,102
+b2,1,decision,none,8192,2298,3443,32,stop,answer,,125
+b2,2,review,none,8192,1159,3239,50,stop,,abstain,
+b3,1,decision,none,8192,1185,3931,55,stop,answer,,78 80
+b3,2,review,none,8192,2212,3749,83,stop,,abstain,
+b4,1,decision,none,8192,4944,3692,24,stop,answer,,77 78
+b4,2,decision,none,8192,1038,3733,38,stop,answer,,77 78
+b4,3,review,none,8192,975,3493,32,stop,,abstain,
+b5,1,decision,none,8192,1807,3379,60,stop,answer,,79
+b5,2,review,none,8192,1817,3203,51,stop,,abstain,
+c0,1,decision,none,8192,721,1123,22,stop,answer,,125
+c0,2,review,none,8192,1597,909,54,stop,,abstain,
+c1,1,decision,none,8192,1116,2077,58,stop,answer,,74 75 106
+c1,2,review,none,8192,1148,1898,40,stop,,abstain,
+c3,1,decision,none,8192,1769,949,55,stop,answer,,78 80
+c3,2,review,none,8192,1499,767,80,stop,,abstain,
+c4,1,decision,none,8192,1142,1441,33,stop,answer,,120
+c4,2,review,none,8192,1619,1238,62,stop,,abstain,
+d0,1,decision,none,8192,813,3468,22,stop,answer,,125
+d0,2,review,low,8192,140985,3254,7772,stop,,publish,
+p1,1,decision,low,8192,36202,3468,1924,stop,answer,,125
+p1,2,review,none,8192,1375,3253,46,stop,,abstain,
+p1,3,review,low,8192,,,,cancelled,,,
+p2,1,decision,none,8192,827,1123,22,stop,answer,,125
+p2,2,review,none,8192,731,909,12,stop,,publish,
+p2,3,review,low,8192,124348,909,8192,length,,,
+p3,1,decision,none,8192,1418,2077,62,stop,answer,,74 75 76 106
+p3,2,review,none,8192,978,1901,40,stop,,abstain,
+p3,3,review,low,8192,112983,1901,6880,stop,,publish,
+r0,1,decision,none,8192,1662,3472,21,stop,answer,,125
+r0,2,review,none,8192,1449,3257,53,stop,,abstain,
+r2,1,decision,none,8192,1242,3468,22,stop,answer,,125
+r2,2,review,none,8192,1217,3254,46,stop,,abstain,
+s0,1,decision,none,8192,1085,3468,22,stop,answer,,125
+s0,2,review,low,512,8834,3254,512,length,,,
+u4,1,decision,none,8192,1318,3743,24,stop,answer,,77 78
+u4,2,decision,none,8192,1419,3784,42,stop,answer,,77 78
+u4,3,review,none,8192,1908,3548,61,stop,,abstain,

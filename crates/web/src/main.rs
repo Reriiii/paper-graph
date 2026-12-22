@@ -378,7 +378,21 @@ mod startup {
             FileStore::new(db.clone(), data_dir.join("files")).with_max_file_bytes(max_bytes),
             data_dir.join("tmp"),
         );
+        let kaggle_vision =
+            if settings.models.is_nvidia() && secrets.chat.contains_key("KAGGLE_VISION_URL") {
+                let mut client = llm::nvidia::Nvidia::new(None)?;
+                client.configure_chat(&secrets.chat);
+                client.vision_model(&secrets.chat).map(|alias| {
+                    (
+                        notebook::visual::VisionClient::Kaggle(Arc::new(client)),
+                        alias.to_owned(),
+                    )
+                })
+            } else {
+                None
+            };
         let state = AppState {
+            kaggle_vision,
             model_checks: Arc::default(),
             ocr_disabled: Arc::new(std::sync::atomic::AtomicBool::new(
                 settings.ingest.ocr_disabled,

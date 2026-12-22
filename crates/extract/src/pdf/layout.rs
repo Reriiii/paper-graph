@@ -8,6 +8,9 @@ use pdf_oxide::{
 };
 
 use super::{BlockKind, TextBlock};
+mod banded;
+mod numeric;
+mod paired;
 
 const MAX_ROWS: usize = 48;
 const MAX_COLUMNS: usize = 16;
@@ -47,33 +50,80 @@ pub(crate) fn page_table_rows(
 ) -> Vec<TextBlock> {
     let captions: Vec<_> = blocks
         .iter()
-        .filter(|block| matches!(block.kind, BlockKind::Caption { table: true }))
+        .filter(|block| {
+            matches!(block.kind, BlockKind::Caption { table: true })
+                || (block.kind == BlockKind::Body
+                    && block.text.len() <= 260
+                    && caption_key(&block.text).is_some_and(|key| key.starts_with("table ")))
+        })
         .collect();
-    if captions.is_empty() {
-        return Vec::new();
-    }
-    let Ok(tables) = pdf.extract_tables(page) else {
-        return Vec::new();
+    let tables = if captions.is_empty() {
+        Vec::new()
+    } else {
+        pdf.extract_tables(page).unwrap_or_default()
     };
     let grids: Vec<_> = tables.iter().filter(|table| table.is_real_grid()).collect();
+    let mut rows = Vec::new();
     if let ([caption], [grid]) = (captions.as_slice(), grids.as_slice()) {
-        let rows = labelled_rows(&caption.text, grid);
-        if !rows.is_empty() {
-            return rows;
+        rows = labelled_rows(&caption.text, grid);
+    }
+    let regular = rows.len();
+    if regular == 0
+        && !captions.is_empty()
+        && let Ok(spans) = pdf.extract_spans(page)
+        && spans.len() <= 8_000
+    {
+        rows.extend(
+            grids
+                .iter()
+                .filter_map(|grid| grid.bbox)
+                .flat_map(|bounds| positioned_count_rows(&spans, bounds))
+                .take(MAX_ROWS),
+        );
+        let mut paths = None;
+        for caption in captions.iter().take(16) {
+            let Some(key) = caption_key(&caption.text) else {
+                continue;
+            };
+            if rows
+                .iter()
+                .any(|r| caption_key(&r.text).as_ref() == Some(&key))
+            {
+                continue;
+            }
+            let mut found = numeric::rows(&spans, &caption.text);
+            if found.is_empty() {
+                let paths =
+                    paths.get_or_insert_with(|| pdf.extract_paths(page).unwrap_or_default());
+                if paths.len() <= 8000 {
+                    found = paired::recover(&spans, paths, &caption.text)
+                        .or_else(|| banded::recover(&spans, paths, &caption.text))
+                        .unwrap_or_default();
+                }
+            }
+            if rows.len() + found.len() <= MAX_ROWS {
+                rows.extend(found);
+            }
         }
     }
-    let Ok(spans) = pdf.extract_spans(page) else {
-        return Vec::new();
-    };
-    if spans.len() > 8_000 {
-        return Vec::new();
+    if std::env::var_os("PG_LAYOUT_COUNTS").is_some() {
+        use std::io::Write;
+        let series = blocks
+            .iter()
+            .filter(|b| b.kind == BlockKind::ChartSeries)
+            .count();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "pg-layout {} {} {} {} {} {}",
+            page + 1,
+            captions.len(),
+            grids.len(),
+            regular,
+            rows.len() - regular,
+            series
+        );
     }
-    grids
-        .into_iter()
-        .filter_map(|grid| grid.bbox)
-        .flat_map(|bounds| positioned_count_rows(&spans, bounds))
-        .take(MAX_ROWS)
-        .collect()
+    rows
 }
 
 // A partial grid can omit the first column and header even when their text is present.

@@ -75,9 +75,11 @@ Select a model or OCR mode to preview it. **Confirm** applies the highlighted ch
 | Role | Auto order | What the provider receives |
 |---|---|---|
 | Reader | NVIDIA Super or Ultra, Groq GPT-OSS 120B, OpenRouter GPT-OSS 120B, Kaggle Qwen3 8B | Question and evidence |
-| Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review, or question and evidence if reading stalls |
+| Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review. Synthesis only runs in explicit agent evaluations that request recovery |
 | Embedding | NVIDIA Embed 8B, Cloudflare BGE-M3, Cloudflare BGE Large EN, Kaggle Qwen3 Embedding, then keyword search | Query for an existing index. Only explicit preparation sends missing passages |
 | Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Cohere Rerank v5.0 Pro, Kaggle BGE, then off | Query and candidate passages. Configured providers may charge for reranking |
+
+Supported table comparisons can run entirely on stored passages in a single selected paper. The workspace still checks index readiness and Auto can probe providers before this step. Ordinary interactive NVIDIA chat uses up to two reads and two reviews. The last read can only propose an answer, calculate or abstain.
 
 Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
 
@@ -147,6 +149,10 @@ Each enabled server needs a distinct port and a model alias that matches the ser
 | [Figure verification](../specs/014-visual-verification/quickstart.md) | `local_vision_port` is optional. The example uses `8082`. | `local_vision_model = "qwen3-vl-2b-instruct-q4-k-m"` |
 
 Without `local_embedding_port`, local chat uses keyword retrieval. With the port set, the server queues missing vectors for ready papers at startup. Paper Graph stores local vectors by model alias.
+
+NVIDIA chat also honors an explicitly configured `local_vision_port` for supported single-paper image questions. The verifier sends the question and selected image to the loopback service. Leave the port unset to keep this off. Use a port distinct from the app, local generation and embedding ports. Normal hosted text retrieval and generation still use the selected providers.
+
+For timing diagnostics, set `RUST_LOG=info,search::hybrid=debug,llm::metered=debug`. The search event separates query embedding, local ranking and reranking. Structured generation events include the role, elapsed time, status and token counts when available. A cancelled request can end without a provider result.
 
 ## PDF processing
 

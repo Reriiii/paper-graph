@@ -207,7 +207,12 @@ impl<M: LanguageModel> LanguageModel for Metered<M> {
                 (stream, context),
                 move |(mut stream, context)| async move {
                     let event = stream.next().await?;
-                    if let Ok(TextEvent::Completed(usage)) = &event {
+                    let usage = match &event {
+                        Ok(TextEvent::Completed(usage)) => Some(usage),
+                        Err(e) => e.usage(),
+                        _ => None,
+                    };
+                    if let Some(usage) = usage {
                         self.record_usage(&context, usage).await;
                     }
                     Some((event, (stream, context)))
@@ -226,9 +231,49 @@ impl<M: LanguageModel> LanguageModel for Metered<M> {
         Box::pin(async move {
             self.check_paid_call(&request.context).await?;
             let context = request.context.clone();
-            let response = self.inner.generate_json(request, schema).await?;
-            self.record_usage(&context, &response.usage).await;
-            Ok(response)
+            let role = match schema.name.as_str() {
+                "decision" => "reader",
+                "review" => "reviewer",
+                "synthesis" => "synthesis",
+                "support" => "final_review",
+                _ => "other",
+            };
+            tracing::debug!(
+                role,
+                messages = request.input.len(),
+                text_bytes = request
+                    .input
+                    .iter()
+                    .map(|m| match m {
+                        crate::traits::InputMessage::User(t)
+                        | crate::traits::InputMessage::Assistant(t) => t.len(),
+                    })
+                    .sum::<usize>(),
+                "structured text request"
+            );
+            let started = std::time::Instant::now();
+            let result = self.inner.generate_json(request, schema).await;
+            let usage = match &result {
+                Ok(response) => Some(&response.usage),
+                Err(e) => e.usage(),
+            };
+            tracing::debug!(
+                role,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                input_tokens = usage.map(|u| u.input_tokens),
+                output_tokens = usage.map(|u| u.output_tokens),
+                outcome = match &result {
+                    Ok(_) => "completed",
+                    Err(ModelError::OutputLimit { .. }) => "output_limit",
+                    Err(ModelError::InvalidOutput { .. }) => "invalid_output",
+                    Err(_) => "error",
+                },
+                "structured generation"
+            );
+            if let Some(usage) = usage {
+                self.record_usage(&context, usage).await;
+            }
+            result
         })
     }
 
@@ -452,6 +497,41 @@ mod tests {
             inputs: vec!["one two".into(), "three".into()],
             dimensions: 512,
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_generation_counts_once_without_publishing_content() {
+        let limit = ModelError::OutputLimit {
+            usage: Some(usage(CHAT, 80, 512)),
+        };
+        let invalid = ModelError::InvalidOutput {
+            usage: usage(CHAT, 60, 20),
+        };
+        let sink = Arc::new(MemorySink::new(0.0));
+        let model = Metered::new(
+            StubLanguageModel::new()
+                .with_error(limit.clone())
+                .with_error(invalid.clone()),
+            sink.clone(),
+            pricing(LIMIT),
+        );
+        let request = generation_request(UsageOperation::Answer);
+        assert_eq!(
+            model.generate_json(request.clone(), schema()).await,
+            Err(limit)
+        );
+        assert_eq!(
+            model.stream_text(request).try_collect::<Vec<_>>().await,
+            Err(invalid)
+        );
+        let entries = sink.entries.lock().unwrap();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.input_tokens, e.output_tokens))
+                .collect::<Vec<_>>(),
+            [(80, 512), (60, 20)]
+        );
     }
 
     fn usage(model: &str, input_tokens: u32, output_tokens: u32) -> Usage {

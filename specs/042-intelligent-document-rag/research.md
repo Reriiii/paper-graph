@@ -1,0 +1,2 @@
+﻿# Design decisions
+041 traces show preflight hiding several seconds. Delay Auto until the scoped document routes have returned no answer. Avoid skipping semantic verification of arbitrary generations. Reuse provider health cache and model-specific passage vectors. Never replay a previous generated statement without a fresh source proof. Reuse PDF spans and filled paths in the existing worker. Only use a dedicated authenticated endpoint for external vision. Keep the current OCR engine and the graph retrieval option.

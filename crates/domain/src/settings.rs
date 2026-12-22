@@ -235,13 +235,11 @@ impl Settings {
                 "model alias must contain non-whitespace text",
             ));
         }
-        if self.models.is_local()
-            && self.models.local_vision_port.is_some_and(|port| {
-                port == self.models.local_port
-                    || Some(port) == self.models.local_embedding_port
-                    || i64::from(port.get()) == self.server.port
-            })
-        {
+        if self.models.vision_port().is_some_and(|port| {
+            port == self.models.local_port
+                || Some(port) == self.models.local_embedding_port
+                || i64::from(port.get()) == self.server.port
+        }) {
             errors.push(SettingsError::new(
                 "models.local_vision_port",
                 "must differ from the generation, embedding, and app ports",
@@ -434,7 +432,7 @@ pub struct ModelSettings {
     pub local_embedding_port: Option<NonZeroU16>,
     /// Alias of the local Qwen3-Embedding checkpoint.
     pub local_embedding_model: String,
-    /// Optional loopback image reader, used only in local mode.
+    /// Optional loopback image reader for local and NVIDIA chat.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_vision_port: Option<NonZeroU16>,
     /// Alias of the configured local vision model.
@@ -477,6 +475,15 @@ impl ModelSettings {
 
     pub fn is_nvidia(&self) -> bool {
         self.provider == ModelProvider::Nvidia
+    }
+
+    /// Only use a separately configured loopback reader for PDF images.
+    pub fn vision_port(&self) -> Option<NonZeroU16> {
+        if self.is_local() || self.is_nvidia() {
+            self.local_vision_port
+        } else {
+            None
+        }
     }
 
     pub fn uses_bge(&self) -> bool {

@@ -5,6 +5,66 @@ conditional on the checks below. The current app still runs its existing code.
 See the [paired study](../specs/021-verified-evidence/architecture-review.md)
 for the decision evidence and ceilings on reusing saved answers.
 
+The [interactive QA proposal in Vietnamese](qa-pipeline.vi.md) applies this
+decision to v0.3.0 traces and proposes controlled latency and quality checks.
+See [039 measurements](../specs/039-unify-chat-evidence/results.vi.md) and
+[040 results](../specs/040-route-chat-evidence/results.vi.md) for the implemented subset and remaining gaps.
+The [table and figure investigation](qa-tables-figures.vi.md) traces two AirQA
+failures back to PDF layout and compares the original chart with its source data.
+The [041 regression report](../specs/041-recover-pdf-evidence/results.vi.md)
+describes how chat uses positioned table cells and calibrated vector series before
+calling a visual reader. Existing PDFs need reprocessing to gain those passages.
+
+## Interactive chat on branch 042
+
+```mermaid
+flowchart TD
+    S[PDF worker] --> T[Text, OCR, rows, chart series and numbered equations]
+    T --> U[Replace passages and retain identical same-paper named vectors]
+    U --> C
+    A[Question and selected sources] --> B[Start timer and check scope, budget and source version]
+    B --> C[Check local evidence including comparisons and exact captions]
+    C -->|Verified document result or refusal| Z[Recheck sources and save]
+    C -->|Targeted image with verifier enabled| V[Require two matching observations]
+    V -->|Verified| Z
+    C -->|Needs retrieval| E[Resolve Auto choices and check index]
+    E -->|Standard chat| D[Standard retrieval and validation]
+    D --> Z
+    E -->|Interactive NVIDIA chat| G[Hybrid retrieval with optional graph assistance]
+    G --> R{One direct fact in a complete paper?}
+    R -->|Yes| H[Focused reader up to 12 excerpts]
+    R -->|No| K[Full reader up to 32 excerpts]
+    H --> P{Reader result}
+    K --> P
+    P -->|Abstain| Z
+    P -->|Open or grep on first read| I[Search authorized snapshot for new evidence]
+    I -->|Found| K
+    I -->|Missing| N[Withhold answer]
+    P -->|Claim| J[Check citations and calculation then review]
+    J -->|First review requests a literal| I
+    J -->|One correction available| K
+    J -->|Approved| Z
+    J -->|Rejected without recovery| N
+    N --> Z
+```
+
+The diagram describes ordinary chat. Graph pairs use their own preflight.
+Local comparisons require a complete paper and can abstain. A numbered equation
+can bring adjacent text from its page. The interactive reader and reviewer share
+at most one recovery. New single-paper turns can reuse one positive review for
+60 seconds if the entire request, schema and source revision still match. The
+server retains that packet in memory until replacement, lazy expiry or shutdown.
+It still validates citations and checks the source snapshot before saving.
+
+The optional image verifier prefers loopback. In NVIDIA mode, configuring
+`KAGGLE_VISION_URL`, `KAGGLE_VISION_MODEL` and `KAGGLE_INFERENCE_KEY`
+permits sending an image or page and the question to that HTTPS endpoint.
+Text routes alone cannot enable this. See [042 measurements](../specs/042-intelligent-document-rag/results.vi.md).
+
+Labelled table rows stay together across prompt trimming and citation validation.
+Figure and chart captions identify text only. Every generated claim requires
+review. Explicit agent evaluations keep their separate policy.
+
 ## Decision
 
 Keep a modular Rust application and one request coordinator. Each question part

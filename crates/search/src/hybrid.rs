@@ -469,6 +469,7 @@ impl Retriever {
         query: &str,
         use_graph: bool,
     ) -> Result<GraphRetrieval, SearchError> {
+        let started = std::time::Instant::now();
         let vector = if self.config.keyword_only {
             None
         } else {
@@ -480,6 +481,7 @@ impl Retriever {
             )
             .await
         };
+        let embedded = std::time::Instant::now();
         let mut degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
         // A pinned reranker can also score keyword candidates without a vector index.
@@ -524,6 +526,8 @@ impl Retriever {
             Ok((ranked, assisted, comparison_papers))
         }).await?;
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
+        let fused = std::time::Instant::now();
+        let candidates = ranked.passages.len();
         if let Some(model) = rerank
             && relevant
         {
@@ -540,6 +544,10 @@ impl Retriever {
             ranked.passages.truncate(self.config.top_n);
         }
         tracing::debug!(
+            embedding_ms = embedded.duration_since(started).as_millis() as u64,
+            local_rank_ms = fused.duration_since(embedded).as_millis() as u64,
+            reranker_ms = fused.elapsed().as_millis() as u64,
+            candidates,
             passages = ranked.passages.len(),
             relevant,
             degraded,

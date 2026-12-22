@@ -20,11 +20,13 @@ const NVIDIA_KEY_VAR: &str = "NVIDIA_API_KEY";
 const COHERE_KEY_VAR: &str = "COHERE_API_KEY";
 const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 const OPENALEX_KEY_VAR: &str = "OPENALEX_API_KEY";
-const CHAT_ENV: [&str; 6] = [
+const CHAT_ENV: [&str; 8] = [
     "GROQ_API_KEY",
     "OPENROUTER_API_KEY",
     "KAGGLE_INFERENCE_KEY",
     "KAGGLE_CHAT_URL",
+    "KAGGLE_VISION_URL",
+    "KAGGLE_VISION_MODEL",
     "KAGGLE_EMBED_URL",
     "KAGGLE_RERANK_URL",
 ];

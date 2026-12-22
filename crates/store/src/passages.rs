@@ -123,8 +123,8 @@ impl PassageRepo {
     ///
     /// Accepts up to [`MAX_PASSAGES_PER_PAPER`] passages. Ordinals must be unique
     /// and contiguous from zero, even when the input arrives out of order.
-    /// An empty batch clears the paper's passages. The new passages start without
-    /// embeddings, and the FTS triggers update the index in the same transaction.
+    /// An empty batch clears the paper's passages. Exact body text keeps named
+    /// vectors. FTS and citation links are updated in the same transaction.
     ///
     /// # Errors
     ///
@@ -152,6 +152,20 @@ impl PassageRepo {
                     .ok_or(StoreError::NotFound { entity: "paper" })?;
                 last_id = last_id.max(0);
 
+                // Stage only named vectors for this revision. Fresh IDs still detach old citations.
+                transaction.execute_batch(
+                    "CREATE TEMP TABLE reusable_vectors (
+                         text TEXT NOT NULL, model TEXT NOT NULL, vector BLOB NOT NULL,
+                         PRIMARY KEY(text,model)
+                     ) WITHOUT ROWID;",
+                )?;
+                let reusable = transaction.execute(
+                    "INSERT OR IGNORE INTO reusable_vectors
+                     SELECT p.text, v.model, v.vector FROM passage p
+                     JOIN passage_local_vector v ON p.id=v.passage_id
+                     WHERE p.paper_id=?1 AND p.in_references=0 AND p.section IS NOT ?2",
+                    params![paper.get(), domain::dto::IMAGE_REGION_SECTION],
+                )?;
                 transaction.execute("DELETE FROM passage WHERE paper_id = ?1", [paper.get()])?;
                 let mut ids = Vec::with_capacity(passages.len());
                 {
@@ -180,6 +194,16 @@ impl PassageRepo {
                         ids.push(PassageId::new(last_id));
                     }
                 }
+                if reusable > 0 {
+                    transaction.execute(
+                        "INSERT INTO passage_local_vector(passage_id,model,vector)
+                         SELECT p.id,v.model,v.vector FROM passage p
+                         JOIN reusable_vectors v ON v.text=p.text
+                         WHERE p.paper_id=?1 AND p.in_references=0 AND p.section IS NOT ?2",
+                        params![paper.get(), domain::dto::IMAGE_REGION_SECTION],
+                    )?;
+                }
+                transaction.execute_batch("DROP TABLE temp.reusable_vectors;")?;
                 crate::connections::invalidate_passage_evidence(&transaction, paper)?;
                 crate::connections::mark_paper_graph_dirty(&transaction, paper)?;
                 transaction.commit()?;
@@ -945,6 +969,33 @@ mod tests {
             vec![(*two, "second".to_owned())]
         );
         assert_eq!(fts_matches(&repo, "first").await?, vec![*one]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rebuilding_reuses_only_exact_named_body_vectors() -> Result<(), StoreError> {
+        let repo = test_repo().await?;
+        let ids = repo
+            .replace_for_paper(PAPER, vec![passage(0, "same"), passage(1, "edit")])
+            .await?;
+        let model = domain::settings::BGE_M3;
+        let inputs = repo.missing_model_embeddings(PAPER, Some(model)).await?;
+        repo.set_local_embeddings(model, &inputs, vec![vec![0.3; 1024]; 2])
+            .await?;
+        let new = repo
+            .replace_for_paper(PAPER, vec![passage(0, "edited"), passage(1, "same")])
+            .await?;
+        assert!(ids.iter().all(|id| !new.contains(id)));
+        assert_eq!(
+            repo.missing_model_embeddings(PAPER, Some(model)).await?,
+            vec![(new[0], "edited".into())]
+        );
+        assert_eq!(
+            repo.missing_model_embeddings(PAPER, Some(domain::settings::BGE_LARGE))
+                .await?
+                .len(),
+            2
+        );
         Ok(())
     }
 
