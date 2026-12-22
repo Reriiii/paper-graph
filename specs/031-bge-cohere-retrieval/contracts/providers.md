@@ -1,0 +1,2 @@
+# Provider boundaries
+Cloudflare receives an array of input strings via cf ai run @cf/baai/bge-m3. Its data array must have one nonzero finite 1024-component vector per input. POST https://api.cohere.com/v2/rerank uses rerank-v5.0-pro, query, documents and top_n. Accept only a complete permutation of candidate indexes with finite relevance scores. Preserve order on failure. Use the current NVIDIA reader and existing keyword search.

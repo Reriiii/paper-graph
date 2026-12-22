@@ -106,6 +106,36 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn reader(&self) -> &str {
+        match self.retrieval.reader {
+            Some(reader) => reader.id(),
+            None => self.models.answer(),
+        }
+    }
+
+    /// Effective retrieval for this NVIDIA turn, including workspace defaults.
+    pub fn chat_retrieval(&self) -> Option<ChatRetrieval> {
+        if !self.models.is_nvidia() {
+            return None;
+        }
+        let bge = self.models.uses_bge();
+        Some(self.retrieval.chat.unwrap_or(ChatRetrieval {
+            embedding: if bge {
+                ChatEmbedding::Bge
+            } else {
+                ChatEmbedding::Nvidia
+            },
+            reranker: if bge {
+                ChatReranker::Cohere
+            } else {
+                ChatReranker::Nvidia
+            },
+            passages: self.retrieval.passages_per_answer,
+            reviewer: None,
+            synthesis: None,
+        }))
+    }
+
     /// Checks all configured ranges, model names, and prices.
     ///
     /// # Errors
@@ -290,6 +320,13 @@ pub const NVIDIA_SUPER: &str = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 pub const NVIDIA_EMBED: &str = "nvidia/nemotron-3.5-embed-8b";
 pub const NVIDIA_RERANK: &str = "nvidia/nemotron-3.5-rerank-8b";
 
+pub const BGE_M3: &str = "@cf/baai/bge-m3";
+pub const BGE_LARGE: &str = "@cf/baai/bge-large-en-v1.5";
+pub const BGE_RERANK: &str = "@cf/baai/bge-reranker-base";
+pub const KAGGLE_EMBED: &str = "kaggle/Qwen/Qwen3-Embedding-0.6B";
+pub const KAGGLE_RERANK: &str = "kaggle/BAAI/bge-reranker-base";
+pub const COHERE_RERANK: &str = "rerank-v5.0-pro";
+
 /// Backend used for generation and retrieval.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -304,7 +341,7 @@ pub enum ModelProvider {
     LlamaCpp,
 }
 
-/// Shared by answer generation, review and utility calls.
+/// NVIDIA model choice for generation, review or synthesis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NvidiaModel {
@@ -313,10 +350,68 @@ pub enum NvidiaModel {
     Super,
 }
 impl NvidiaModel {
+    pub const CHOICES: [Self; 2] = [Self::Super, Self::Ultra];
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::CHOICES.into_iter().find(|m| m.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Super => "Nemotron 3.5 Super",
+            Self::Ultra => "Nemotron 3 Ultra",
+        }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Ultra => NVIDIA_CHAT,
             Self::Super => NVIDIA_SUPER,
+        }
+    }
+}
+
+/// Separate from the workspace provider so only interactive turns opt in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatModel {
+    Super,
+    Ultra,
+    Groq,
+    OpenRouter,
+    Kaggle,
+}
+
+impl ChatModel {
+    pub const CHOICES: [Self; 5] = [
+        Self::Super,
+        Self::Ultra,
+        Self::Groq,
+        Self::OpenRouter,
+        Self::Kaggle,
+    ];
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::CHOICES.into_iter().find(|choice| choice.id() == id)
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Super => NVIDIA_SUPER,
+            Self::Ultra => NVIDIA_CHAT,
+            Self::Groq => "groq/openai/gpt-oss-120b",
+            Self::OpenRouter => "openrouter/openai/gpt-oss-120b",
+            Self::Kaggle => "kaggle/Qwen/Qwen3-8B",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Super => NvidiaModel::Super.label(),
+            Self::Ultra => NvidiaModel::Ultra.label(),
+            Self::Groq => "Groq · GPT-OSS 120B",
+            Self::OpenRouter => "OpenRouter · GPT-OSS 120B",
+            Self::Kaggle => "Kaggle · Qwen3 8B",
         }
     }
 }
@@ -328,6 +423,8 @@ pub struct ModelSettings {
     /// Active backend. All providers retain their own configuration.
     pub provider: ModelProvider,
     pub nvidia_model: NvidiaModel,
+    /// Explicitly enable Cloudflare and Cohere for NVIDIA workspaces.
+    pub bge_cohere: bool,
     /// Loopback port for llama.cpp.
     pub local_port: NonZeroU16,
     /// llama.cpp alias used for both answer and utility generation.
@@ -357,6 +454,7 @@ impl Default for ModelSettings {
         Self {
             provider: ModelProvider::default(),
             nvidia_model: NvidiaModel::default(),
+            bge_cohere: false,
             local_port: NonZeroU16::MIN.saturating_add(8079),
             local_model: DEFAULT_LOCAL_MODEL.to_owned(),
             local_embedding_port: None,
@@ -381,10 +479,18 @@ impl ModelSettings {
         self.provider == ModelProvider::Nvidia
     }
 
+    pub fn uses_bge(&self) -> bool {
+        self.is_nvidia() && self.bge_cohere
+    }
+
     /// Model-specific index, separate from the legacy OpenAI column.
     pub fn local_vector_model(&self) -> Option<&str> {
         if self.is_nvidia() {
-            return Some(NVIDIA_EMBED);
+            return Some(if self.bge_cohere {
+                BGE_M3
+            } else {
+                NVIDIA_EMBED
+            });
         }
         (self.is_local() && self.local_embedding_port.is_some())
             .then_some(self.local_embedding_model.as_str())
@@ -453,6 +559,9 @@ pub struct IngestSettings {
     /// Optional directory with trusted local OCR checkpoints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr_model_dir: Option<String>,
+    /// Skip local OCR for new extractions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ocr_disabled: bool,
     /// Maximum file size in megabytes.
     pub max_file_mb: i64,
     /// Maximum number of pages per file.
@@ -467,6 +576,7 @@ impl Default for IngestSettings {
     fn default() -> Self {
         Self {
             ocr_model_dir: None,
+            ocr_disabled: false,
             max_file_mb: 50,
             max_pages: 500,
             extract_timeout_secs: 120,
@@ -475,10 +585,91 @@ impl Default for IngestSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatEmbedding {
+    Auto,
+    Nvidia,
+    Bge,
+    Large,
+    Kaggle,
+    Keyword,
+}
+
+impl ChatEmbedding {
+    pub const CHOICES: [Self; 4] = [Self::Nvidia, Self::Bge, Self::Large, Self::Kaggle];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Nvidia => NVIDIA_EMBED,
+            Self::Bge => BGE_M3,
+            Self::Large => BGE_LARGE,
+            Self::Kaggle => KAGGLE_EMBED,
+            Self::Keyword => "keyword",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatReranker {
+    Auto,
+    Nvidia,
+    Cohere,
+    Bge,
+    Kaggle,
+    Off,
+}
+
+impl ChatReranker {
+    pub const CHOICES: [Self; 4] = [Self::Nvidia, Self::Bge, Self::Cohere, Self::Kaggle];
+    pub fn id(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => Some("auto"),
+            Self::Bge => Some(BGE_RERANK),
+            Self::Kaggle => Some(KAGGLE_RERANK),
+            Self::Nvidia => Some(NVIDIA_RERANK),
+            Self::Cohere => Some(COHERE_RERANK),
+            Self::Off => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ChatRetrieval {
+    /// Unset roles follow the selected reader, including on older turns.
+    #[serde(default)]
+    pub reviewer: Option<ChatModel>,
+    #[serde(default)]
+    pub synthesis: Option<ChatModel>,
+    pub embedding: ChatEmbedding,
+    pub reranker: ChatReranker,
+    pub passages: i64,
+}
+
+impl ChatRetrieval {
+    pub const DEPTHS: [i64; 3] = [5, 10, 20];
+
+    pub fn automatic(passages: i64) -> Self {
+        Self {
+            embedding: ChatEmbedding::Auto,
+            reranker: ChatReranker::Auto,
+            passages,
+            reviewer: None,
+            synthesis: None,
+        }
+    }
+}
+
 /// Passage retrieval settings for answering questions.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct RetrievalSettings {
+    /// Request-local override, never saved to the workspace configuration.
+    #[serde(skip)]
+    pub chat: Option<ChatRetrieval>,
+    #[serde(skip)]
+    pub reader: Option<ChatModel>,
     /// Number of passages to retrieve per answer.
     pub passages_per_answer: i64,
     /// Minimum relevance for answering, on a scale from 0 to 1.
@@ -490,6 +681,8 @@ pub struct RetrievalSettings {
 impl Default for RetrievalSettings {
     fn default() -> Self {
         Self {
+            chat: None,
+            reader: None,
             passages_per_answer: 10,
             refusal_threshold: 0.30,
             max_recovery_rounds: 1,
@@ -550,6 +743,7 @@ mod tests {
             "models": {
                 "provider": "openai",
                 "nvidia_model": "ultra",
+                "bge_cohere": false,
                 "local_port": 8080,
                 "local_model": "qwen2.5-7b-instruct-q4-k-m",
                 "local_embedding_model": "qwen3-embedding-0.6b-q8",

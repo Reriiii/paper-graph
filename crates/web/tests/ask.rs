@@ -67,6 +67,305 @@ async fn events(app: &TestApp, request: Value) -> TestResult<Vec<AnswerEvent>> {
 }
 
 #[tokio::test]
+async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let other = TopicRepo::new(app.state.db.clone())
+        .create(TopicName::new("Other")?, None)
+        .await?;
+    let index = |topic, ids: Vec<PaperId>, prepare| {
+        json!({
+            "topic_id":topic, "paper_ids":ids, "embedding":"bge", "prepare":prepare
+        })
+    };
+    for request in [
+        index(other, vec![paper], true),
+        index(topic, vec![], true),
+        index(topic, vec![paper, paper], true),
+    ] {
+        assert!(
+            !app.post_json("/api/chat_index", &request)
+                .await?
+                .status
+                .is_success()
+        );
+    }
+    for (passages, ranker, expected) in [
+        (5, "off", "embedding"),
+        (500, "off", "retrieval"),
+        (10, "cohere", "reranker"),
+    ] {
+        let result = events(
+            &app,
+            json!({"topic_id":topic,"question":"Solar flare?", "scope_paper_ids":[paper],
+            "retrieval":{"embedding":"bge","reranker":ranker,"passages":passages}}),
+        )
+        .await?;
+        assert!(matches!(
+            result.as_slice(),
+            [AnswerEvent::Failed {
+                error: AppError::Validation { field, .. }
+            }] if field == expected
+        ));
+    }
+    for (prepare, remaining) in [(false, 1), (true, 0), (true, 0)] {
+        assert_eq!(
+            app.post_json("/api/chat_index", &index(topic, vec![paper], prepare))
+                .await?
+                .json::<usize>()?,
+            remaining
+        );
+    }
+    let repo = PassageRepo::new(app.state.db.clone());
+    assert_eq!(
+        repo.missing_model_count(topic, &[], domain::settings::BGE_M3)
+            .await?,
+        1
+    );
+    assert_eq!(
+        repo.missing_model_count(topic, &[paper], domain::settings::NVIDIA_EMBED)
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> TestResult {
+    use domain::settings::{ChatModel, NVIDIA_CHAT, NVIDIA_SUPER};
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_error(llm::traits::ModelError::Timeout)
+                .with_error(llm::traits::ModelError::Timeout)
+                .with_json(json!({"ok":true}))
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let output=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"model":"auto","retrieval":{"embedding":"auto","reranker":"auto","passages":5}})).await?;
+    assert!(
+        matches!(
+            output.last(),
+            Some(AnswerEvent::Completed {
+                outcome: Outcome::Answered,
+                ..
+            })
+        ),
+        "{output:?}"
+    );
+    let calls = app.stub_model.requests();
+    let groq = ChatModel::Groq.id();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.request.context.model.as_str())
+            .collect::<Vec<_>>(),
+        [NVIDIA_CHAT, NVIDIA_SUPER, groq, groq, groq]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn real_rate_limit_supersedes_cached_health_for_next_auto_turn() -> TestResult {
+    use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"ok":true}))
+                .with_error(llm::traits::ModelError::RateLimited { retry_after: None })
+                .with_json(json!({"ok":true}))
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let request = json!({"topic_id": topic, "scope_paper_ids":[paper], "model":"auto",
+        "question":"What does the solar flare paper discuss?",
+        "retrieval":{"embedding":"auto","reranker":"auto","passages":5}});
+    let first = events(&app, request.clone()).await?;
+    assert!(matches!(first.last(), Some(AnswerEvent::Failed { .. })));
+    let second = events(&app, request).await?;
+    assert!(matches!(
+        second.last(),
+        Some(AnswerEvent::Completed {
+            outcome: Outcome::Answered,
+            ..
+        })
+    ));
+    let calls = app.stub_model.requests();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|r| r.request.context.model.as_str())
+            .collect::<Vec<_>>(),
+        [
+            NVIDIA_CHAT,
+            NVIDIA_CHAT,
+            NVIDIA_SUPER,
+            NVIDIA_SUPER,
+            NVIDIA_SUPER
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
+    use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
+    let _router = CHAT_RENDER.read().await;
+    let mut stub = StubLanguageModel::new();
+    for _ in 0..2 {
+        stub = stub
+            .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":""}));
+    }
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(stub)
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let page = app.get(&format!("/topics/{topic}/ask")).await?;
+    assert!(page.text()?.contains("Retrieval settings") && page.text()?.contains("Reader model"));
+    assert!(!page.text()?.contains("Check models"));
+    assert!(app.stub_model.requests().is_empty());
+    let request = |model| {
+        json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"model":model})
+    };
+    let bad = events(&app, request("unknown")).await?;
+    assert!(matches!(
+        bad.as_slice(),
+        [AnswerEvent::Failed {
+            error: AppError::Validation { .. }
+        }]
+    ));
+    let mut custom = request(NVIDIA_SUPER);
+    custom["retrieval"] =
+        json!({"embedding":"nvidia","reranker":"off","passages":5,"reviewer":"ultra"});
+    let first = events(&app, custom).await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = first.first()
+    else {
+        return Err("missing conversation".into());
+    };
+    let next = events(
+        &app,
+        json!({"topic_id":topic,"conversation_id":conversation_id,
+        "question":"What does the solar flare paper discuss?"}),
+    )
+    .await?;
+    assert!(matches!(
+        next.last(),
+        Some(AnswerEvent::Completed {
+            outcome: Outcome::Answered,
+            ..
+        })
+    ));
+    let calls = app.stub_model.requests();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.request.context.model.as_str())
+            .collect::<Vec<_>>(),
+        [NVIDIA_SUPER, NVIDIA_CHAT, NVIDIA_CHAT, NVIDIA_CHAT]
+    );
+    assert_eq!(app.state.settings.models.answer(), NVIDIA_CHAT);
+    let saved = app
+        .post_json(
+            "/api/get_conversation",
+            &json!({"conversation_id":conversation_id}),
+        )
+        .await?
+        .json::<domain::chat::ConversationView>()?;
+    let logs = saved
+        .messages
+        .iter()
+        .filter_map(|m| m.activity.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        logs[0].retrieval.map(|c| c.reranker),
+        Some(domain::settings::ChatReranker::Off)
+    );
+    assert_eq!(logs[1].retrieval, app.state.settings.chat_retrieval());
+    assert_eq!(
+        logs[0].retrieval.and_then(|c| c.reviewer),
+        Some(domain::settings::ChatModel::Ultra)
+    );
+    assert_eq!(
+        logs.iter().map(|a| a.model.as_str()).collect::<Vec<_>>(),
+        [NVIDIA_SUPER, NVIDIA_CHAT]
+    );
+    for log in logs {
+        use domain::dto::AnswerStage;
+        assert_eq!(
+            log.steps.iter().map(|s| s.stage).collect::<Vec<_>>(),
+            [
+                AnswerStage::Searching,
+                AnswerStage::Matched(1),
+                AnswerStage::Reading,
+                AnswerStage::Reviewing
+            ]
+        );
+        assert!(
+            log.steps
+                .windows(2)
+                .all(|pair| pair[0].elapsed_ms <= pair[1].elapsed_ms)
+        );
+        assert!(log.steps.iter().all(|s| s.elapsed_ms <= log.elapsed_ms));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_reader_preserves_activity_without_review_or_private_data() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(StubLanguageModel::new().with_error(llm::traits::ModelError::Timeout))
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let stream = events(
+        &app,
+        json!({"topic_id":topic,"scope_paper_ids":[paper],
+        "question":"What does the solar flare paper discuss?"}),
+    )
+    .await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = stream.first()
+    else {
+        return Err("missing conversation".into());
+    };
+    assert!(matches!(stream.last(), Some(AnswerEvent::Failed { .. })));
+    let saved = app
+        .post_json(
+            "/api/get_conversation",
+            &json!({"conversation_id":conversation_id}),
+        )
+        .await?
+        .json::<domain::chat::ConversationView>()?;
+    let answer = saved.messages.last().ok_or("missing failed turn")?;
+    assert_eq!(answer.outcome, Some(Outcome::Error));
+    let log = answer.activity.as_ref().ok_or("missing activity")?;
+    assert_eq!(log.steps.len(), 3);
+    assert_eq!(log.steps[2].stage, domain::dto::AnswerStage::Reading);
+    assert!(!serde_json::to_string(log)?.to_lowercase().contains("solar"));
+    assert!(answer.citations.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
@@ -79,6 +378,33 @@ async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() 
         .build()?;
     let (topic, paper) = seed(&app).await?;
     let answer=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?","model":"gpt-6.2-sol","scope_paper_ids":[paper]})).await?;
+    use domain::dto::AnswerStage;
+    assert!(matches!(
+        answer.as_slice(),
+        [
+            AnswerEvent::Started { .. },
+            AnswerEvent::Progress {
+                step: domain::dto::AnswerStep {
+                    stage: AnswerStage::Matched(1),
+                    ..
+                }
+            },
+            AnswerEvent::Progress {
+                step: domain::dto::AnswerStep {
+                    stage: AnswerStage::Reading,
+                    ..
+                }
+            },
+            AnswerEvent::Progress {
+                step: domain::dto::AnswerStep {
+                    stage: AnswerStage::Reviewing,
+                    ..
+                }
+            },
+            AnswerEvent::Delta { .. },
+            AnswerEvent::Completed { .. },
+        ]
+    ));
     assert!(answer.iter().any(|event|matches!(event,AnswerEvent::Completed{outcome:Outcome::Answered,citations,..} if citations.len()==1)));
     let calls = app.stub_model.requests();
     assert_eq!(calls.len(), 2);
@@ -420,6 +746,11 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
     assert_eq!(saved["scope_mode"], "fixed");
     assert_eq!(saved["scope_paper_ids"], json!([paper]));
     assert_eq!(saved["messages"][1]["content"], "Result [S1]");
+    assert_eq!(
+        saved["messages"][1]["activity"]["model"],
+        app.state.settings.models.answer()
+    );
+    assert!(saved["messages"][0]["activity"].is_null());
     let next = events(
         &app,
         json!({"topic_id":topic,"question":"solar","conversation_id":conversation_id}),

@@ -307,7 +307,7 @@ mod startup {
         tokio::fs::create_dir_all(data_dir.join("files")).await?;
         tokio::fs::create_dir_all(data_dir.join("tmp")).await?;
         let db = Db::open(&data_dir.join("paper-graph.db"))?;
-        let sink = StoreUsageSink::new(UsageRepo::new(db.clone()));
+        let sink = Arc::new(StoreUsageSink::new(UsageRepo::new(db.clone())));
         let api_key = secrets.model_key(&settings.models);
         let pricing = Pricing::from(&settings);
         let model_key_configured = api_key.is_some();
@@ -322,16 +322,22 @@ mod startup {
                     embedder,
                 )
             } else if settings.models.is_nvidia() {
-                let client = Arc::new(Metered::new(
-                    llm::nvidia::Nvidia::new(api_key)?,
-                    Arc::new(sink),
-                    pricing.clone(),
-                ));
-                (client.clone(), client)
+                let mut hosted = llm::nvidia::Nvidia::new(api_key)?;
+                hosted.configure_chat(&secrets.chat);
+                let client = Arc::new(Metered::new(hosted, sink.clone(), pricing.clone()));
+                let embedder = Arc::new(llm::bge::HostedRetrieval {
+                    nvidia: client.clone(),
+                    bge_cohere: Arc::new(Metered::new(
+                        llm::bge::BgeCohere::new(secrets.cohere_api_key())?,
+                        sink,
+                        pricing.clone(),
+                    )),
+                });
+                (client, embedder)
             } else {
                 let client = Arc::new(Metered::new(
                     OpenAi::new(api_key.map(str::to_owned)),
-                    Arc::new(sink),
+                    sink,
                     pricing.clone(),
                 ));
                 let embedder: Arc<dyn Embedder> = if model_key_configured {
@@ -373,6 +379,10 @@ mod startup {
             data_dir.join("tmp"),
         );
         let state = AppState {
+            model_checks: Arc::default(),
+            ocr_disabled: Arc::new(std::sync::atomic::AtomicBool::new(
+                settings.ingest.ocr_disabled,
+            )),
             pricing,
             description_lock: Arc::default(),
             runtime_settings: Arc::default(),
@@ -385,6 +395,7 @@ mod startup {
             settings: Arc::new(settings),
             data_dir,
             model_key_configured,
+            cohere_key_configured: secrets.cohere_api_key().is_some(),
             openalex_key_configured: secrets.openalex_api_key().is_some(),
             leptos_options,
         };
@@ -394,7 +405,9 @@ mod startup {
         runner.recover().await?;
         if state.model_key_configured && !state.settings.models.is_nvidia() {
             runner.backfill_embeddings().await?;
-        } else if (state.model_key_configured || state.settings.models.is_local())
+        } else if (state.model_key_configured
+            || state.settings.models.is_local()
+            || state.settings.models.uses_bge())
             && let Some(name) = state.settings.models.local_vector_model()
         {
             let queued = runner.backfill_vectors(Some(name)).await?;
@@ -439,7 +452,7 @@ mod startup {
                     .unwrap_or(&models.embedding_model),
             ),
         ] {
-            if role == "embedding" && models.is_local() {
+            if role == "embedding" && (models.is_local() || models.uses_bge()) {
                 continue;
             }
             if !available.iter().any(|model| model.id == name) {

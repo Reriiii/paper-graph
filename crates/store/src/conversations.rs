@@ -3,7 +3,7 @@
 use std::{collections::HashSet, fmt, str::FromStr};
 
 use domain::{
-    dto::CitationView,
+    dto::{AnswerActivity, CitationView},
     enums::{AnswerFlag, MessageRole, Outcome},
     ids::{CitationId, ConversationId, MessageId, NoteId, PaperId, PassageId, TopicId},
 };
@@ -66,6 +66,8 @@ pub struct Message {
     pub flags: Vec<AnswerFlag>,
     /// The model that generated the answer, when recorded.
     pub model: Option<String>,
+    /// Optional activity for turns saved by newer versions.
+    pub activity: Option<AnswerActivity>,
     /// The SQLite ID of the usage record, when recorded and still available.
     pub usage_record_id: Option<i64>,
     /// Citations in insertion order.
@@ -461,7 +463,7 @@ impl ConversationRepo {
             content,
             outcome,
             flags,
-            AnswerCitations::Snapshots(citations),
+            (AnswerCitations::Snapshots(citations), None),
         )
         .await?;
         Ok(())
@@ -496,12 +498,12 @@ impl ConversationRepo {
     /// Returns a storage error if the scope or turn cannot be read or written.
     pub async fn finish_assisted_answer(
         &self,
-        conversation: ConversationId,
-        id: MessageId,
+        (conversation, id): (ConversationId, MessageId),
         content: String,
         outcome: Outcome,
         flags: Vec<AnswerFlag>,
-        (snapshot, citations): (SourceSnapshot, Vec<CitationView>),
+        evidence: Option<(SourceSnapshot, Vec<CitationView>)>,
+        activity: Option<AnswerActivity>,
     ) -> Result<bool, StoreError> {
         self.finish(
             conversation,
@@ -509,7 +511,14 @@ impl ConversationRepo {
             content,
             outcome,
             flags,
-            AnswerCitations::Current(snapshot, citations),
+            (
+                match evidence {
+                    Some((snapshot, citations)) => AnswerCitations::Current(snapshot, citations),
+                    None if outcome != Outcome::Answered => AnswerCitations::Snapshots(Vec::new()),
+                    None => return Err(corrupt("missing answer evidence")),
+                },
+                activity,
+            ),
         )
         .await
     }
@@ -521,7 +530,7 @@ impl ConversationRepo {
         content: String,
         outcome: Outcome,
         flags: Vec<AnswerFlag>,
-        citations: AnswerCitations,
+        (citations, activity): (AnswerCitations, Option<AnswerActivity>),
     ) -> Result<bool, StoreError> {
         self.db.call(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -557,10 +566,13 @@ impl ConversationRepo {
                 }
             };
             let flags = serde_json::to_string(&flags).map_err(|_| corrupt("invalid answer flags"))?;
+            let model = activity.as_ref().map(|a| a.model.as_str());
+            let metadata = activity.as_ref().map(serde_json::to_string).transpose()
+                .map_err(|_| corrupt("invalid answer activity"))?;
             if tx.execute(
-                "UPDATE message SET content=?1,outcome=?2,flags=?3
+                "UPDATE message SET content=?1,outcome=?2,flags=?3,model=?6,activity=?7
                  WHERE conversation_id=?4 AND id=?5 AND role='assistant' AND outcome IS NULL",
-                params![content, outcome.as_str(), flags, conversation.get(), id.get()],
+                params![content, outcome.as_str(), flags, conversation.get(), id.get(), model, metadata],
             )? != 1 {
                 return Err(CONVERSATION_NOT_FOUND);
             }
@@ -726,7 +738,7 @@ fn read_scope(db: &Connection, id: ConversationId) -> Result<Vec<PaperId>, Store
 
 fn read_messages(db: &Connection, id: ConversationId) -> Result<Vec<Message>, StoreError> {
     let mut statement = db.prepare(
-        "SELECT id, ordinal, role, content, outcome, model, usage_record_id
+        "SELECT id, ordinal, role, content, outcome, model, usage_record_id, activity
          FROM message WHERE conversation_id = ?1 ORDER BY ordinal",
     )?;
     statement
@@ -746,6 +758,11 @@ fn read_messages(db: &Connection, id: ConversationId) -> Result<Vec<Message>, St
                 outcome,
                 flags: read_flags(db, message)?,
                 model: column(row, "model")?,
+                activity: column::<Option<String>>(row, "activity")?
+                    .map(|raw| {
+                        serde_json::from_str(&raw).map_err(|_| corrupt("invalid answer activity"))
+                    })
+                    .transpose()?,
                 usage_record_id: column(row, "usage_record_id")?,
                 citations: read_message_citations(db, message)?,
             })

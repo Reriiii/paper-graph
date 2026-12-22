@@ -46,6 +46,7 @@ fn availability(ok: bool) -> &'static str {
 #[component]
 fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
     let nvidia = initial.models.is_nvidia();
+    let bge = initial.models.uses_bge();
     let has_key = if nvidia {
         initial.nvidia_key_configured
     } else {
@@ -85,6 +86,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
             Some(utility.get_untracked()),
             Some(budget),
             Some(graph),
+            None,
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -110,7 +112,11 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                     " file in the folder where you start Paper Graph, then restart the app."
                 </p>
             })}
-            {if nvidia {
+            {if bge {
+                view!{<p>"Reader and reviewer · "{initial.models.nvidia_model.id()}</p>
+                <p>"Cloudflare BGE-M3 (1024 dimensions) · Cohere Rerank v5.0 Pro"</p>
+                <p>"Cloudflare receives passages and queries. Cohere receives queries and candidate passages. NVIDIA receives evidence for answers. Retrieval charges are excluded from estimates."</p>}.into_any()
+            }else if nvidia {
                 view!{<p>"Reader and reviewer · "{initial.models.nvidia_model.id()}</p><p>"Nemotron 3.5 Embed 8B (512 dimensions) · Rerank 8B"</p>
                 <p>"NVIDIA receives text for indexing and answering. Configure prices in paper-graph.toml for spending estimates."</p>}.into_any()
             }else if local_port.is_some() {

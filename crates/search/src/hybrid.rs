@@ -41,6 +41,8 @@ pub struct RetrievalConfig {
     pub refusal_threshold: f64,
     /// Model used to embed the indexed passages and query.
     pub embedding_model: String,
+    /// Only a configured hosted retriever may send scoped passages for ranking.
+    pub rerank_model: Option<&'static str>,
     /// Search only the text index when the workspace runs without embeddings.
     pub keyword_only: bool,
     /// Select the local vector namespace, if configured.
@@ -49,20 +51,22 @@ pub struct RetrievalConfig {
 
 impl From<&Settings> for RetrievalConfig {
     fn from(settings: &Settings) -> Self {
+        let chat = settings.chat_retrieval();
+        let index = chat
+            .map(|c| c.embedding.id())
+            .or_else(|| settings.models.local_vector_model());
+        let depth = chat.map_or(settings.retrieval.passages_per_answer, |c| c.passages);
         Self {
             fts_k: 50,
             vector_k: 50,
             rrf_k: 60,
-            top_n: usize::try_from(settings.retrieval.passages_per_answer).unwrap_or(10),
+            rerank_model: chat.and_then(|c| c.reranker.id()),
+            top_n: usize::try_from(depth).unwrap_or(10),
             refusal_threshold: settings.retrieval.refusal_threshold,
-            embedding_model: settings
-                .models
-                .local_vector_model()
-                .unwrap_or(&settings.models.embedding_model)
-                .to_owned(),
-            keyword_only: settings.models.is_local()
-                && settings.models.local_vector_model().is_none(),
-            local_vector_model: settings.models.local_vector_model().map(str::to_owned),
+            embedding_model: index.unwrap_or(&settings.models.embedding_model).to_owned(),
+            keyword_only: (settings.models.is_local() && index.is_none())
+                || chat.is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Keyword),
+            local_vector_model: index.map(str::to_owned),
         }
     }
 }
@@ -478,8 +482,9 @@ impl Retriever {
         };
         let mut degraded = vector.is_none() && !self.config.keyword_only;
         let mut config = self.config.clone();
-        let rerank = config.embedding_model == domain::settings::NVIDIA_EMBED;
-        if rerank && !use_graph {
+        // A pinned reranker can also score keyword candidates without a vector index.
+        let rerank = config.rerank_model;
+        if rerank.is_some() && !use_graph {
             config.top_n = config.top_n.max(24);
         }
         let original_query = query;
@@ -519,16 +524,19 @@ impl Retriever {
             Ok((ranked, assisted, comparison_papers))
         }).await?;
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
-        if rerank && relevant {
+        if let Some(model) = rerank
+            && relevant
+        {
             degraded |= !rerank_passages(
                 self.embedder.as_ref(),
+                model,
                 topic,
                 original_query,
                 &mut ranked.passages,
             )
             .await;
         }
-        if rerank {
+        if rerank.is_some() {
             ranked.passages.truncate(self.config.top_n);
         }
         tracing::debug!(
@@ -563,6 +571,7 @@ impl Retriever {
 /// score metadata. Leave the fused list intact on any provider failure.
 pub(crate) async fn rerank_passages(
     embedder: &dyn Embedder,
+    model: &str,
     topic: TopicId,
     query: &str,
     passages: &mut Vec<RetrievedPassage>,
@@ -571,12 +580,23 @@ pub(crate) async fn rerank_passages(
         return true;
     }
     let ctx = CallContext {
-        model: domain::settings::NVIDIA_RERANK.into(),
+        model: model.into(),
         operation: UsageOperation::Embed,
         topic_id: Some(topic),
     };
     let texts: Vec<_> = passages.iter().map(|p| p.text.as_str()).collect();
-    match embedder.rerank(&ctx, query, &texts).await {
+    // Reranking is optional. Drop slow requests while the fused candidates
+    // are still untouched, leaving the turn available to the reader.
+    let Ok(result) = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        embedder.rerank(&ctx, query, &texts),
+    )
+    .await
+    else {
+        tracing::warn!(model, "Rerank timed out, preserving hybrid order");
+        return false;
+    };
+    match result {
         Ok(result)
             if result.scores.len() == passages.len()
                 && result.scores.iter().all(|v| v.is_finite()) =>
@@ -591,7 +611,7 @@ pub(crate) async fn rerank_passages(
             true
         }
         _ => {
-            tracing::warn!("NVIDIA reranking unavailable, preserving hybrid order");
+            tracing::warn!(model, "Reranking unavailable, preserving hybrid order");
             false
         }
     }
@@ -609,10 +629,24 @@ pub(crate) async fn embed_query(
             operation: UsageOperation::Embed,
             model: model.to_owned(),
         },
-        dimensions: embedding::EMBEDDING_DIMS,
+        dimensions: embedding::dimensions(model),
         inputs: vec![query.to_owned()],
     };
-    let mut response = embedder.embed_query(&request).await.ok()?;
+    let work = embedder.embed_query(&request);
+    let mut response = if matches!(
+        model,
+        domain::settings::NVIDIA_EMBED
+            | domain::settings::BGE_M3
+            | domain::settings::BGE_LARGE
+            | domain::settings::KAGGLE_EMBED
+    ) {
+        tokio::time::timeout(std::time::Duration::from_secs(8), work)
+            .await
+            .ok()?
+            .ok()?
+    } else {
+        work.await.ok()?
+    };
     check_embeddings(&request, &response).ok()?;
     response
         .embeddings
@@ -1328,7 +1362,7 @@ fn passage_relevant(
             .is_some_and(|cosine| f64::from(cosine) >= threshold.max(0.36))
 }
 
-fn match_expression(query: &str) -> String {
+pub(crate) fn match_expression(query: &str) -> String {
     terms(query)
         .filter(|s| !STOP.iter().any(|w| s.eq_ignore_ascii_case(w)))
         .take(32)
@@ -1497,7 +1531,7 @@ fn vector_hits(
         let ValueRef::Blob(blob) = row.get_ref("selected_vector")? else {
             continue;
         };
-        let Ok(v) = embedding::decode(blob) else {
+        let Ok(v) = embedding::decode_named(local_model.unwrap_or_default(), blob) else {
             tracing::debug!(passage_id = %id, "Skipping corrupt passage embedding");
             continue;
         };
@@ -1636,9 +1670,103 @@ mod tests {
         Ok(Retriever::new(db, Arc::new(HashEmbedder), config))
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn grounding_stalled_nvidia_preserves_keyword_hits_and_scope() -> TestResult {
+        struct Stalled;
+        impl Embedder for Stalled {
+            fn embed<'a>(
+                &'a self,
+                _: &'a EmbeddingRequest,
+            ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Err(ModelError::Timeout)
+                })
+            }
+            fn rerank<'a>(
+                &'a self,
+                _: &'a CallContext,
+                _: &'a str,
+                _: &'a [&'a str],
+            ) -> BoxFuture<'a, Result<llm::traits::Rankings, ModelError>> {
+                Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    Err(ModelError::Timeout)
+                })
+            }
+        }
+        let mut search = fixture().await?;
+        let mut settings = Settings::default();
+        settings.models.provider = domain::settings::ModelProvider::Nvidia;
+        search.config = RetrievalConfig::from(&settings);
+        search.embedder = Arc::new(Stalled);
+        let started = tokio::time::Instant::now();
+        let Retrieval::Hits {
+            mut passages,
+            degraded: true,
+        } = search.retrieve(TOPIC, &[PaperId::new(1)], "solar").await?
+        else {
+            return Err("missing scoped fallback".into());
+        };
+        assert!(!passages.is_empty());
+        assert!(passages.iter().all(|p| p.paper_id == PaperId::new(1)));
+        let mut extra = passages.first().ok_or("missing hit")?.clone();
+        extra.text = "additional candidate".into();
+        passages.push(extra);
+        let fused = passages.clone();
+        assert!(started.elapsed() <= std::time::Duration::from_secs(20));
+        let started = tokio::time::Instant::now();
+        assert!(
+            !rerank_passages(
+                &Stalled,
+                domain::settings::NVIDIA_RERANK,
+                TOPIC,
+                "solar",
+                &mut passages
+            )
+            .await
+        );
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(12));
+        assert_eq!(passages, fused);
+        Ok(())
+    }
+
+    #[test]
+    fn chat_selects_matching_index_and_independent_ranker() {
+        use domain::settings::{
+            BGE_M3, ChatEmbedding, ChatReranker, ChatRetrieval, ModelProvider, NVIDIA_RERANK,
+        };
+        let mut settings = Settings::default();
+        settings.models.provider = ModelProvider::Nvidia;
+        for (reranker, expected) in [
+            (ChatReranker::Nvidia, Some(NVIDIA_RERANK)),
+            (ChatReranker::Off, None),
+        ] {
+            settings.retrieval.chat = Some(ChatRetrieval {
+                reviewer: None,
+                synthesis: None,
+                embedding: ChatEmbedding::Bge,
+                reranker,
+                passages: 5,
+            });
+            let config = RetrievalConfig::from(&settings);
+            assert_eq!(config.embedding_model, BGE_M3);
+            assert_eq!(config.local_vector_model.as_deref(), Some(BGE_M3));
+            assert_eq!(config.rerank_model, expected);
+            assert_eq!(config.top_n, 5);
+        }
+    }
+
     #[tokio::test]
-    async fn grounding_nvidia_reranks_before_truncation_in_scope() -> TestResult {
-        struct Flare;
+    async fn grounding_hosted_reranks_before_truncation_in_scope() -> TestResult {
+        for bge in [false, true] {
+            check_ranking(bge).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_ranking(bge: bool) -> TestResult {
+        struct Flare(bool);
         impl Embedder for Flare {
             fn embed<'a>(
                 &'a self,
@@ -1650,7 +1778,15 @@ mod tests {
                 &'a self,
                 r: &'a EmbeddingRequest,
             ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
-                assert_eq!(r.context.model, domain::settings::NVIDIA_EMBED);
+                assert_eq!(
+                    r.context.model,
+                    if self.0 {
+                        domain::settings::BGE_M3
+                    } else {
+                        domain::settings::NVIDIA_EMBED
+                    }
+                );
+                assert_eq!(r.dimensions, if self.0 { 1024 } else { 512 });
                 HashEmbedder.embed(r)
             }
             fn rerank<'a>(
@@ -1659,7 +1795,14 @@ mod tests {
                 q: &'a str,
                 text: &'a [&'a str],
             ) -> BoxFuture<'a, Result<llm::traits::Rankings, ModelError>> {
-                assert_eq!(ctx.model, domain::settings::NVIDIA_RERANK);
+                assert_eq!(
+                    ctx.model,
+                    if self.0 {
+                        domain::settings::COHERE_RERANK
+                    } else {
+                        domain::settings::NVIDIA_RERANK
+                    }
+                );
                 assert_eq!(q, "solar");
                 assert_eq!(text.len(), 2);
                 Box::pin(async move {
@@ -1680,9 +1823,30 @@ mod tests {
         let mut search = fixture().await?;
         let mut s = Settings::default();
         s.models.provider = domain::settings::ModelProvider::Nvidia;
+        s.models.bge_cohere = bge;
         s.retrieval.passages_per_answer = 1;
         search.config = RetrievalConfig::from(&s);
-        search.embedder = Arc::new(Flare);
+        search.embedder = Arc::new(Flare(bge));
+        if bge {
+            let model = domain::settings::BGE_M3;
+            let vector = embed_query(&HashEmbedder, TOPIC, model, "heliospheric plasma")
+                .await
+                .ok_or("no vector")?;
+            store::passages::PassageRepo::new(search.db.clone())
+                .set_local_embeddings(
+                    model,
+                    &[(PassageId::new(1), "solar wind".into())],
+                    vec![vector],
+                )
+                .await?;
+            let Retrieval::Hits { passages, .. } = search
+                .retrieve(TOPIC, &[PaperId::new(1)], "heliospheric plasma")
+                .await?
+            else {
+                return Err("missing BGE-only match".into());
+            };
+            assert_eq!(passages.first().and_then(|p| p.vector_rank), Some(1));
+        }
         let Retrieval::Hits { passages, degraded } = search.retrieve(TOPIC, &[], "solar").await?
         else {
             return Err("missing matches".into());
@@ -1695,7 +1859,16 @@ mod tests {
         second.text = "another result".into();
         fallback.push(second);
         let expected = fallback.clone();
-        assert!(!rerank_passages(&HashEmbedder, TOPIC, "solar", &mut fallback).await);
+        assert!(
+            !rerank_passages(
+                &HashEmbedder,
+                search.config.rerank_model.ok_or("missing ranker")?,
+                TOPIC,
+                "solar",
+                &mut fallback
+            )
+            .await
+        );
         assert_eq!(fallback, expected);
         let Retrieval::Hits { passages, .. } =
             search.retrieve(TOPIC, &[PaperId::new(1)], "solar").await?
@@ -1703,6 +1876,13 @@ mod tests {
             return Err("missing scoped result".into());
         };
         assert_eq!(passages.first().map(|p| p.paper_id), Some(PaperId::new(1)));
+        search.config.keyword_only = true;
+        let Retrieval::Hits { passages, degraded } = search.retrieve(TOPIC, &[], "solar").await?
+        else {
+            return Err("missing keyword candidates".into());
+        };
+        assert!(!degraded);
+        assert_eq!(passages.first().map(|p| p.paper_id), Some(PaperId::new(2)));
         Ok(())
     }
 

@@ -289,6 +289,48 @@ pub fn image_region_order(quote: &str) -> Option<usize> {
     (order == value.to_string()).then_some(value)
 }
 
+/// Current work on an answer, without any unverified content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AnswerStage {
+    /// Looking for relevant passages in the authorized scope.
+    Searching,
+    /// Number of passages returned by the initial search.
+    Matched(usize),
+    /// Looking for additional matching excerpts.
+    SearchingMore,
+    /// Opening adjacent evidence.
+    Opening,
+    /// Evaluating supported arithmetic.
+    Calculating,
+    /// Revising a candidate after a check.
+    Revising,
+    /// Retrieval continued with fewer ranking signals.
+    Degraded,
+    /// Reading the retrieved evidence.
+    Reading,
+    /// A stalled reader requested synthesis from the available evidence.
+    Synthesizing,
+    /// Checking a candidate against the evidence.
+    Reviewing,
+}
+
+/// An observed operation and its offset from the beginning of the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerStep {
+    pub stage: AnswerStage,
+    pub elapsed_ms: u64,
+}
+
+/// Presentation metadata kept separate from the answer and future prompts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerActivity {
+    #[serde(default)]
+    pub retrieval: Option<crate::settings::ChatRetrieval>,
+    pub model: String,
+    pub steps: Vec<AnswerStep>,
+    pub elapsed_ms: u64,
+}
+
 /// An event in a streamed answer or analysis.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnswerEvent {
@@ -298,6 +340,12 @@ pub enum AnswerEvent {
         conversation_id: ConversationId,
         /// Message receiving the answer.
         message_id: MessageId,
+    },
+    /// A stage change during reviewed chat.
+    Progress {
+        /// Work in progress.
+        #[serde(flatten)]
+        step: AnswerStep,
     },
     /// Retrieved source previews are available before text deltas.
     Sources {
@@ -547,6 +595,10 @@ pub struct ComparisonTable {
 /// Client-visible settings and API key presence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsView {
+    #[serde(default)]
+    pub chat_retrieval: Option<crate::settings::ChatRetrieval>,
+    #[serde(default)]
+    pub cohere_key_configured: bool,
     /// Configured model names and embedding dimensions.
     pub models: ModelSettings,
     /// Monthly spending limit.
@@ -1062,6 +1114,8 @@ mod tests {
     #[test]
     fn settings_and_model_check_round_trip_with_key_presence_booleans() -> serde_json::Result<()> {
         let settings = SettingsView {
+            chat_retrieval: None,
+            cohere_key_configured: false,
             models: ModelSettings::default(),
             budget: BudgetSettings::default(),
             ingest: IngestSettings::default(),

@@ -1,7 +1,13 @@
 //! Local, read-only operations on the authorized turn snapshot.
 use super::Decision;
-use crate::{prompt::preview, validate::ValidatedAnswer};
-use domain::{dto::CitationView, enums::Outcome};
+use crate::{
+    prompt::preview,
+    validate::{ValidatedAnswer, has_claim},
+};
+use domain::{
+    dto::{CitationView, visual_caption_key},
+    enums::Outcome,
+};
 use search::hybrid::RetrievedPassage;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -14,7 +20,7 @@ pub(super) struct Excerpt<'a> {
 
 impl Excerpt<'_> {
     pub fn data(&self) -> Value {
-        json!({"id":self.id,"paper":self.row.paper_id.get(),
+        json!({"id":self.id,
             "title":preview(self.row,String::new()).paper_title,
             "section":self.row.section.as_deref().unwrap_or_default().chars().take(100).collect::<String>(),
             "quote":self.text})
@@ -78,6 +84,56 @@ pub(super) fn initial<'a>(
     rows
 }
 
+// A caption and the first cells can fall on opposite sides of a chunk boundary.
+// Only promote a unique numbered caption in a single authorized document.
+pub(super) fn prefer_caption<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    visible: &mut Vec<&'a Excerpt<'a>>,
+) {
+    let words = question.split_whitespace();
+    let mut labels = words
+        .clone()
+        .zip(words.skip(1))
+        .filter_map(|(kind, label)| visual_caption_key(kind, label.trim_end_matches('?')));
+    let Some(label) = labels.next() else { return };
+    if labels.next().is_some()
+        || all
+            .windows(2)
+            .any(|p| p[0].row.paper_id != p[1].row.paper_id)
+    {
+        return;
+    }
+    let mut matches = all.iter().enumerate().filter(|(_, s)| {
+        s.text.lines().any(|line| {
+            let mut parts = line.split_whitespace();
+            let Some((kind, number)) = parts.next().zip(parts.next()) else {
+                return false;
+            };
+            number.ends_with([':', '.'])
+                && visual_caption_key(kind, number).as_ref() == Some(&label)
+        })
+    });
+    let Some((index, caption)) = matches.next() else {
+        return;
+    };
+    if matches.next().is_some() {
+        return;
+    }
+    let nearby = all
+        .iter()
+        .enumerate()
+        .skip(index.saturating_sub(1))
+        .take_while(|(i, _)| *i <= index + 1)
+        .map(|(_, s)| s)
+        .filter(|s| {
+            s.row.page_start <= caption.row.page_end && s.row.page_end >= caption.row.page_start
+        })
+        .collect::<Vec<_>>();
+    visible.retain(|s| !nearby.iter().any(|r| r.id == s.id));
+    visible.splice(..0, nearby);
+}
+
 pub(super) fn grep<'a>(
     all: &'a [Excerpt<'a>],
     seen: &HashSet<usize>,
@@ -126,13 +182,9 @@ pub(super) fn propose(
                 )?
                 .to_string()
         }
-        "answer" if !action.value.trim().is_empty() && !action.value.contains("[S") => {
-            action.value.trim().to_owned()
-        }
+        "answer" if has_claim(&action.value) => action.value.trim().to_owned(),
         _ => {
-            return Err(
-                "Supply a plain answer without citation markers, or choose another action.",
-            );
+            return Err("Supply a nonempty answer or choose another action.");
         }
     };
     if proof.is_empty() || proof.len() > 10 {
@@ -150,14 +202,62 @@ pub(super) fn propose(
             .find(|s| s.id == *id)
             .ok_or("Use only evidence IDs shown in this request.")?;
         let citation = row.citation(answer.citations.len() + 1);
-        answer.text.push_str(&format!(" [{}]", citation.marker));
         answer.citations.push(citation);
+    }
+    let multiple_papers = answer
+        .citations
+        .windows(2)
+        .any(|pair| pair[0].paper_id != pair[1].paper_id);
+    if text.contains("[S") || (multiple_papers && (text.contains('[') || text.contains('\n'))) {
+        answer.text = inline_citations(&text, &proof)?;
+    } else {
+        for citation in &answer.citations {
+            answer.text.push_str(&format!(" [{}]", citation.marker));
+        }
     }
     Ok(Proposal {
         answer,
         claim: text,
         proof,
     })
+}
+
+// The reviewer sees excerpt IDs. The saved answer uses compact, answer-local IDs.
+fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str> {
+    const INVALID: &str = "Cite each line with [S17] style excerpt IDs matching ids.";
+    let mut used = HashSet::new();
+    let mut rendered = String::new();
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        if !rendered.is_empty() {
+            rendered.push_str("\n\n");
+        }
+        let (claim, markers) = line.split_once('[').ok_or(INVALID)?;
+        if !has_claim(claim) {
+            return Err(INVALID);
+        }
+        rendered.push_str(claim);
+        for marker in markers.split('[') {
+            let (group, rest) = marker.split_once(']').ok_or(INVALID)?;
+            rendered.push('[');
+            for (i, token) in group.split(',').enumerate() {
+                let token = token.trim();
+                let num = token.strip_prefix('S').unwrap_or(token);
+                let id = num.parse::<usize>().map_err(|_| INVALID)?;
+                let index = proof.iter().position(|p| *p == id).ok_or(INVALID)?;
+                used.insert(id);
+                if i > 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(&format!("S{}", index + 1));
+            }
+            rendered.push(']');
+            rendered.push_str(rest);
+        }
+    }
+    if used.len() != proof.len() {
+        return Err(INVALID);
+    }
+    Ok(rendered)
 }
 
 // Evaluate an integer expression with normal precedence. No host calls, free
@@ -223,6 +323,125 @@ fn calculate(
 mod tests {
     use super::*;
     use domain::ids::{PaperId, PassageId};
+
+    #[test]
+    fn grouped_excerpt_ids_are_not_displayed_as_article_numbers() {
+        for claim in [
+            "First [170, 232]. Second [10].",
+            "First [S170, S232]. Second [S10].",
+        ] {
+            assert_eq!(
+                inline_citations(claim, &[170, 232, 10]).as_deref(),
+                Ok("First [S1, S2]. Second [S3].")
+            );
+        }
+        assert!(inline_citations("First [170, 999].", &[170, 232]).is_err());
+    }
+
+    #[test]
+    fn inline_markers_bind_only_to_their_visible_excerpt() -> Result<(), &'static str> {
+        let source = include_str!("../../../../fixtures/grounding/agentic/sources/groups.md");
+        let rows = source
+            .lines()
+            .filter(|line| !line.is_empty())
+            .enumerate()
+            .map(|(i, text)| RetrievedPassage {
+                passage_id: PassageId::new(i as i64 + 5),
+                paper_id: PaperId::new(i as i64 + 8),
+                paper_title: format!("Study {i}"),
+                year: None,
+                page_start: 1,
+                page_end: 1,
+                section: None,
+                text: text.into(),
+                char_start: 0,
+                char_end: text.len() as i64,
+                score: 1.,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            })
+            .collect::<Vec<_>>();
+        let all = excerpts(&rows);
+        let visible = initial(&all, &[]);
+        let mut step = Decision {
+            action: "answer".into(),
+            value: "Cedar 106 [S1].\nMaple 163 [S2].".into(),
+            ids: vec![2, 1],
+        };
+        let answer = propose(&step, &visible)?.answer;
+        assert_eq!(answer.text, "Cedar 106 [S2].\n\nMaple 163 [S1].");
+        let [maple, cedar] = answer.citations.as_slice() else {
+            return Err("missing citations");
+        };
+        assert_eq!(maple.marker, "S1");
+        assert!(maple.quote.contains("163"));
+        assert_eq!(cedar.passage_id, Some(PassageId::new(5)));
+        assert!(cedar.quote.contains("106"));
+        for bad in [
+            "Cedar [S3]",
+            "Cedar [S1]",
+            "Cedar\nMaple [S2] [S1]",
+            "Cedar [S1] [Sx]",
+            "... [S1]\nMaple [S2]",
+        ] {
+            step.value = bad.into();
+            assert!(propose(&step, &visible).is_err(), "{bad}");
+        }
+        let mut same_paper = rows;
+        for row in &mut same_paper {
+            row.paper_id = PaperId::new(8);
+        }
+        let all = excerpts(&same_paper);
+        let visible = initial(&all, &[]);
+        for bad in ["[", "[ [S1] [S2]", "... [S1, S2]", "[S2] [S1]"] {
+            step.value = bad.into();
+            assert!(propose(&step, &visible).is_err(), "{bad}");
+        }
+        for good in ["0", "Có", "−uᵀv/τ", "[1, 2]"] {
+            step.value = good.into();
+            assert_eq!(propose(&step, &visible)?.claim, good);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn numbered_caption_brings_adjacent_rows_without_relabeling_evidence() {
+        let rows = [
+            "Overview",
+            "Unrelated text",
+            "Table 2: Results",
+            "Maple 163",
+            "Table 20: Other",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| RetrievedPassage {
+            passage_id: PassageId::new(i as i64 + 1),
+            paper_id: PaperId::new(1),
+            paper_title: "Groups".into(),
+            year: None,
+            page_start: 1,
+            page_end: 1,
+            section: None,
+            text: text.into(),
+            char_start: 0,
+            char_end: text.len() as i64,
+            score: 1.,
+            fts_rank: None,
+            vector_rank: None,
+            cosine: None,
+        })
+        .collect::<Vec<_>>();
+        let all = excerpts(&rows);
+        let mut visible = initial(&all, &rows[..1]);
+        prefer_caption("Compare Table 2 and Table 20", &all, &mut visible);
+        assert_eq!(visible.len(), 1);
+        prefer_caption("Maple in Table 2?", &all, &mut visible);
+        assert!(visible.iter().any(|s| s.id == 4 && s.text == "Maple 163"));
+        assert!(!visible.iter().any(|s| s.id == 5));
+        assert_eq!(visible.iter().filter(|s| s.id == 1).count(), 1);
+    }
 
     #[test]
     fn programs_bind_whole_operands_and_fail_closed() {

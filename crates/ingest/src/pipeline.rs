@@ -4,7 +4,10 @@ use std::{
     fs,
     io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -174,6 +177,7 @@ pub struct Pipeline {
     embedder: Arc<dyn Embedder>,
     embed_config: EmbedConfig,
     local_vectors: bool,
+    ocr_disabled: Arc<AtomicBool>,
     graph_limit: usize,
 }
 
@@ -208,6 +212,7 @@ impl Pipeline {
             embedder,
             embed_config,
             local_vectors: false,
+            ocr_disabled: Arc::default(),
             graph_limit: 5,
         }
     }
@@ -217,6 +222,20 @@ impl Pipeline {
     pub fn with_graph_limit(mut self, top_k: usize) -> Self {
         self.graph_limit = top_k;
         self
+    }
+
+    /// Read the workspace preference at the start of each extraction.
+    #[must_use]
+    pub fn with_ocr_disabled(mut self, disabled: Arc<AtomicBool>) -> Self {
+        self.ocr_disabled = disabled;
+        self
+    }
+
+    fn ocr_models(&self) -> Option<&Path> {
+        self.extract
+            .ocr_model_dir
+            .as_deref()
+            .filter(|_| !self.ocr_disabled.load(Ordering::Relaxed))
     }
 
     /// Use the selected model's isolated local vector index.
@@ -234,7 +253,7 @@ impl Pipeline {
     }
 
     pub(crate) async fn has_ocr_progress(&self, paper: PaperId) -> bool {
-        self.extract.ocr_model_dir.is_some()
+        self.ocr_models().is_some()
             && tokio::fs::try_exists(crate::ocr_recovery::path(&self.extracted_dir, paper))
                 .await
                 .unwrap_or(false)
@@ -293,7 +312,7 @@ impl Pipeline {
                         {
                             return Err(error);
                         }
-                        tracing::warn!(paper_id = %paper, "Local embedding failed. Keyword indexing is available.");
+                        tracing::warn!(paper_id = %paper, model = %self.embed_config.model, "Embedding failed. Keyword indexing is available.");
                     }
                 } else {
                     embed_paper(
@@ -336,7 +355,7 @@ impl Pipeline {
             return Err(StageError::MissingPdf);
         }
         let checkpoint = crate::ocr_recovery::path(&self.extracted_dir, paper);
-        let doc = if let Some(models) = self.extract.ocr_model_dir.as_deref() {
+        let doc = if let Some(models) = self.ocr_models() {
             let outcome = crate::ocr_recovery::recover(
                 self.extractor.as_ref(),
                 &self.extract,

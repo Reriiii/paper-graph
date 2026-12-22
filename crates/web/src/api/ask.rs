@@ -5,6 +5,7 @@ use domain::{
     dto::AnswerEvent,
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
+    settings::{ChatEmbedding, ChatRetrieval},
 };
 use futures::StreamExt;
 use leptos::{
@@ -17,7 +18,7 @@ use {
     domain::{
         chat::{ConversationScope, MessageView},
         dto::CitationView,
-        settings::ASK_MODELS,
+        settings::{ASK_MODELS, ChatModel, ChatReranker, ModelProvider},
     },
     std::sync::Arc,
     store::{conversations::ConversationRepo, passages::PassageRepo},
@@ -43,7 +44,7 @@ let s=citation.source;
 let paper_id=match s.passage_id {Some(id)=>Some(passages.get(id).await?.paper_id),None=>None};
 citations.push(CitationView{marker:s.marker,paper_id,passage_id:s.passage_id,paper_title:s.snapshot_paper_title,page:s.snapshot_page,quote:s.snapshot_quote});
 }
-messages.push(MessageView{id:m.id,role:m.role,content:m.content,outcome:m.outcome,flags:m.flags,citations});
+messages.push(MessageView{id:m.id,role:m.role,content:m.content,outcome:m.outcome,flags:m.flags,citations,activity:m.activity});
 }
 let scope_mode = if c.scope_is_fixed { ConversationScope::Fixed } else { ConversationScope::AllReady };
 Ok(ConversationView{summary:ConversationSummary{id:c.summary.id,topic_id:c.summary.topic_id,title:c.summary.title},scope_mode:Some(scope_mode),scope_paper_ids:c.scope_paper_ids,messages})
@@ -60,6 +61,40 @@ json_server! {
     }
 }
 
+json_server! {
+    fn chat_index(topic_id: TopicId, paper_ids: Vec<PaperId>, embedding: ChatEmbedding, prepare: bool) -> i64;
+    "chat_index" {
+        let app = state()?;
+        if !app.settings.models.is_nvidia() || !ChatEmbedding::CHOICES.contains(&embedding)
+            || (prepare && embedding == ChatEmbedding::Nvidia && !app.model_key_configured) {
+            return Err(AppError::validation("embedding", "Configure NVIDIA Chat first."));
+        }
+        let mut ids = paper_ids;
+        ids.sort_unstable();
+        if ids.is_empty() || ids.windows(2).any(|pair| pair[0] == pair[1])
+            || store::papers::PaperRepo::new(app.db.clone()).ready_body_ids(topic_id, &ids).await? != ids
+        {
+            return Err(AppError::validation("scope", "Choose ready sources in this topic."));
+        }
+        let passages = PassageRepo::new(app.db);
+        if prepare {
+            let config = ingest::embed::EmbedConfig { model: embedding.id().into() };
+            for &id in &ids {
+                ingest::embed::embed_paper_local(app.embedder.as_ref(), &passages, id, &config)
+                    .await.map_err(|error| {
+                        let message = match error {
+                            ingest::pipeline::StageError::EmbeddingUnavailable =>
+                                "Embedding unavailable. Check provider status and credentials, then retry. Completed batches are saved.".into(),
+                            _ => error.user_message(),
+                        };
+                        AppError::validation("embedding", message)
+                    })?;
+            }
+        }
+        Ok(passages.missing_model_count(topic_id, &ids, embedding.id()).await?)
+    }
+}
+
 /// Ask a scoped question and stream progress.
 #[server(input=Json,output=Streaming,endpoint="ask")]
 pub async fn ask(
@@ -69,20 +104,83 @@ pub async fn ask(
     scope_paper_ids: Option<Vec<PaperId>>,
     model: Option<String>,
     graph_pair: Option<[PaperId; 2]>,
+    retrieval: Option<ChatRetrieval>,
 ) -> Result<ByteStream, ServerFnError> {
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
-        if let Some(model) = model
-            && service.settings.models.provider == domain::settings::ModelProvider::OpenAi
-        {
-            if !ASK_MODELS.iter().any(|option| option.id == model) {
+        use super::health::probes;
+        if service.settings.models.is_nvidia() {
+            service.model = Arc::new(probes::ObservedChat {
+                model: service.model,
+                checks: app.model_checks.clone(),
+            });
+        }
+        if let Some(mut choice) = retrieval {
+            let settings = Arc::make_mut(&mut service.settings);
+            if !settings.models.is_nvidia()
+                || (!ChatRetrieval::DEPTHS.contains(&choice.passages)
+                    && choice.passages != settings.retrieval.passages_per_answer)
+            {
                 return Err(AppError::validation(
-                    "model",
-                    "Choose a model from the Ask list.",
+                    "retrieval",
+                    "Choose supported chat retrieval settings.",
                 ));
             }
-            Arc::make_mut(&mut service.settings).models.answer_model = model;
+            if choice.reranker == domain::settings::ChatReranker::Cohere
+                && !app.cohere_key_configured
+            {
+                return Err(AppError::validation(
+                    "reranker",
+                    "Configure the Cohere API key or choose another reranker.",
+                ));
+            }
+            if choice.embedding == ChatEmbedding::Auto {
+                let ids = if let Some(id) = conversation_id {
+                    let saved = ConversationRepo::new(app.db.clone()).get(id).await?;
+                    if saved.summary.topic_id != topic_id {
+                        return Err(AppError::not_found("conversation"));
+                    }
+                    saved.scope_paper_ids
+                } else {
+                    scope_paper_ids.clone().unwrap_or_default()
+                };
+                choice.embedding = probes::embedding(&app, topic_id, &ids).await?;
+            }
+            if choice.reranker == ChatReranker::Auto {
+                choice.reranker = if choice.embedding == ChatEmbedding::Keyword {
+                    ChatReranker::Off
+                } else {
+                    probes::ranking(&app).await
+                };
+            }
+            settings.retrieval.chat = Some(choice);
+        }
+        if let Some(model) = model {
+            let hosted = ChatModel::from_id(&model);
+            let openai = ASK_MODELS.iter().any(|option| option.id == model);
+            let settings = Arc::make_mut(&mut service.settings);
+            match (settings.models.provider, hosted) {
+                (ModelProvider::Nvidia, None) if model == "auto" => {
+                    settings.retrieval.reader = Some(probes::reader(&app).await?);
+                    service.key_configured = true;
+                }
+                (ModelProvider::Nvidia, Some(choice)) => {
+                    settings.retrieval.reader = Some(choice);
+                    service.key_configured |=
+                        !matches!(choice, ChatModel::Super | ChatModel::Ultra);
+                }
+                (ModelProvider::OpenAi, _) if openai => settings.models.answer_model = model,
+                // Saved tab preferences can outlive a provider change.
+                (ModelProvider::LlamaCpp, _) => {}
+                _ if openai || hosted.is_some() || model == "auto" => {}
+                _ => {
+                    return Err(AppError::validation(
+                        "model",
+                        "Choose a model from the Ask list.",
+                    ));
+                }
+            }
         }
         if let Some(pair) = graph_pair {
             if conversation_id.is_some()

@@ -1,8 +1,9 @@
 # Running the faster OCR worker
 
 Use `cargo build --locked -p paper-graph --features ocr-ort --bin paper-graph`
-for the optional ONNX Runtime backend. The existing `ocr` feature selects Tract.
-Build with one backend at a time. Standard builds without OCR are unchanged.
+to build the server directly with Cargo and ONNX Runtime. Leptos builds enable
+`ocr-ort` automatically. The `ocr` feature selects Tract for direct Cargo builds.
+Build with one backend at a time.
 
 Use the official [ONNX Runtime 1.27.0 release](https://github.com/microsoft/onnxruntime/releases/tag/v1.27.0).
 Verify the archive before installing the library next to the executable in a
@@ -20,6 +21,33 @@ Set `ingest.ocr_model_dir` to the absolute directory containing the
 and [en_dict.txt](https://github.com/PaddlePaddle/PaddleOCR/blob/2172c14bf65ceacf37a839ebbe61117a6339a865/ppocr/utils/en_dict.txt).
 The expected filenames are `ch_PP-OCRv4_det_infer.onnx`,
 `en_PP-OCRv4_rec_infer.onnx` and `en_dict.txt`.
+
+### English word spacing
+
+The pinned English recognizer emits 97 classes, including the CTC blank.
+The upstream dictionary has 95 entries and already ends in a space. With
+`pdf_oxide` 0.3.78 the last class is then skipped, joining words together.
+Keep the original dictionary as a backup and append one additional line
+containing a single ASCII space and LF to the working copy **once**.
+The resulting 96-entry file has SHA-256
+`aab362a7748f5e47d2440f67ecbcb7aab0f1a4d43dda470edb46570fbccf7f82`.
+This adjustment is specific to the pinned model and dictionary above.
+
+### Windows development server
+
+Place the verified runtime DLLs and accompanying notices under `target/debug`
+beside the server executable. Restore them after `cargo clean`. In the existing
+`[ingest]` section, set `ocr_model_dir` to the full model directory and leave
+`ocr_disabled` unset or false. Start the server from the repository root.
+
+```powershell
+cargo leptos watch
+```
+
+Check **Chat settings → PDF text & OCR** for **Files installed**. Import an
+image-only PDF in a test workspace, then search for two adjacent words in
+keyword mode. Verify the page number and word spacing. Existing sources
+retain their previous extraction until you explicitly reprocess them.
 
 ## Kaggle benchmark setup
 

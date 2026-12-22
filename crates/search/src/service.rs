@@ -68,8 +68,7 @@ impl SearchService {
         }
         TopicRepo::new(self.db.clone()).get(topic).await?;
 
-        let nvidia = self.config.embedding_model == domain::settings::NVIDIA_EMBED;
-        let wait = if nvidia {
+        let wait = if self.config.rerank_model.is_some() {
             Duration::from_secs(15)
         } else {
             EMBEDDING_WAIT
@@ -97,9 +96,33 @@ impl SearchService {
         let mut config = self.config.clone();
         // Keep the fused pool until we can remove weak vector-only matches.
         config.top_n = config.fts_k.saturating_add(config.vector_k);
-        let ranked = self
+        let fallback = (mode == SearchMode::Keyword && !query.contains('"')).then(|| {
+            let folded = normalize_name(query);
+            let literal = LiteralQuery::new(&folded).expression;
+            let question = query
+                .contains('?')
+                .then(|| crate::hybrid::match_expression(query));
+            (literal, question)
+        });
+        let (ranked, relaxed) = self
             .db
-            .call(move |conn| rank_passages(conn, &filter, &expression, vector.as_deref(), &config))
+            .call(move |conn| {
+                let exact = rank_passages(conn, &filter, &expression, vector.as_deref(), &config)?;
+                if exact.passages.is_empty()
+                    && let Some((literal, question)) = fallback
+                {
+                    for alternative in [Some(literal), question].into_iter().flatten() {
+                        if alternative.is_empty() || alternative == expression {
+                            continue;
+                        }
+                        let matches = rank_passages(conn, &filter, &alternative, None, &config)?;
+                        if !matches.passages.is_empty() {
+                            return Ok((matches, true));
+                        }
+                    }
+                }
+                Ok((exact, false))
+            })
             .await?;
         let mut degraded = mode == SearchMode::Hybrid && ranked.best_cosine.is_none();
         let mut candidates: Vec<_> = ranked
@@ -112,14 +135,20 @@ impl SearchService {
                         .is_some_and(|score| f64::from(score) >= self.config.refusal_threshold)
             })
             .collect();
-        if nvidia
+        if let Some(model) = self.config.rerank_model
             && mode == SearchMode::Hybrid
             && let Some(embedder) = &self.embedder
         {
             candidates.truncate(24.max(limit as usize));
             degraded |= !tokio::time::timeout(
                 wait,
-                crate::hybrid::rerank_passages(embedder.as_ref(), topic, query, &mut candidates),
+                crate::hybrid::rerank_passages(
+                    embedder.as_ref(),
+                    model,
+                    topic,
+                    query,
+                    &mut candidates,
+                ),
             )
             .await
             .unwrap_or(false);
@@ -141,7 +170,11 @@ impl SearchService {
                 }
             })
             .collect();
-        Ok(SearchResponse { hits, degraded })
+        Ok(SearchResponse {
+            hits,
+            degraded,
+            relaxed,
+        })
     }
 }
 

@@ -1,7 +1,7 @@
 //! SVG viewport with pointer panning, zoom, and drag-to-pin.
 use domain::{
     dto::{GraphEdge, GraphEdgeIdentity, GraphNode, GraphView},
-    enums::ConnectionKind,
+    enums::{ConnectionKind, PaperStatus},
     ids::{PaperId, TopicId},
 };
 use leptos::{ev, html, prelude::*};
@@ -92,6 +92,14 @@ fn radius(cited_by: usize) -> f64 {
     // Keep uncited nodes selectable and taper growth for highly cited papers.
     let count = cited_by as f64;
     12. + 24. * (count / (count + 6.)).sqrt()
+}
+
+fn label_length(gaps: &[(f64, f64)], scale: f64, limit: usize) -> usize {
+    // Reserve half the gap on either side for labels on the same screen row.
+    gaps.iter()
+        .filter(|(_, dy)| *dy < 18. * scale)
+        .map(|(dx, _)| ((dx / scale / 11.) as usize).saturating_sub(1).max(2))
+        .fold(limit, usize::min)
 }
 
 fn path(from: &GraphNode, to: &GraphNode, bend: f64, target_radius: f64) -> String {
@@ -279,16 +287,27 @@ pub(crate) fn GraphSvg(
         }
     };
     let large = graph.nodes.len() > 40;
+    // Larger graphs already show just the active label.
+    let positions: Vec<_> = graph
+        .nodes
+        .iter()
+        .take_while(|_| !large)
+        .map(|n| (n.paper_id, n.x, n.y))
+        .collect();
     let marks=graph.nodes.into_iter().map(|n|{
         let id=n.paper_id;
         let selection=Some(Selection::Paper(id));
         let (x,y)=(n.x,n.y);
+        let gaps: Vec<_> = positions.iter().filter(|(other, ..)| *other != id)
+            .map(|(_, a, b)| ((x-a).abs(), (y-b).abs())).collect();
         let count=cited_by(id);
         let r=radius(count);
-        let title=format!("{} · Cited by {count} · {} connections",n.title,n.degree);
+        let name = if n.status == PaperStatus::Failed { format!("Failed · {}", n.title) } else { n.title };
+        let title=format!("{name} · Cited by {count} · {} connections",n.degree);
+        let limit = Memo::new(move |_| label_length(&gaps, label_scale.get(), label_limits.get().0));
         let short=move || {
-            let mut label:String=n.title.chars().take(label_limits.get().0).collect();
-            if label.len()<n.title.len(){label.push('…')}
+            let mut label:String=name.chars().take(limit.get()).collect();
+            if label.len()<name.len(){label.push('…')}
             label
         };
         view!{
@@ -313,7 +332,7 @@ pub(crate) fn GraphSvg(
                         let scale = label_scale.get();
                         let cam = camera.get();
                         let half_width = viewport.get().0 * 0.5;
-                        let padding = label_limits.get().1;
+                        let padding = f64::min(label_limits.get().1, (limit.get() + 1) as f64 * 4.5);
                         let margin = (half_width - padding).max(0.);
                         let offset = (x - cam.x) / scale;
                         let shift = (offset.clamp(-margin, margin) - offset).clamp(-padding, padding) * scale;
@@ -374,6 +393,15 @@ pub(crate) fn GraphSvg(
 mod tests {
     use super::*;
     use domain::{enums::ConnectionOrigin, ids::ConnectionId, values::ConnectionLabel};
+
+    #[test]
+    fn labels_shorten_for_neighbors_on_the_same_screen_row() {
+        let gaps = [(110., 12.), (20., 60.)];
+        assert_eq!(label_length(&gaps, 1., 22), 9);
+        assert_eq!(label_length(&gaps, 0.5, 22), 22);
+        assert_eq!(label_length(&gaps, 2., 10), 4);
+        assert_eq!(label_length(&[], 1., 10), 10);
+    }
 
     #[test]
     fn size_counts_distinct_citing_papers_only() -> Result<(), Box<dyn std::error::Error>> {

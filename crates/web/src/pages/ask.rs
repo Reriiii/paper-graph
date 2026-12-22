@@ -9,10 +9,11 @@ use super::{
 use crate::{
     api::{
         ask::{
-            ask, delete_conversation, get_conversation, list_conversations, read_stream,
-            set_conversation_scope,
+            ask, chat_index, delete_conversation, get_conversation, list_conversations,
+            read_stream, set_conversation_scope,
         },
         graph::graph_comparison_candidates,
+        health::check_chat_model,
         notes::save_note,
     },
     components::{
@@ -23,11 +24,11 @@ use crate::{
 };
 use domain::{
     chat::{ConversationScope, ConversationSummary, ConversationView, MessageView},
-    dto::AnswerEvent,
+    dto::{AnswerEvent, AnswerStage, AnswerStep},
     enums::{AnswerFlag, MessageRole, NoteKind, Outcome},
     error::AppError,
     ids::{ConversationId, MessageId, PaperId, TopicId},
-    settings::ASK_MODELS,
+    settings::{ASK_MODELS, ChatEmbedding, ChatModel, ChatReranker, ChatRetrieval},
 };
 use leptos::{html, prelude::*};
 use leptos_router::hooks::use_query_map;
@@ -40,7 +41,7 @@ enum Command {
     Delete(ConversationId),
     SetSources(SourceChoice),
     Recover,
-    Send,
+    Send(Option<ChatRetrieval>),
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +91,8 @@ impl Receipt {
 struct Drafts {
     selected: Option<ConversationId>,
     model: String,
+    new_retrieval: Option<ChatRetrieval>,
+    retrieval: BTreeMap<ConversationId, ChatRetrieval>,
     new_question: String,
     new_scope: Vec<PaperId>,
     new_scope_mode: Option<ConversationScope>,
@@ -107,6 +110,9 @@ enum GraphLaunch {
 
 impl Drafts {
     fn selected_model(&self) -> &'static str {
+        if let Some(model) = ChatModel::from_id(&self.model) {
+            return model.id();
+        }
         ASK_MODELS
             .iter()
             .find(|option| option.id == self.model)
@@ -253,7 +259,21 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     let model = Memo::new(move |_| drafts.with(Drafts::selected_model));
     let preview = RwSignal::new(String::new());
     let progress = RwSignal::new(String::new());
+    let steps = RwSignal::new(Vec::<AnswerStep>::new());
     let pending_turn = RwSignal::new(None::<String>);
+    let elapsed = RwSignal::new(0_u32);
+    #[cfg(all(feature = "hydrate", target_arch = "wasm32"))]
+    Effect::new(move |_| {
+        elapsed.set(0);
+        if pending_turn.with(Option::is_some)
+            && let Ok(timer) = set_interval_with_handle(
+                move || elapsed.update(|seconds| *seconds += 1),
+                std::time::Duration::from_secs(1),
+            )
+        {
+            on_cleanup(move || timer.clear());
+        }
+    });
     let error = RwSignal::new(String::new());
     let source_error = RwSignal::new(String::new());
     let saving_sources = RwSignal::new(false);
@@ -270,6 +290,24 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         })
     });
     let selected = Memo::new(move |_| drafts.with(|state| state.selected));
+    let retrieval = Memo::new(move |_| {
+        drafts.with(|state| match state.selected {
+            Some(id) => state.retrieval.get(&id).copied(),
+            None => state.new_retrieval,
+        })
+    });
+    let set_retrieval = Callback::new(move |choice: Option<ChatRetrieval>| {
+        drafts.update(|state| match (state.selected, choice) {
+            (None, _) => state.new_retrieval = choice,
+            (Some(id), Some(value)) => {
+                state.retrieval.insert(id, value);
+            }
+            (Some(id), None) => {
+                state.retrieval.remove(&id);
+            }
+        });
+        persist();
+    });
     Effect::new(move |_| {
         messages.track();
         evidence.clear(false);
@@ -389,6 +427,9 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         receipt.origin.is_none() && state.new_question == receipt.submitted;
                     state.clear_submitted(&receipt);
                     if clear_new_scope {
+                        if let Some(choice) = state.new_retrieval.take() {
+                            state.retrieval.insert(receipt.conversation, choice);
+                        }
                         state.new_scope.clear();
                         state.new_scope_mode = None;
                         state.graph_pair = None;
@@ -404,7 +445,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             thread.try_set(Some(saved));
         }
         persist();
-        Ok(answered)
+        Ok(answered || show_saved)
     };
 
     let action = Action::new(move |command: &Command| {
@@ -453,6 +494,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         delete_conversation(id).await.map_err(|error| error.to_string())?;
                         drafts.try_update(|state| {
                             state.questions.remove(&id);
+                            state.retrieval.remove(&id);
                             if state.receipt.as_ref().is_some_and(|receipt| receipt.conversation == id) {
                                 state.receipt = None;
                             }
@@ -481,7 +523,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         }
                     }
                     Command::SetSources(_) => {}
-                    Command::Send => {
+                    Command::Send(retrieval) => {
                         let origin = active.get_untracked();
                         let text = question.get_untracked();
                         let ids = scope.get_untracked();
@@ -494,10 +536,16 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             _ => None,
                         };
                         let model = model.get_untracked();
+                        let selected_model = if retrieval.is_some() {
+                            Some(ChatModel::from_id(model).map_or("auto",ChatModel::id).to_owned())
+                        } else {
+                            (!model.is_empty()).then(|| model.to_owned())
+                        };
+                        steps.set(vec![AnswerStep {stage: AnswerStage::Searching, elapsed_ms: 0}]);
                         pending_turn.set(Some(text.clone()));
                         progress.set("Finding passages…".into());
                         scroll_to_latest(conversation);
-                        let streamed = match ask(topic, origin, text.clone(), selection, (!model.is_empty()).then(|| model.to_owned()), pair).await {
+                        let streamed = match ask(topic, origin, text.clone(), selection, selected_model, pair, retrieval).await {
                             Ok(stream) => read_stream(stream, move |event| match event {
                                 AnswerEvent::Started { conversation_id, message_id } => {
                                     drafts.try_update(|state| state.receipt = Some(Receipt {
@@ -505,7 +553,17 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                                     }));
                                     persist();
                                 }
-                                AnswerEvent::Sources { sources } => { progress.try_set(format!("Checking {} passages…", sources.len())); }
+                                AnswerEvent::Progress { step } => {
+                                    progress.try_set(format!("{}…", stage_label(step.stage)));
+                                    steps.try_update(|log| log.push(step));
+                                }
+                                AnswerEvent::Sources { sources } => {
+                                    progress.try_set(format!("Checking {} passages…", sources.len()));
+                                    if !sources.is_empty() {
+                                        let elapsed_ms = u64::from(elapsed.get_untracked()) * 1000;
+                                        steps.try_update(|log| log.push(AnswerStep {stage: AnswerStage::Reading, elapsed_ms}));
+                                    }
+                                }
                                 AnswerEvent::Delta { text } => { preview.try_update(|value| value.push_str(&text)); }
                                 _ => {}
                             }).await.map(|_| ()),
@@ -526,13 +584,13 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             pending_turn.try_set(None);
             preview.try_set(String::new());
             progress.try_set(String::new());
-            if matches!(command, Command::Send | Command::Recover) {
+            if matches!(command, Command::Send(_) | Command::Recover) {
                 scroll_to_latest(conversation);
             }
             if !drafts.is_disposed()
                 && matches!(
                     command,
-                    Command::Send | Command::Delete(_) | Command::Recover
+                    Command::Send(_) | Command::Delete(_) | Command::Recover
                 )
             {
                 history.refetch();
@@ -588,14 +646,42 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     #[cfg(not(all(feature = "hydrate", target_arch = "wasm32")))]
     let _ = Command::Restore;
 
-    let busy = action.pending();
     let paid = paid_status(action.version());
+    let custom = move || {
+        paid.get().and_then(|s| s.chat_retrieval).map(|d| {
+            retrieval
+                .get()
+                .unwrap_or_else(|| ChatRetrieval::automatic(d.passages))
+        })
+    };
+    let index_target = Memo::new(move |_| {
+        let choice = retrieval.get()?;
+        paid.get()?.chat_retrieval?;
+        (ChatEmbedding::CHOICES.contains(&choice.embedding) && !scope.with(Vec::is_empty))
+            .then(|| (choice.embedding, scope.get()))
+    });
+    let prepare = Action::new(move |target: &(ChatEmbedding, Vec<PaperId>)| {
+        let (embedding, ids) = target.clone();
+        async move { chat_index(topic, ids, embedding, true).await }
+    });
+    Effect::new(move |_| {
+        index_target.track();
+        prepare.value().set(None);
+    });
+    let busy = Signal::derive(move || action.pending().get() || prepare.pending().get());
+    let missing = picker::index_counts(topic, index_target, prepare);
+    let needs_index = move || index_target.get().is_some() && !matches!(missing.get(), Some(Ok(0)));
     let blocked = move || {
         paid.with(|status| {
             status.as_ref().and_then(|status| {
                 if status.local_model.is_some() {
                     None
-                } else if status.nvidia_key_configured == Some(false) {
+                } else if status.nvidia_key_configured == Some(false)
+                    && matches!(
+                        ChatModel::from_id(model.get()),
+                        Some(ChatModel::Super | ChatModel::Ultra)
+                    )
+                {
                     Some("Add NVIDIA_API_KEY to send messages. You can still edit your draft.")
                 } else if status.openai_key_configured == Some(false) {
                     Some("Add an OpenAI API key to send messages. You can still edit your draft.")
@@ -611,6 +697,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
     };
     let can_send = move || {
         !busy.get()
+            && !needs_index()
             && active.get() == selected.get()
             && !awaiting_read.get()
             && !scope.with(Vec::is_empty)
@@ -719,7 +806,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         </div>
         <section class="ask-thread" aria-label="Conversation" node_ref=conversation tabindex="-1">
 
-            <Show when=move || selected.get().is_none() && !busy.get() && !awaiting_read.get()>
+            <Show when=move || selected.get().is_none() && !action.pending().get() && !awaiting_read.get()>
                 <div class="ask-intro">
                     <h3>"Ask your sources"</h3>
                     <div class="chat-starters" hidden=move || !question.with(String::is_empty)>
@@ -737,7 +824,18 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             </Show>
             {move || messages.get().into_iter().map(|message| view! { <Turn topic message/> }).collect_view()}
             {move || pending_turn.get().map(|text| view! { <p class="ask-question"><strong>"You"</strong>{text}</p> })}
-            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty)>{move || progress.get()}</p>
+            <Show when=move || pending_turn.with(Option::is_some)>
+                <details class="answer-activity live" open>
+                    <summary>
+                        <span role="status">{move || progress.get()}</span>
+                        <span class="activity-time" aria-hidden="true">{move || format!("{}s", elapsed.get())}</span>
+                    </summary>
+                    <ol>{move || activity_rows(steps.get())}</ol>
+                </details>
+            </Show>
+            <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty) || pending_turn.with(Option::is_some)>
+                {move || progress.get()}
+            </p>
             <div class="answer-preview" hidden=move || preview.with(String::is_empty)>
                 <strong>"Assistant · Draft response"</strong>
                 <p>{move || preview.get()}</p>
@@ -761,7 +859,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         </section>
         <form class="ask-composer" on:submit=move |event| {
             event.prevent_default();
-            if untrack(can_send) { action.dispatch(Command::Send); }
+            if untrack(can_send) { action.dispatch(Command::Send(untrack(custom))); }
         }>
             <div class="ask-input-row">
                 <label>
@@ -815,26 +913,33 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                             (_, count) => format!("{count} sources"),
                         }}</span>
                     </button>
-                    <Show
-                        when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some() || s.nvidia_key_configured.is_some()))
+                    {move || paid.get().and_then(|status| status.chat_retrieval.map(|defaults| view! {
+                        <ModelPicker topic scope defaults locked=sources_locked model retrieval set_retrieval
+                            drafts save=Callback::new(move |()| persist()) missing index_target prepare/>
+                    }.into_any()))}
+                    <Show when=move || paid.with(|s|s.as_ref().is_none_or(|s|s.chat_retrieval.is_none()))>
+                    <Show when=move || paid.with(|status| status.as_ref().is_some_and(|s| s.local_model.is_some()))
                         fallback=move || view! {
-                    <label><span class="sr-only">"Model"</span>
+                    <label class="chat-model"><span class="sr-only">"Model"</span>
                         <select disabled=move || busy.get() || blocked().is_some()
                             on:change=move |event| {
                                 drafts.update(|state| state.model = event_target_value(&event));
                                 persist();
                             }>
-                            <option value="" prop:selected=move || model.get().is_empty()>"Default model"</option>
-                            {ASK_MODELS.map(|option| view! {
-                                <option value=option.id prop:selected=move || model.get()==option.id>{option.label}</option>
-                            }).collect_view()}
+                            {move || view! {
+                                    <option value="" prop:selected=move || model.get().is_empty() || ChatModel::from_id(model.get()).is_some()>"Default model"</option>
+                                    {ASK_MODELS.map(|option| view! {
+                                        <option value=option.id prop:selected=move || model.get()==option.id>{option.label}</option>
+                                    }).collect_view()}
+                            }}
                         </select>
                     </label>
                         }
                     >
-                        <span class="local-model" title="Configured model">
-                            {move || paid.get().and_then(|status| status.nvidia_model.map(|m|m.id().to_owned()).or(status.local_model))}
+                        <span class="local-model" title="Configured local model">
+                            {move || paid.get().and_then(|status| status.local_model)}
                         </span>
+                    </Show>
                     </Show>
                 </div>
                 {move || match graph_pair.get() {
@@ -870,6 +975,9 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         Some(workspace),
     )
 }
+
+mod picker;
+use picker::{ModelPicker, embedding_name, reranker_name};
 
 #[component]
 fn ConversationChoices(
@@ -952,6 +1060,8 @@ mod tests {
         state.selected = Some(ConversationId::new(1));
         let mut restored: Drafts = serde_json::from_str(&serde_json::to_string(&state)?)?;
         assert_eq!(restored.selected_model(), ASK_MODELS[1].id);
+        restored.model = ChatModel::Groq.id().to_owned();
+        assert_eq!(restored.selected_model(), ChatModel::Groq.id());
         restored.model = "retired".into();
         assert_eq!(restored.selected_model(), "");
         Ok(())
@@ -1027,6 +1137,7 @@ mod tests {
             id: MessageId::new(8),
             role: MessageRole::Assistant,
             content: "Other answer".into(),
+            activity: None,
             outcome: Some(Outcome::Answered),
             flags: vec![],
             citations: vec![],
@@ -1077,6 +1188,38 @@ mod tests {
     }
 }
 
+fn stage_label(stage: AnswerStage) -> String {
+    match stage {
+        AnswerStage::Searching => "Finding passages",
+        AnswerStage::Matched(0) => "No initial matches",
+        AnswerStage::Matched(1) => "Found 1 passage",
+        AnswerStage::Matched(count) => return format!("Found {count} passages"),
+        AnswerStage::SearchingMore => "Searching for more evidence",
+        AnswerStage::Reading => "Reading passages",
+        AnswerStage::Synthesizing => "Synthesizing evidence",
+        AnswerStage::Opening => "Opening related excerpts",
+        AnswerStage::Degraded => "Continuing with limited retrieval",
+        AnswerStage::Calculating => "Checking a calculation",
+        AnswerStage::Revising => "Revising the answer",
+        AnswerStage::Reviewing => "Verifying the answer against sources",
+    }
+    .into()
+}
+
+fn activity_time(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.)
+    }
+}
+
+fn activity_rows(steps: Vec<AnswerStep>) -> impl IntoView {
+    steps.into_iter().map(|step| view! {
+        <li><span>{stage_label(step.stage)}</span><span class="activity-time" title="Time since the question was sent">"+"{activity_time(step.elapsed_ms)}</span></li>
+    }).collect_view()
+}
+
 #[component]
 fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
     if message.role == MessageRole::User {
@@ -1084,6 +1227,36 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
             .into_any();
     }
     let id = message.id;
+    let activity = message.activity.map(|log| {
+        let model = ChatModel::from_id(&log.model).map(ChatModel::label)
+            .or_else(|| ASK_MODELS.iter().find(|m| m.id == log.model).map(|m| m.label))
+            .unwrap_or(&log.model).to_owned();
+        let outcome = match message.outcome {
+            Some(Outcome::Answered) => match message.citations.len() {
+                1 => "Answered with 1 citation".to_owned(),
+                n => format!("Answered with {n} citations"),
+            },
+            Some(Outcome::NotFound) => "Insufficient evidence".into(),
+            Some(Outcome::RefusedBudget) => "Spending limit reached".into(),
+            _ => "Answer failed".into(),
+        };
+        let total = activity_time(log.elapsed_ms);
+        view! {
+            <details class="answer-activity">
+                <summary><span>"Activity · "{model}</span><span class="activity-time">{total.clone()}</span></summary>
+                {log.retrieval.map(|c| view! {
+                    <p>{format!("Requested {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
+                    <p>{format!("Reviewer · {} / Synthesis if needed · {}",
+                        c.reviewer.map_or("Same as reader", ChatModel::label),
+                        c.synthesis.map_or("Same as reader", ChatModel::label))}</p>
+                })}
+                <ol>
+                    {activity_rows(log.steps)}
+                    <li><span>{outcome}</span><span class="activity-time">{total}</span></li>
+                </ol>
+            </details>
+        }
+    });
     let save = Action::new(move |title: &String| {
         let title = title.clone();
         async move { save_note(topic, NoteKind::Answer, title, None, Some(id), None).await }
@@ -1097,6 +1270,7 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
     view!{
         <article>
             <p class="chat-speaker"><BrandMark/>"Paper Graph"</p>
+            {activity}
             <CitedText text citations=message.citations/>
             {message.flags.into_iter().map(|flag|view!{<p class="answer-warning">{match flag{
                 AnswerFlag::InvalidCitationsRemoved=>"Invalid citations were removed.",

@@ -160,6 +160,7 @@ async fn grounding_agent_rejects_unrelated_answer_before_abstention() -> Result<
 
 #[tokio::test]
 async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<dyn Error>> {
+    use domain::settings::{ModelProvider, NvidiaModel};
     let mut script = StubLanguageModel::new();
     for term in ["missing table", "unseen row", "unknown heading"] {
         script = script.with_json(json!({"action":"grep","value":term,"ids":[]}));
@@ -169,7 +170,13 @@ async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<
             .with_json(json!({"answer":"106","ids":[1]}))
             .with_json(json!({"supported":true})),
     );
-    let (service, corpus, _) = setup(reader).await?;
+    let (mut service, corpus, _) = setup(reader.clone()).await?;
+    let settings = Arc::make_mut(&mut service.settings);
+    settings.models.provider = ModelProvider::Nvidia;
+    settings.models.nvidia_model = NvidiaModel::Ultra;
+    let mut choice = settings.chat_retrieval().ok_or("missing chat settings")?;
+    choice.synthesis = Some(domain::settings::ChatModel::Super);
+    settings.retrieval.chat = Some(choice);
     let (tx, mut rx) = mpsc::channel(10);
     service
         .run_agentic(
@@ -182,6 +189,15 @@ async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<
         .await?;
     assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
     assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text=="106 [S1]"));
+    let calls = reader.requests();
+    assert_eq!(
+        calls[calls.len() - 2].request.context.model,
+        NvidiaModel::Super.id()
+    );
+    assert_eq!(
+        calls[calls.len() - 1].request.context.model,
+        NvidiaModel::Ultra.id()
+    );
     Ok(())
 }
 
@@ -190,7 +206,6 @@ async fn grounding_agent_never_publishes_on_failure() -> Result<(), Box<dyn Erro
     let invalid = json!({"action":"answer","value":"fiction","ids":[999]});
     let reader = Arc::new(
         StubLanguageModel::new()
-            .with_json(invalid.clone())
             .with_json(invalid.clone())
             .with_json(invalid)
             .with_json(json!({"answer":"fiction","ids":[999]})),
@@ -239,7 +254,6 @@ async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft
         } else {
             StubLanguageModel::new()
                 .with_json(invalid.clone())
-                .with_json(invalid.clone())
                 .with_json(invalid)
         };
         let reader = Arc::new(
@@ -278,5 +292,42 @@ async fn grounding_agent_recovers_a_cycle_without_publishing_an_unreviewed_draft
         assert_eq!(outcome == Outcome::Answered, supported);
         assert_eq!(citations.len(), usize::from(supported));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_rejection_and_empty_synthesis_do_not_trigger_more_reviews()
+-> Result<(), Box<dyn Error>> {
+    let answer = json!({"action":"answer","value":"106","ids":[1]});
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(answer.clone())
+            .with_json(json!({"verdict":"revise","gap":"Check the other group"}))
+            .with_json(answer)
+            .with_json(json!({"answer":"[ [S1] [S2]","ids":[1,2]})),
+    );
+    let (service, corpus, _) = setup(reader.clone()).await?;
+    let (tx, mut rx) = mpsc::channel(10);
+    service
+        .run_agentic(
+            corpus.topic,
+            "How many Cedar templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await?;
+    let names = reader
+        .requests()
+        .into_iter()
+        .filter_map(|call| call.schema.map(|s| s.name))
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 4);
+    assert_eq!(names.last().map(String::as_str), Some("synthesis"));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
+    assert!(matches!(rx.try_recv()?, AnswerEvent::Delta {text} if !text.contains("[S1]")));
+    assert!(
+        matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::NotFound,citations,..} if citations.is_empty())
+    );
     Ok(())
 }

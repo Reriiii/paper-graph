@@ -22,6 +22,7 @@ json_server! {
         let app=state()?;
         let s=app.current_settings().await?;
         Ok(SettingsView{models:s.models.clone(),budget:s.budget.clone(),graph:s.graph.clone(),ingest:s.ingest.clone(),
+            chat_retrieval:s.chat_retrieval(),cohere_key_configured:app.cohere_key_configured,
             nvidia_key_configured:s.models.is_nvidia() && app.model_key_configured,
             openai_key_configured:!s.models.is_nvidia() && app.model_key_configured,openalex_key_configured:app.openalex_key_configured})
     }
@@ -42,6 +43,11 @@ fn write_settings(dir: &Path, s: &Settings) -> Result<(), AppError> {
         Err(_) => return Err(failed()),
     };
     for (name, key, value) in [
+        (
+            "ingest",
+            "ocr_disabled",
+            toml::Value::Boolean(s.ingest.ocr_disabled),
+        ),
         (
             "budget",
             "monthly_limit_usd",
@@ -85,8 +91,26 @@ fn write_settings(dir: &Path, s: &Settings) -> Result<(), AppError> {
 }
 
 json_server! {
+    /// Inspect the trusted local installation, without sending paths to chat.
+    fn ocr_status()->(bool,String);
+    "ocr_status" {
+        let app=state()?;
+        let settings=app.current_settings().await?;
+        let status=if !extract::pdf::OCR_ENABLED {
+            "Not built with OCR"
+        } else if let Some(dir)=settings.ingest.ocr_model_dir.as_deref() {
+            if ["ch_PP-OCRv4_det_infer.onnx","en_PP-OCRv4_rec_infer.onnx","en_dict.txt"]
+                .iter().all(|file|Path::new(dir).join(file).is_file()) {
+                "Files installed"
+            } else { "Missing files" }
+        } else { "Not configured" };
+        Ok((settings.ingest.ocr_disabled,status.to_owned()))
+    }
+}
+
+json_server! {
     /// Serialize updates so one edit cannot silently discard a simultaneous edit.
-    fn update_settings(answer_model:Option<String>,utility_model:Option<String>,monthly_limit_usd:Option<f64>,similarity_defaults:Option<GraphSettings>)->();
+    fn update_settings(answer_model:Option<String>,utility_model:Option<String>,monthly_limit_usd:Option<f64>,similarity_defaults:Option<GraphSettings>,ocr_disabled:Option<bool>)->();
     "update_settings" {
         let app=state()?;
         let mut current=app.runtime_settings.write().await;
@@ -94,6 +118,7 @@ json_server! {
         if let Some(model)=answer_model{s.models.answer_model=model.trim().to_owned();}
         if let Some(model)=utility_model{s.models.utility_model=model.trim().to_owned();}
         if let Some(limit)=monthly_limit_usd{s.budget.monthly_limit_usd=limit;}
+        if let Some(value)=ocr_disabled{s.ingest.ocr_disabled=value;}
         if let Some(graph)=similarity_defaults{
             s.graph.similar_top_k=graph.similar_top_k;
             s.graph.default_similarity_threshold=graph.default_similarity_threshold;
@@ -105,6 +130,7 @@ json_server! {
             Ok::<_,AppError>(Arc::new(s))
         }).await.map_err(|_|AppError::validation("settings","Could not save settings."))??;
         app.pricing.set_budget(&updated);
+        app.ocr_disabled.store(updated.ingest.ocr_disabled,std::sync::atomic::Ordering::Relaxed);
         *current=Some(updated);
         Ok(())
     }
@@ -160,7 +186,10 @@ json_server! {
         let answer_model_ok = available(s.models.answer());
         let utility_model_ok = available(s.models.utility());
         let local_embedding = s.models.local_vector_model();
-        let embedding_model_ok = if s.models.is_nvidia(){available(domain::settings::NVIDIA_EMBED)}else if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
+        let embedding_model_ok = if s.models.uses_bge() {
+            // The NVIDIA catalog cannot verify Cloudflare access.
+            false
+        } else if s.models.is_nvidia(){available(domain::settings::NVIDIA_EMBED)}else if let (Some(alias), Some(port)) = (local_embedding, s.models.local_embedding_port) {
             use llm::traits::LanguageModel;
             match llm::local::LocalLlama::new(port) {
                 Ok(client) => client.list_models().await.is_ok_and(|models| models.iter().any(|model| model.id == alias)),
@@ -183,6 +212,8 @@ json_server! {
             Some(if s.models.is_nvidia(){"NVIDIA key not configured."}else{"OpenAI key not configured."}.into())
         } else if answer_models.is_none() {
             Some("Could not check model availability.".into())
+        } else if s.models.uses_bge() {
+            Some(format!("NVIDIA reader {}. Cloudflare and Cohere are checked during hybrid search.",if answer_model_ok {"listed"} else {"unavailable"}))
         } else if s.models.is_nvidia() && answer_model_ok && embedding_model_ok {
             Some("NVIDIA lists the chat and embedding models. Reranking uses a separate service and is checked during retrieval.".into())
         } else {

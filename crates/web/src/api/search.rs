@@ -22,7 +22,7 @@ json_server! {
     ) -> SearchResponse;
     "search" {
         let app = state()?;
-        let embedder = (app.model_key_configured || (app.settings.models.is_local() && app.settings.models.local_vector_model().is_some())).then_some(app.embedder);
+        let embedder = (app.model_key_configured || app.settings.models.uses_bge() || (app.settings.models.is_local() && app.settings.models.local_vector_model().is_some())).then_some(app.embedder);
         let service = ::search::service::SearchService::new(app.db, app.settings.as_ref().into(), embedder);
         service.search(topic_id, &query, mode, &filter, limit).await
     }

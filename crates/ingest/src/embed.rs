@@ -2,7 +2,7 @@
 
 use domain::{enums::UsageOperation, ids::PaperId};
 use llm::traits::{CallContext, Embedder, EmbeddingRequest, ModelError, check_embeddings};
-use store::{embedding::EMBEDDING_DIMS, passages::PassageRepo};
+use store::{embedding, passages::PassageRepo};
 
 use crate::{chunk::estimate_tokens, pipeline::StageError};
 
@@ -11,7 +11,7 @@ const MAX_BATCH_TOKENS: usize = 100_000;
 
 /// Model selection for the embedding stage.
 pub struct EmbedConfig {
-    /// Configured embedding model, which must support 512 dimensions.
+    /// Model used to select the index and vector width.
     pub model: String,
 }
 
@@ -65,7 +65,14 @@ async fn embed_paper_in_index(
         })
         .peekable();
     let mut embedded = 0;
-    let (batch_inputs, batch_tokens) = if local && config.model == domain::settings::NVIDIA_EMBED {
+    let (batch_inputs, batch_tokens) = if local
+        && matches!(
+            config.model.as_str(),
+            domain::settings::NVIDIA_EMBED
+                | domain::settings::BGE_M3
+                | domain::settings::BGE_LARGE
+                | domain::settings::KAGGLE_EMBED
+        ) {
         (16, 12_000)
     } else if local {
         (4, 2400)
@@ -96,7 +103,7 @@ async fn embed_paper_in_index(
                 topic_id: None,
             },
             inputs: inputs.iter().map(|(_, text)| text.clone()).collect(),
-            dimensions: EMBEDDING_DIMS,
+            dimensions: embedding::dimensions(&config.model),
         };
         let response = match embedder.embed(&request).await {
             Ok(response) => response,
@@ -168,6 +175,7 @@ mod tests {
 
     #[derive(Default)]
     struct RecordingEmbedder {
+        expected_model: Option<&'static str>,
         batches: Mutex<Vec<(usize, usize)>>,
         malformed_on_call: Option<(usize, MalformedResponse)>,
         error: Option<ModelError>,
@@ -179,7 +187,7 @@ mod tests {
             request: &'a EmbeddingRequest,
         ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
             Box::pin(async move {
-                assert_eq!(request.context.model, MODEL);
+                assert_eq!(request.context.model, self.expected_model.unwrap_or(MODEL));
                 assert_eq!(request.context.operation, UsageOperation::Embed);
                 assert_eq!(request.context.topic_id, None);
                 assert_eq!(request.dimensions, 512);
@@ -317,6 +325,27 @@ mod tests {
             .await?;
         assert_eq!(embed_paper(&embedder, &repo, paper, &config).await?, 0);
         assert!(embedder.batches.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn nvidia_document_batches_are_reused_on_repeat() -> TestResult {
+        let (repo, paper, mut config) = setup().await?;
+        config.model = domain::settings::NVIDIA_EMBED.into();
+        replace_samples(&repo, paper, 17, "word").await?;
+        let embedder = RecordingEmbedder {
+            expected_model: Some(domain::settings::NVIDIA_EMBED),
+            ..Default::default()
+        };
+        assert_eq!(
+            embed_paper_local(&embedder, &repo, paper, &config).await?,
+            17
+        );
+        assert_eq!(
+            embed_paper_local(&embedder, &repo, paper, &config).await?,
+            0
+        );
+        assert_eq!(*embedder.batches.lock().unwrap(), [(16, 16), (1, 1)]);
         Ok(())
     }
 

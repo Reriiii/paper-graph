@@ -1,5 +1,28 @@
 # Paper Graph releases
 
+## v0.3.0 — 2026-12-22
+
+Paper Graph now lets you choose how each conversation finds and checks evidence. Open **Chat settings** to select a reader, embedding model, reranker, reviewer and synthesis model. Expand **Activity** on a reply to see the selected models, evidence steps, timing and citations.
+
+### Getting started and upgrading
+
+Follow the [source build instructions](README.md#run-locally) and review the [architecture diagram](docs/paper-graph-core.svg). This release includes source code. You supply model credentials, any local weights and the [OCR runtime and model files](specs/018-ocr-throughput/quickstart.md).
+
+**Back up your workspace before upgrading.** Stop the server and copy the entire [data directory](docs/configuration.md#data-directory). Schema 6 migrates existing named vectors to support separate indexes per embedding model. Keep your saved provider or review the [example environment](.env.example) before enabling additional services.
+
+**Check provider access and costs.** In NVIDIA workspaces, Auto may send questions and evidence to configured providers. Pin roles to control where data goes. Probes use sample text and may consume credits. Startup or import can index existing passages with the configured workspace provider. See [routing and billing](docs/configuration.md#retrieval-in-chat).
+
+### What changed
+
+- Choose 5, 10 or 20 passages per search. Confirm or cancel pending selections. Prepare a missing chat index explicitly for selected sources.
+- Use NVIDIA, Groq, OpenRouter or a configured Kaggle reader. Cloudflare BGE embeddings and reranking, Cohere reranking and Kaggle retrieval endpoints are available in hosted chat. Auto temporarily skips readers after a timeout, outage or rate limit.
+- Find more passages with unquoted questions and accented keywords. Search labels broader matches and preserves the original text. Numbered tables and figures can bring nearby evidence into the reader's context.
+- Reject punctuation-only answers and avoid repeating the same review after a rejection. Leptos server builds now include OCR support for sparse pages.
+
+### Known limits
+
+A provider can pass a probe and still run out of quota. Complex questions can time out. OCR can lose Vietnamese accents and table extraction can lose row or column context. The [focused verification](specs/036-improve-grounded-answers/results.md) covers a small sample and does not establish a general speedup.
+
 ## v0.2.0 — 2026-12-18
 
 Paper Graph now uses NVIDIA Nemotron by default for new workspaces. This source release adds passage reranking, a reader that can look up more evidence, and a separate review of each draft.

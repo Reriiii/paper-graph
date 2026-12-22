@@ -65,8 +65,24 @@ impl From<&Settings> for Pricing {
         let mut prices = settings.prices.clone();
         // Catalog trials have no invoice data. Explicit per-model prices take precedence.
         if settings.models.is_nvidia() {
-            use domain::settings::{NVIDIA_EMBED, NVIDIA_RERANK};
-            for id in [settings.models.answer(), NVIDIA_EMBED, NVIDIA_RERANK] {
+            use domain::settings::{ChatEmbedding, ChatModel, ChatReranker};
+            for id in ChatModel::CHOICES
+                .into_iter()
+                .map(ChatModel::id)
+                .chain(ChatEmbedding::CHOICES.map(ChatEmbedding::id))
+                .chain(
+                    ChatReranker::CHOICES
+                        .into_iter()
+                        .filter_map(ChatReranker::id),
+                )
+            {
+                if id == ChatModel::Groq.id() || id == ChatModel::OpenRouter.id() {
+                    prices.entry(id.into()).or_insert(Price {
+                        input: 0.15,
+                        output: 0.60,
+                    });
+                    continue;
+                }
                 prices.entry(id.into()).or_insert(Price {
                     input: 0.0,
                     output: 0.0,
@@ -461,6 +477,32 @@ mod tests {
         assert_eq!(entry.input_tokens, usage.input_tokens);
         assert_eq!(entry.output_tokens, usage.output_tokens);
         assert_cost(entry.estimated_cost_usd, expected_cost);
+    }
+
+    #[test]
+    fn nvidia_picker_prices_both_models_and_preserves_overrides() -> Result<(), ModelError> {
+        use domain::settings::{ModelProvider, NVIDIA_CHAT, NVIDIA_SUPER, NvidiaModel};
+        let mut settings = Settings::default();
+        settings.models.provider = ModelProvider::Nvidia;
+        settings.models.nvidia_model = NvidiaModel::Super;
+        let trial = Pricing::from(&settings);
+        assert_cost(trial.cost(&usage(NVIDIA_CHAT, 1, 1))?, 0.);
+        settings.prices.insert(
+            NVIDIA_CHAT.into(),
+            Price {
+                input: 2.,
+                output: 6.,
+            },
+        );
+        let priced = Pricing::from(&settings);
+        assert_cost(priced.cost(&usage(NVIDIA_CHAT, 500_000, 500_000))?, 4.);
+        assert_cost(priced.cost(&usage(NVIDIA_SUPER, 1, 1))?, 0.);
+        assert_cost(priced.cost(&usage(domain::settings::BGE_M3, 1, 0))?, 0.);
+        assert_cost(
+            priced.cost(&usage(domain::settings::COHERE_RERANK, 1, 0))?,
+            0.,
+        );
+        Ok(())
     }
 
     #[test]

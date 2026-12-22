@@ -28,6 +28,10 @@ activate these extra packages.
 
 ## Implementation
 
+The Leptos server build enables `ocr-ort` by default. Workspaces activate OCR
+by configuring the local model directory. Direct Cargo builds can select
+either supported backend explicitly.
+
 Add a separate ocr-ort feature, keep ocr selecting Tract and limit native
 threads. Amortize child startup with bounded consecutive sparse windows and
 retain checkpoints and a single-page fallback. Check OCR output before using

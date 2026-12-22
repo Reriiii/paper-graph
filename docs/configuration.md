@@ -19,6 +19,9 @@ The server reads credentials from the process environment and the `.env` file in
 | Setting | Effect |
 | --- | --- |
 | `NVIDIA_API_KEY` | Enables NVIDIA indexing, semantic retrieval, reranking, and chat. Without a key, you can still read PDFs, search by keyword, and explore the graph. |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Enable their respective GPT-OSS readers in hosted chat. |
+| `COHERE_API_KEY` | Enables Cohere reranking for hosted chat and the optional BGE-M3 workspace configuration. |
+| `KAGGLE_INFERENCE_KEY` | Authenticates the trusted HTTPS inference routes you supply in `KAGGLE_CHAT_URL`, `KAGGLE_EMBED_URL` and `KAGGLE_RERANK_URL`. |
 | `OPENAI_API_KEY` | Enables paid model calls only when the selected provider is OpenAI. |
 | `OPENALEX_API_KEY` | Enables OpenAlex as an additional source of metadata, references, and PDF links. |
 | `[scholarly]` → `crossref_mailto` | Optional contact email for Crossref requests. The default is an empty string. |
@@ -27,7 +30,15 @@ DOI and arXiv imports can contact external services with any provider. The serve
 
 ## Models
 
-The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"`. Restart after changing providers. Paper Graph keeps each model's vector index separate. An unavailable provider does not automatically switch to another service.
+The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"`. Restart after changing providers. Paper Graph keeps each model's vector index separate. In an NVIDIA workspace, [Auto](#retrieval-in-chat) can choose another configured service before a turn. A failed turn is never replayed automatically.
+
+### Choosing a model in Chat
+
+Use the model menu below the message field before sending. Chat remembers your choice in the current topic and browser tab. You can change it for a follow-up. NVIDIA offers Nemotron 3.5 Super and Nemotron 3 Ultra for both reading and review. OpenAI offers the workspace default and the supported Chat models. A local workspace shows its configured model. Changing the choice leaves the workspace defaults and retrieval providers intact.
+
+While a reply is in progress, expand or collapse the current step to follow the work. Open **Activity** above a saved answer to see the selected model, time from the beginning of the turn to each step, total time and outcome. Steps depend on the provider and the work performed. The activity record excludes prompts, private reasoning, source text and drafts. Earlier messages remain readable without an activity record.
+
+The database upgrade adds an optional activity field. Back up the workspace before upgrading if you need to reopen it with an older server.
 
 ### NVIDIA
 
@@ -52,6 +63,58 @@ Set `NVIDIA_API_KEY` on the server and restart. Open **Settings** to verify the 
 > With a key, indexing can send text from new and previously imported papers to NVIDIA as soon as the server starts. Use `provider = "llama_cpp"` to keep inference local.
 
 For cost estimates, add each active model ID as a quoted key under `[prices]` with `input` and `output` rates in USD per million tokens. Use your account's rates. Missing NVIDIA prices count as zero and reranking may return no usage counts. The monthly limit cannot cap unpriced usage. See [NVIDIA diagnostics](../specs/024-nvidia-grounded-qa/quickstart.md) for details.
+
+### Retrieval in Chat
+
+In an NVIDIA workspace the **Reader** button starts on **Auto**. Open **Retrieval** for the other roles. The reader is remembered per topic in this tab, and retrieval choices follow each conversation. **Reset chat to Auto** restores automatic routing and the default passage count. OpenAI and local workspaces keep their own models.
+
+Select a model or OCR mode to preview it. **Confirm** applies the highlighted choice. **Cancel**, the back arrow, closing the dialog or pressing Escape keeps the saved choice. For an unindexed embedding, review the passage count before confirming. Only the separate **Prepare** button sends passages for indexing.
+
+**Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto checks before a turn and does not replay failed answers on another service.
+
+| Role | Auto order | What the provider receives |
+|---|---|---|
+| Reader | NVIDIA Super or Ultra, Groq GPT-OSS 120B, OpenRouter GPT-OSS 120B, Kaggle Qwen3 8B | Question and evidence |
+| Reviewer and synthesis | Follow the reader, or pin either separately | Proposed answer and evidence for review, or question and evidence if reading stalls |
+| Embedding | NVIDIA Embed 8B, Cloudflare BGE-M3, Cloudflare BGE Large EN, Kaggle Qwen3 Embedding, then keyword search | Query for an existing index. Only explicit preparation sends missing passages |
+| Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Cohere Rerank v5.0 Pro, Kaggle BGE, then off | Query and candidate passages. Configured providers may charge for reranking |
+
+Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
+
+When a hosted chat request times out, encounters a service outage or reaches a rate limit, Auto skips that reader for the next 60 seconds. A longer rate-limit delay can extend this period up to one hour. Pinned models stay pinned. NVIDIA chat retries a transient HTTP failure at most once and skips the retry if the requested delay exceeds four seconds.
+
+On the Search page, **Keyword only** first looks for all query terms. If an unquoted search has no hits, it tries accent folding and, for questions containing a question mark, matches individual keywords. The result banner identifies these broader matches. A quoted phrase keeps the original search rules. Source text and highlights always use the stored passage.
+
+A ready index must cover every selected source. Without one, Auto uses keyword search and skips automatic reranking. A pinned reranker can still score keyword results. Choosing an embedding manually shows the missing count in that menu. **Don’t show this again** hides the cost reminder in this browser across topics and sessions when local storage is available. Preparing still requires a click. Back up the workspace before upgrading. Schema 6 copies existing named vectors to support the additional index.
+
+Set `GROQ_API_KEY` or `OPENROUTER_API_KEY` on the server for GPT-OSS. Cloudflare uses a signed-in `cf` CLI. Cohere requires `COHERE_API_KEY`. Configure prices to reflect your plan. The default GPT-OSS estimate is $0.15 input and $0.60 output per million tokens. Unpriced calls can consume provider credits even when recorded cost is zero.
+
+Kaggle CLI login does not start an inference service. For a trusted deployment, set a separate `KAGGLE_INFERENCE_KEY` bearer token and the full HTTPS URLs for the supported routes. Keep credentials out of URLs. Restart the server after changes.
+
+- `KAGGLE_CHAT_URL` accepts OpenAI Chat Completions with JSON schema and usage counts for `Qwen/Qwen3-8B`.
+- `KAGGLE_EMBED_URL` accepts OpenAI embeddings for `Qwen/Qwen3-Embedding-0.6B` with 512 dimensions.
+- `KAGGLE_RERANK_URL` accepts `model`, `query` and `documents` for `BAAI/bge-reranker-base` and returns indexed scores.
+
+**PDF text & OCR** applies to future extractions across the workspace. Auto uses local PP-OCRv4 on sparse pages when installed. The panel checks build support and file presence. **Native PDF text only** persists `ingest.ocr_disabled = true` without removing configured checkpoints or reprocessing sources.
+
+### Cloudflare BGE-M3 and Cohere Rerank
+
+Use this option on a workspace whose sources you can share with both providers. Install the Cloudflare CLI, run `cf auth login` as the user running the server, and set `COHERE_API_KEY` and `NVIDIA_API_KEY` in the server environment or its private `.env`. Edit the existing section in `paper-graph.toml` and restart.
+
+```toml
+[models]
+provider = "nvidia"
+nvidia_model = "super"
+bge_cohere = true
+```
+
+At startup and import, the app sends missing passage text to Cloudflare through the signed-in CLI. Workspace hybrid search sends the query to Cloudflare and the query with scoped candidates to Cohere. For this pair in chat, pin BGE-M3 and Cohere under Retrieval. Auto follows the priority order above. Workspace keyword search stays local. OpenAI and llama.cpp ignore this option.
+
+Cloudflare supplies 1,024-dimensional vectors. The app combines semantic and keyword results before Cohere ranks the candidates with `rerank-v5.0-pro`. A failed query embedding leaves keyword matches available. A failed rerank preserves their fused order. Verify access with a hybrid search after indexing. The NVIDIA catalog check cannot verify the other two services.
+
+The app checks the shared budget before requests. Retrieval calls record zero tokens, so the spending estimate and limit do not cover Cloudflare and Cohere charges. Check usage with those providers.
+
+Set `bge_cohere = false` and restart to resume the previous NVIDIA index. Existing vectors remain separate. Keep a backup from before the upgrade if you need to reopen the workspace with an older binary.
 
 ### OpenAI
 
