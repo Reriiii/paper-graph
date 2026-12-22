@@ -61,6 +61,20 @@ Set `NVIDIA_API_KEY` on the server and restart. Open **Settings** to verify the 
 
 For cost estimates, add each active model ID as a quoted key under `[prices]` with `input` and `output` rates in USD per million tokens. Use your account's rates. Missing NVIDIA prices count as zero and reranking may return no usage counts. The monthly limit cannot cap unpriced usage. See [NVIDIA diagnostics](../specs/024-nvidia-grounded-qa/quickstart.md) for details.
 
+### Retrieval in Chat
+
+With the NVIDIA provider, open **Retrieval** beside the answer model. Choices stay with this conversation in this browser tab. **Reset to workspace defaults** restores the settings used by new chats. Neither action changes ingestion, library search or other chats.
+
+| Control | Choices | What leaves the workspace |
+|---|---|---|
+| Embedding | NVIDIA Nemotron 3.5 Embed 8B or Cloudflare BGE-M3 | The query goes to the embedding provider. Preparing its index also sends the missing passages. |
+| Reranking | NVIDIA Nemotron 3.5 Rerank 8B, Cohere Rerank v5.0 Pro or off | The reranker receives the query and candidate text. Off keeps the fused keyword and vector order. |
+| Passages per search | 5, 10, 20 or the configured default | Limits the initial results passed to the reader. The reader may request additional evidence. |
+
+Cloudflare requires a signed-in `cf` CLI on the server. Cohere requires `COHERE_API_KEY`. The answer and review still use NVIDIA. Provider calls may use credits.
+
+When switching embeddings, check the missing passage count and narrow the selected sources if needed. **Prepare index** fills only missing vectors for those sources. Reopen Retrieval to switch back at any time. Both indexes stay available. Each reply's **Activity** records the requested models and limit. Check the steps for degraded retrieval if a provider failed.
+
 ### Cloudflare BGE-M3 and Cohere Rerank
 
 Use this option on a workspace whose sources you can share with both providers. Install the Cloudflare CLI, run `cf auth login` as the user running the server, and set `COHERE_API_KEY` and `NVIDIA_API_KEY` in the server environment or its private `.env`. Edit the existing section in `paper-graph.toml` and restart.
