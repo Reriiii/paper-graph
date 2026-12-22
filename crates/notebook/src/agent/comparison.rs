@@ -176,17 +176,23 @@ fn labelled<'a>(
     key: &str,
     ask: &str,
     choices: &str,
-) -> Option<(&'a Excerpt<'a>, String)> {
+) -> Option<(&'a [Excerpt<'a>], String)> {
     let (_, scope) = ask.rsplit_once(" dataset ")?;
     let (group, selector) = scope.split_once(" with ")?;
     let (axis, level) = selector.split_once(' ')?;
     let mut found = None;
-    for excerpt in all {
-        let Some((header, row)) = excerpt.text.split_once('\n') else {
+    // Table rows are isolated at ingestion. Reassemble only within one
+    // passage, retaining each bounded quote for the saved citations.
+    for parts in all.chunk_by(|a, b| a.row.passage_id == b.row.passage_id) {
+        let text = parts.first()?.row.text.trim();
+        let Some((header, row)) = text.split_once('\n') else {
             continue;
         };
         if !row.contains(" | ") || caption(header).as_deref() != Some(key) {
             continue;
+        }
+        if text.chars().count() > 1200 || row.contains('\n') {
+            return None;
         }
         let mut dataset = None;
         let mut dimension = None;
@@ -221,19 +227,14 @@ fn labelled<'a>(
             names.join(" "),
             values.join(" ")
         );
-        found = Some((excerpt, winner(header, &flat, ask, choices)?.to_owned()));
+        found = Some((parts, winner(header, &flat, ask, choices)?.to_owned()));
     }
     found
 }
 
 // None leaves ordinary prose questions on their reviewed path. Once a
 // supported comparison is recognized, never guess through an ambiguous row.
-pub(super) fn compare(
-    question: &str,
-    all: &[Excerpt<'_>],
-    index: Option<usize>,
-) -> Option<ValidatedAnswer> {
-    let lower = question.to_ascii_lowercase();
+pub(super) fn parse(lower: &str) -> Option<(&str, &str)> {
     let (ask, format) = lower.split_once('?')?;
     let choices = format.split_once("one of ").map(|(_, s)| s).or_else(|| {
         ask.strip_prefix("among ")?
@@ -252,6 +253,13 @@ pub(super) fn compare(
     {
         return None;
     }
+    if format.contains('?') {
+        return None;
+    }
+    Some((ask, choices))
+}
+
+pub(super) fn compare(ask: &str, choices: &str, all: &[Excerpt<'_>]) -> ValidatedAnswer {
     let verify = || {
         let words = ask.split_whitespace();
         let mut labels = words
@@ -259,19 +267,29 @@ pub(super) fn compare(
             .zip(words.skip(1))
             .filter_map(|(k, n)| domain::dto::visual_caption_key(k, n));
         let key = labels.next()?;
-        if labels.next().is_some() || !key.starts_with("table ") || format.contains('?') {
+        if labels.next().is_some() || !key.starts_with("table ") {
             return None;
         }
-        if let Some((row, value)) = labelled(all, &key, ask, choices) {
+        if let Some((parts, value)) = labelled(all, &key, ask, choices) {
             let step = Decision {
                 action: "answer".into(),
                 value,
-                ids: vec![row.id],
+                ids: parts.iter().map(|part| part.id).collect(),
             };
-            return Some(propose(&step, &[row]).ok()?.answer);
+            return Some(
+                propose(&step, &parts.iter().collect::<Vec<_>>())
+                    .ok()?
+                    .answer,
+            );
         }
-        let index = index?;
-        let header = all.get(index)?;
+        let mut candidates = all
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| caption(e.text).as_deref() == Some(&key));
+        let (index, header) = candidates.next()?;
+        if candidates.next().is_some() || header.row.text.contains(" | ") {
+            return None;
+        }
         let data = all.get(index + 1)?;
         if !header
             .text
@@ -291,7 +309,7 @@ pub(super) fn compare(
         };
         Some(propose(&step, &[header, data]).ok()?.answer)
     };
-    Some(verify().unwrap_or_else(ValidatedAnswer::not_found))
+    verify().unwrap_or_else(ValidatedAnswer::not_found)
 }
 
 #[cfg(test)]

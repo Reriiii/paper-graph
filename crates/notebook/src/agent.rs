@@ -236,6 +236,20 @@ impl AskService {
             self.embedder.clone(),
             RetrievalConfig::from(self.settings.as_ref()),
         );
+        // A complete local comparison uses the whole authorized paper. Ranking
+        // cannot add evidence and would send an unnecessary remote query.
+        if interactive
+            && let [paper] = scope
+            && let Some((ask, choices)) = comparison::parse(&question.to_ascii_lowercase())
+            && let Some(body) = retriever.ordered_body(topic, &[*paper]).await?
+        {
+            on_stage(AnswerStage::Calculating);
+            return Ok(comparison::compare(
+                ask,
+                choices,
+                &evidence::excerpts(&body),
+            ));
+        }
         let hits = match retriever
             .retrieve(topic, scope, question)
             .await
@@ -297,15 +311,7 @@ impl AskService {
             return Err(failed("No searchable text available for agent review."));
         }
         let mut visible = evidence::initial(&all, &hits);
-        let anchor = evidence::prefer_caption(question, &all, &mut visible);
-        if interactive
-            && !partial
-            && scope.len() == 1
-            && let Some(answer) = comparison::compare(question, &all, anchor)
-        {
-            progress("calculate");
-            return Ok(answer);
-        }
+        evidence::prefer_caption(question, &all, &mut visible);
         let mut seen = HashSet::new();
         let mut states = HashSet::new();
         let mut feedback = String::new();

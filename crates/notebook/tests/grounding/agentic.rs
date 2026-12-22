@@ -157,6 +157,75 @@ async fn structured_comparison_supports_multiple_rows_and_rejects_conflicts()
 }
 
 #[tokio::test]
+async fn long_labelled_row_keeps_the_last_cell_in_saved_evidence() -> Result<(), Box<dyn Error>> {
+    let dataset = "Sandy Plateau ".repeat(12);
+    let dataset = dataset.trim();
+    let caption = format!("Table 7: Accuracy {}", "cohort ".repeat(20));
+    let question = format!(
+        "Among Fir and Ash, which method has the highest accuracy in Table 7 for dataset {dataset} with split Test?"
+    );
+    for (last, expected) in [("89", true), ("81", false), ("89.3.1", false)] {
+        let source = format!("{caption}\nDataset: {dataset} | Split: Test | Ash: 81 | Fir: {last}");
+        assert!(source.chars().count() > 300);
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &source).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let (tx, mut rx) = mpsc::channel(20);
+        service
+            .run(
+                corpus.topic,
+                None,
+                question.clone(),
+                vec![corpus.paper_ids["origin.md"]],
+                None,
+                &tx,
+            )
+            .await?;
+        let Some(AnswerEvent::Started {
+            conversation_id, ..
+        }) = rx.recv().await
+        else {
+            return Err("missing conversation".into());
+        };
+        let saved = store::conversations::ConversationRepo::new(corpus.db)
+            .get(conversation_id)
+            .await?;
+        let answer = saved.messages.last().ok_or("missing answer")?;
+        assert_eq!(answer.outcome == Some(Outcome::Answered), expected);
+        if expected {
+            assert_eq!(answer.content, "Fir [S1] [S2]");
+            assert_eq!(answer.citations.len(), 2);
+            assert!(
+                answer.citations[1]
+                    .source
+                    .snapshot_quote
+                    .contains("Fir: 89")
+            );
+            for c in &answer.citations {
+                assert!(
+                    source.contains(&c.source.snapshot_quote)
+                        && c.source.snapshot_quote.chars().count() <= 300
+                );
+            }
+        } else {
+            assert!(answer.citations.is_empty());
+        }
+        assert!(reader.requests().is_empty());
+        assert!(
+            !answer
+                .activity
+                .as_ref()
+                .ok_or("missing activity")?
+                .steps
+                .iter()
+                .any(|s| matches!(s.stage, domain::dto::AnswerStage::Matched(_)))
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn opening_visible_evidence_reads_the_adjacent_passage_once() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()
