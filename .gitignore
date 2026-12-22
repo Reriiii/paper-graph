@@ -7,7 +7,15 @@
 *.key
 /.codex/
 /.archify/
-/.playwright-cli/
+# Playwright snapshots, captures and browser state can contain credentials.
+.playwright-cli/
+playwright-report/
+test-results/
+playwright/.auth/
+# Local credentials for benchmark and inference tooling
+kaggle.json
+.kaggle/
+.wrangler/
 /.impeccable/config.local.json
 /.impeccable/hook.*.json
 /.impeccable/surfaces/
@@ -26,10 +34,14 @@ storage/
 *.sqlite-shm
 *.sqlite3-wal
 *.sqlite3-shm
+*.db-journal
+*.sqlite-journal
+*.sqlite3-journal
 *.gguf
 *.onnx
 *.safetensors
 /paper-graph.toml
+/paper-graph.toml.bak*
 chroma/
 .lancedb/
 *.faiss
