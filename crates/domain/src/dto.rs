@@ -221,6 +221,10 @@ pub const BOXED_URL_SECTION: &str = "[paper-graph boxed URL]";
 
 /// Reserved for values derived from native chart geometry by the PDF worker.
 pub const VECTOR_SERIES_SECTION: &str = "[paper-graph vector series]";
+/// Isolated, numbered PDF expression, kept verbatim.
+pub const EQUATION_SECTION: &str = "[paper-graph equation]";
+/// A single complete row recovered from PDF layout.
+pub const TABLE_ROW_SECTION: &str = "[paper-graph table row]";
 
 /// Read an HTTP(S) label that can be displayed verbatim as Markdown code.
 pub fn pdf_url_label(text: &str) -> Option<&str> {

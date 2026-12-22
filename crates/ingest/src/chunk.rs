@@ -129,7 +129,11 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
             let isolated = boxed_url
                 || matches!(
                     block.kind,
-                    BlockKind::Caption { .. } | BlockKind::TableRow | BlockKind::ChartSeries
+                    BlockKind::Caption { .. }
+                        | BlockKind::TableRow
+                        | BlockKind::PairedRow
+                        | BlockKind::ChartSeries
+                        | BlockKind::Equation
                 );
             let position = (page.number, index);
             let reference = doc
@@ -158,14 +162,22 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
                     section.title = match block.text.as_str() {
                         domain::dto::BOXED_URL_SECTION
                         | domain::dto::IMAGE_REGION_SECTION
+                        | domain::dto::EQUATION_SECTION
+                        | domain::dto::TABLE_ROW_SECTION
                         | domain::dto::VECTOR_SERIES_SECTION => None,
                         title => Some(title),
                     };
                 }
             }
             section.boxed_url = boxed_url;
-            section.vector_series =
-                block.kind == BlockKind::ChartSeries && block.text.contains("\nPanel: ");
+            section.derived = match block.kind {
+                BlockKind::PairedRow => Some(domain::dto::TABLE_ROW_SECTION),
+                BlockKind::Equation => Some(domain::dto::EQUATION_SECTION),
+                BlockKind::ChartSeries if block.text.contains("\nPanel: ") => {
+                    Some(domain::dto::VECTOR_SERIES_SECTION)
+                }
+                _ => None,
+            };
             if !section.pages.is_empty() {
                 section.chars.extend(SEPARATOR.chars());
             }
@@ -214,7 +226,7 @@ pub fn chunk(doc: &ExtractedDocument, config: &ChunkConfig) -> Result<Vec<NewPas
 struct Section<'a> {
     title: Option<&'a str>,
     boxed_url: bool,
-    vector_series: bool,
+    derived: Option<&'static str>,
     reference: bool,
     base: usize,
     chars: Vec<char>,
@@ -299,8 +311,8 @@ impl Batch<'_> {
                 char_end: offset(section.base + end)?,
                 section: if section.boxed_url {
                     Some(domain::dto::BOXED_URL_SECTION.to_owned())
-                } else if section.vector_series {
-                    Some(domain::dto::VECTOR_SERIES_SECTION.to_owned())
+                } else if let Some(kind) = section.derived {
+                    Some(kind.to_owned())
                 } else {
                     section.title.map(str::to_owned)
                 },

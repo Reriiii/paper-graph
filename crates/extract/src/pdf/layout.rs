@@ -8,7 +8,9 @@ use pdf_oxide::{
 };
 
 use super::{BlockKind, TextBlock};
+mod banded;
 mod numeric;
+mod paired;
 
 const MAX_ROWS: usize = 48;
 const MAX_COLUMNS: usize = 16;
@@ -48,7 +50,12 @@ pub(crate) fn page_table_rows(
 ) -> Vec<TextBlock> {
     let captions: Vec<_> = blocks
         .iter()
-        .filter(|block| matches!(block.kind, BlockKind::Caption { table: true }))
+        .filter(|block| {
+            matches!(block.kind, BlockKind::Caption { table: true })
+                || (block.kind == BlockKind::Body
+                    && block.text.len() <= 260
+                    && caption_key(&block.text).is_some_and(|key| key.starts_with("table ")))
+        })
         .collect();
     let tables = if captions.is_empty() {
         Vec::new()
@@ -73,14 +80,30 @@ pub(crate) fn page_table_rows(
                 .flat_map(|bounds| positioned_count_rows(&spans, bounds))
                 .take(MAX_ROWS),
         );
-        if rows.is_empty() {
-            rows.extend(
-                captions
-                    .iter()
-                    .take(16)
-                    .flat_map(|caption| numeric::rows(&spans, &caption.text))
-                    .take(MAX_ROWS),
-            );
+        let mut paths = None;
+        for caption in captions.iter().take(16) {
+            let Some(key) = caption_key(&caption.text) else {
+                continue;
+            };
+            if rows
+                .iter()
+                .any(|r| caption_key(&r.text).as_ref() == Some(&key))
+            {
+                continue;
+            }
+            let mut found = numeric::rows(&spans, &caption.text);
+            if found.is_empty() {
+                let paths =
+                    paths.get_or_insert_with(|| pdf.extract_paths(page).unwrap_or_default());
+                if paths.len() <= 8000 {
+                    found = paired::recover(&spans, paths, &caption.text)
+                        .or_else(|| banded::recover(&spans, paths, &caption.text))
+                        .unwrap_or_default();
+                }
+            }
+            if rows.len() + found.len() <= MAX_ROWS {
+                rows.extend(found);
+            }
         }
     }
     if std::env::var_os("PG_LAYOUT_COUNTS").is_some() {

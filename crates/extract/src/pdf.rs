@@ -279,6 +279,10 @@ pub enum BlockKind {
     },
     /// One extracted table row with its column labels.
     TableRow,
+    /// Complete comparison column with a verified fill pattern and merged labels.
+    PairedRow,
+    /// Standalone expression with a printed equation number.
+    Equation,
     /// Printed values read from a single chart series.
     ChartSeries,
     /// URL text enclosed by a colored rectangle on the original page.
@@ -699,6 +703,19 @@ fn heading_level(line: &str) -> Option<u8> {
     level.or_else(|| known_title(title).then_some(1))
 }
 
+fn numbered_equation(line: &str) -> bool {
+    let Some((expression, id)) = line.strip_suffix(')').and_then(|l| l.rsplit_once(" (")) else {
+        return false;
+    };
+    (1..=4).contains(&id.len())
+        && id.bytes().all(|v| v.is_ascii_digit())
+        && expression.len() <= 240
+        && expression.contains(['=', '≈', '≤', '≥', '∝'])
+        && !expression
+            .split_whitespace()
+            .any(|w| w.len() > 12 && w.chars().all(char::is_alphabetic))
+}
+
 pub(crate) fn split_blocks(
     text: &str,
     blocks_left: &mut usize,
@@ -721,6 +738,7 @@ pub(crate) fn split_blocks(
             text.push_str(word);
         }
         let role = layout::caption_kind(&text)
+            .or_else(|| numbered_equation(&text).then_some(BlockKind::Equation))
             .or_else(|| heading_level(&text).map(|level| BlockKind::Heading { level }));
         if text.is_empty() || role.is_some() {
             if !body.is_empty() {
@@ -744,6 +762,18 @@ pub(crate) fn split_blocks(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn isolate_only_numbered_expressions() {
+        let blocks = super::split_blocks(
+            "Where x is time.\ny = m x + b (17)\nSee Equation (17)",
+            &mut 10,
+        )
+        .unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[1].kind, super::BlockKind::Equation);
+        assert_eq!(blocks[1].text, "y = m x + b (17)");
+        assert!(!super::numbered_equation("x = 3 (x)"));
+    }
     use super::*;
     use std::path::PathBuf;
 
