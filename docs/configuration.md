@@ -148,6 +148,10 @@ Each enabled server needs a distinct port and a model alias that matches the ser
 
 Without `local_embedding_port`, local chat uses keyword retrieval. With the port set, the server queues missing vectors for ready papers at startup. Paper Graph stores local vectors by model alias.
 
+NVIDIA chat also honors an explicitly configured `local_vision_port` for supported single-paper image questions. The verifier sends the question and selected image to the loopback service. Leave the port unset to keep this off. Use a port distinct from the app, local generation and embedding ports. Normal hosted text retrieval and generation still use the selected providers.
+
+For timing diagnostics, set `RUST_LOG=info,search::hybrid=debug,llm::metered=debug`. The search event separates query embedding, local ranking and reranking. Structured generation events include the role, elapsed time, status and token counts when available. A cancelled request can end without a provider result.
+
 ## PDF processing
 
 The numeric limits in `[ingest]` take positive integers.

@@ -231,11 +231,32 @@ impl<M: LanguageModel> LanguageModel for Metered<M> {
         Box::pin(async move {
             self.check_paid_call(&request.context).await?;
             let context = request.context.clone();
+            let role = match schema.name.as_str() {
+                "decision" => "reader",
+                "review" => "reviewer",
+                "synthesis" => "synthesis",
+                "support" => "final_review",
+                _ => "other",
+            };
+            let started = std::time::Instant::now();
             let result = self.inner.generate_json(request, schema).await;
             let usage = match &result {
                 Ok(response) => Some(&response.usage),
                 Err(e) => e.usage(),
             };
+            tracing::debug!(
+                role,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                input_tokens = usage.map(|u| u.input_tokens),
+                output_tokens = usage.map(|u| u.output_tokens),
+                outcome = match &result {
+                    Ok(_) => "completed",
+                    Err(ModelError::OutputLimit { .. }) => "output_limit",
+                    Err(ModelError::InvalidOutput { .. }) => "invalid_output",
+                    Err(_) => "error",
+                },
+                "structured generation"
+            );
             if let Some(usage) = usage {
                 self.record_usage(&context, usage).await;
             }
