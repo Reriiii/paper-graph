@@ -67,18 +67,7 @@ impl LocalLlama {
         question: &str,
         image: &str,
     ) -> Result<String, ModelError> {
-        let request = json!({
-            "model": model,
-            "max_tokens": 32,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": instruction},
-                {"role": "user", "content": [
-                    {"type": "image_url", "image_url": {"url": image}},
-                    {"type": "text", "text": question}
-                ]}
-            ]
-        });
+        let request = image_request(model, instruction, question, image);
         let response = self
             .client
             .post(format!("{}/chat/completions", self.base))
@@ -87,22 +76,41 @@ impl LocalLlama {
             .await
             .map_err(transport)?;
         let result: Value = read_json(checked(response)?).await?;
-        if result.get("model").and_then(Value::as_str) != Some(model)
-            || result
-                .pointer("/choices/0/finish_reason")
-                .and_then(Value::as_str)
-                != Some("stop")
-        {
-            return Err(invalid(
-                "Image observation did not finish on the configured model.",
-            ));
-        }
-        result
-            .pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| invalid("Missing image observation."))
+        image_answer(model, &result)
     }
+}
+
+pub(crate) fn image_request(model: &str, instruction: &str, question: &str, image: &str) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": 32,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": image}},
+                {"type": "text", "text": question}
+            ]}
+        ]
+    })
+}
+
+pub(crate) fn image_answer(model: &str, result: &Value) -> Result<String, ModelError> {
+    if result.get("model").and_then(Value::as_str) != Some(model)
+        || result
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            != Some("stop")
+    {
+        return Err(invalid(
+            "Image observation did not finish on the configured model.",
+        ));
+    }
+    result
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("Missing image observation."))
 }
 
 fn transport(error: reqwest::Error) -> ModelError {

@@ -37,21 +37,28 @@ pub trait ImageVerifier: Send + Sync {
     ) -> BoxFuture<'a, Option<String>>;
 }
 
-/// The PDF reader uses a worker process and submits only that region to localhost.
-pub struct LocalImageVerifier {
+/// Dedicated endpoint, selected by the server operator. No text-provider fallback.
+#[derive(Clone)]
+pub enum VisionClient {
+    Local(LocalLlama),
+    Kaggle(std::sync::Arc<llm::nvidia::Nvidia>),
+}
+
+/// The PDF reader uses a worker process and submits only the requested visual.
+pub struct PdfImageVerifier {
     /// Workspace file repository.
     pub files: FileStore,
     /// Executable that implements the bounded image-region worker command.
     pub worker: PathBuf,
     /// Workspace PDF limits.
     pub limits: Limits,
-    /// Loopback vision client.
-    pub client: LocalLlama,
+    /// Explicitly configured client.
+    pub client: VisionClient,
     /// Alias of the installed vision model.
     pub model: String,
 }
 
-impl ImageVerifier for LocalImageVerifier {
+impl ImageVerifier for PdfImageVerifier {
     fn verify<'a>(
         &'a self,
         paper: PaperId,
@@ -75,13 +82,20 @@ impl ImageVerifier for LocalImageVerifier {
     }
 }
 
-impl LocalImageVerifier {
+impl PdfImageVerifier {
     async fn observe(&self, instruction: &str, question: &str, image: &str) -> Option<String> {
-        tokio::time::timeout(
-            Duration::from_secs(60),
-            self.client
-                .inspect_image(&self.model, instruction, question, image),
-        )
+        tokio::time::timeout(Duration::from_secs(60), async {
+            match &self.client {
+                VisionClient::Local(c) => {
+                    c.inspect_image(&self.model, instruction, question, image)
+                        .await
+                }
+                VisionClient::Kaggle(c) => {
+                    c.inspect_image(&self.model, instruction, question, image)
+                        .await
+                }
+            }
+        })
         .await
         .ok()?
         .ok()

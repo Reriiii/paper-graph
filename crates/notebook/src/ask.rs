@@ -46,7 +46,7 @@ pub struct AskService {
     pub model: Arc<dyn LanguageModel>,
     pub embedder: Arc<dyn Embedder>,
     pub key_configured: bool,
-    /// Optional loopback vision verifier for page-directed image questions.
+    /// Explicitly configured vision verifier for page-directed image questions.
     pub image_verifier: Option<Arc<dyn ImageVerifier>>,
 }
 

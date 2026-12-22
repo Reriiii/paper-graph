@@ -45,6 +45,7 @@ impl Drop for Attempt {
 const CHAT: &str = "https://integrate.api.nvidia.com/v1/chat/completions";
 const EMBED: &str = "https://integrate.api.nvidia.com/v1/embeddings";
 const RANK: &str = "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-8b/reranking";
+const VISION: &str = "kaggle/vision";
 
 pub struct Nvidia {
     client: reqwest::Client,
@@ -147,6 +148,7 @@ impl Nvidia {
             ),
             (KAGGLE_EMBED, "KAGGLE_EMBED_URL", "KAGGLE_INFERENCE_KEY"),
             (KAGGLE_RERANK, "KAGGLE_RERANK_URL", "KAGGLE_INFERENCE_KEY"),
+            (VISION, "KAGGLE_VISION_URL", "KAGGLE_INFERENCE_KEY"),
         ] {
             let Some(token) = env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
                 continue;
@@ -177,6 +179,36 @@ impl Nvidia {
                 self.routes.insert(id, (url.into(), header));
             }
         }
+    }
+
+    /// Explicit vision configuration is independent of text and embedding endpoints.
+    pub fn vision_model<'a>(
+        &self,
+        env: &'a std::collections::BTreeMap<String, String>,
+    ) -> Option<&'a str> {
+        let model = env.get("KAGGLE_VISION_MODEL")?.trim();
+        (self.routes.contains_key(VISION)
+            && !model.is_empty()
+            && model.len() <= 128
+            && !model.chars().any(char::is_control))
+        .then_some(model)
+    }
+
+    /// Inspect a worker-produced inline image on the configured vision route only.
+    pub async fn inspect_image(
+        &self,
+        model: &str,
+        instruction: &str,
+        question: &str,
+        image: &str,
+    ) -> Result<String, ModelError> {
+        if !image.starts_with("data:image/") || !image.contains(";base64,") {
+            return Err(invalid());
+        }
+        let body = crate::local::image_request(model, instruction, question, image);
+        let result =
+            serde_json::from_slice(&self.routed(VISION, &body).await?).map_err(|_| invalid())?;
+        crate::local::image_answer(model, &result)
     }
 
     async fn routed(&self, model: &str, body: &Value) -> Result<Vec<u8>, ModelError> {
@@ -561,6 +593,25 @@ impl Embedder for Nvidia {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kaggle_vision_is_separate_and_requires_https() {
+        let mut env = std::collections::BTreeMap::from([
+            ("KAGGLE_CHAT_URL".into(), "https://example.org/chat".into()),
+            ("KAGGLE_INFERENCE_KEY".into(), "test".into()),
+            ("KAGGLE_VISION_MODEL".into(), "vision".into()),
+        ]);
+        for (url, allowed) in [
+            ("", false),
+            ("http://example.org/v1", false),
+            ("https://example.org/v1?key=x", false),
+            ("https://example.org/v1/chat/completions", true),
+        ] {
+            env.insert("KAGGLE_VISION_URL".into(), url.to_owned());
+            let mut c = super::Nvidia::new(None).unwrap();
+            c.configure_chat(&env);
+            assert_eq!(c.vision_model(&env).is_some(), allowed);
+        }
+    }
     use super::*;
     #[test]
     fn interactive_backoff_is_short_and_respects_retry_after() {

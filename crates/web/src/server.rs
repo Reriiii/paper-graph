@@ -41,6 +41,7 @@ use crate::{
 /// Dependencies shared by server-rendered pages and server functions.
 #[derive(Clone)]
 pub struct AppState {
+    pub kaggle_vision: Option<(notebook::visual::VisionClient, String)>,
     pub ocr_disabled: Arc<std::sync::atomic::AtomicBool>,
     pub model_checks: Arc<crate::api::health::probes::Cache>,
     /// Shared with the metered embedding and generation clients.
@@ -82,17 +83,27 @@ impl AppState {
     /// Use the settings in effect when the request starts.
     pub async fn ask_service(&self) -> Result<notebook::ask::AskService, domain::error::AppError> {
         let settings = self.current_settings().await?;
-        let image_verifier = if let Some(port) = settings.models.vision_port() {
+        let vision = if let Some(port) = settings.models.vision_port() {
+            Some((
+                notebook::visual::VisionClient::Local(llm::local::LocalLlama::new(port)?),
+                settings.models.local_vision_model.clone(),
+            ))
+        } else if settings.models.is_nvidia() {
+            self.kaggle_vision.clone()
+        } else {
+            None
+        };
+        let image_verifier = if let Some((client, model)) = vision {
             let worker =
                 std::env::current_exe().map_err(|_| domain::error::AppError::ModelUnavailable {
                     reason: "The local PDF worker is unavailable.".into(),
                 })?;
-            Some(Arc::new(notebook::visual::LocalImageVerifier {
+            Some(Arc::new(notebook::visual::PdfImageVerifier {
                 files: FileStore::new(self.db.clone(), self.data_dir.join("files")),
                 worker,
                 limits: Limits::from_settings(&settings.ingest),
-                client: llm::local::LocalLlama::new(port)?,
-                model: settings.models.local_vision_model.clone(),
+                client,
+                model,
             }) as Arc<dyn notebook::visual::ImageVerifier>)
         } else {
             None
@@ -371,6 +382,7 @@ mod tests {
         let db = Db::open_in_memory()?;
         let topics = TopicRepo::new(db.clone());
         let app = build_router(AppState {
+            kaggle_vision: None,
             model_checks: Arc::default(),
             ocr_disabled: Arc::default(),
             pricing: llm::metered::Pricing::from(&settings),

@@ -293,6 +293,7 @@ impl TestAppBuilder {
             data_dir.path().join("tmp"),
         );
         let state = AppState {
+            kaggle_vision: None,
             model_checks: Arc::default(),
             ocr_disabled: Arc::default(),
             pricing,
