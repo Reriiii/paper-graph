@@ -832,8 +832,11 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                     </label>
                         }
                     >
-                        <span class="local-model" title="Configured model">
-                            {move || paid.get().and_then(|status| status.nvidia_model.map(|m|m.id().to_owned()).or(status.local_model))}
+                        <span class="local-model" title=move || paid.get().and_then(|status| status.nvidia_model.map(|m|m.id().to_owned()).or(status.local_model))>
+                            {move || paid.get().and_then(|status| status.nvidia_model.map(|model| match model {
+                                domain::settings::NvidiaModel::Super => "Nemotron 3.5 Super",
+                                domain::settings::NvidiaModel::Ultra => "Nemotron 3 Ultra",
+                            }.to_owned()).or(status.local_model))}
                         </span>
                     </Show>
                 </div>

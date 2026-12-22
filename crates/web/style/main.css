@@ -1141,7 +1141,7 @@ button.cite-chip:hover { background: #434953; }
 .ask-composer {
     flex: none;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: .45rem;
     width: min(var(--reading-width), 100% - 2 * var(--inset));
@@ -1169,7 +1169,8 @@ button.cite-chip:hover { background: #434953; }
     margin: 0;
 }
 .ask-composer textarea:focus-visible { outline: none; }
-.ask-controls { grid-area: 1 / 2; display: flex; align-items: center; gap: .65rem; min-width: 0; }
+.ask-controls { grid-area: 2 / 1 / 3 / -1; display: flex; align-items: center; justify-content: space-between; gap: .65rem; min-width: 0; }
+.ask-controls .local-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #b9bec6; font-size: .78rem; }
 .ask-controls .chat-scope, .ask-controls select {
     margin: 0;
     background: transparent;
@@ -1178,12 +1179,10 @@ button.cite-chip:hover { background: #434953; }
     font-size: .78rem;
     font-weight: 500;
 }
-.ask-controls .chat-scope { display: flex; align-items: center; gap: .25rem; }
-.ask-controls label { position: relative; }
-.ask-controls label::before { content: ""; position: absolute; left: -.35rem; height: .8rem; top: calc(50% - .4rem); border-left: 1px solid #393b40; }
+.ask-controls .chat-scope { display: flex; flex: none; align-items: center; gap: .25rem; }
 .ask-controls select { width: auto; max-width: 7.75rem; }
 .ask-controls select option { background: var(--surface); color: var(--ink); }
-.topic-workspace .ask-send { grid-area: 1 / 3; display: grid; place-items: center; width: var(--control); border-radius: 50%; }
+.topic-workspace .ask-send { grid-area: 1 / 2; display: grid; place-items: center; width: var(--control); border-radius: 50%; }
 .ask-composer .ask-send:disabled { opacity: .8; }
 .ask-send:enabled:hover { background: #c5d9ee; }
 
@@ -1528,10 +1527,7 @@ button.cite-chip:hover { background: #434953; }
 }
 
 @container (max-width: 33rem) {
-    .ask-composer { grid-template-columns: minmax(0, 1fr) auto; gap: .25rem; margin-bottom: .75rem; }
-    .ask-controls { grid-area: 2 / 1 / 3 / -1; justify-content: space-between; }
-    .ask-controls label::before { display: none; }
-    .topic-workspace .ask-send { grid-area: 1 / 2; }
+    .ask-composer { gap: .25rem; margin-bottom: .75rem; }
     .ask-composer textarea { font-size: 1rem; }
     .ask-composer .ask-controls select { font-size: .8125rem; }
     .ask-thread { flex: 1; }
