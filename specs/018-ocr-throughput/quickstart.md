@@ -1,8 +1,9 @@
 # Running the faster OCR worker
 
 Use `cargo build --locked -p paper-graph --features ocr-ort --bin paper-graph`
-for the optional ONNX Runtime backend. The existing `ocr` feature selects Tract.
-Build with one backend at a time. Standard builds without OCR are unchanged.
+to build the server directly with Cargo and ONNX Runtime. Leptos builds enable
+`ocr-ort` automatically. The `ocr` feature selects Tract for direct Cargo builds.
+Build with one backend at a time.
 
 Use the official [ONNX Runtime 1.27.0 release](https://github.com/microsoft/onnxruntime/releases/tag/v1.27.0).
 Verify the archive before installing the library next to the executable in a
@@ -37,12 +38,10 @@ This adjustment is specific to the pinned model and dictionary above.
 Place the verified runtime DLLs and accompanying notices under `target/debug`
 beside the server executable. Restore them after `cargo clean`. In the existing
 `[ingest]` section, set `ocr_model_dir` to the full model directory and leave
-`ocr_disabled` unset or false. Start the server from the repository root with
-the OCR feature on each restart.
+`ocr_disabled` unset or false. Start the server from the repository root.
 
 ```powershell
-$env:PATH = "$PWD\.codex\bin;$env:PATH"
-cargo leptos watch --bin-features ssr,ocr-ort
+cargo leptos watch
 ```
 
 Check **Chat settings → PDF text & OCR** for **Files installed**. Import an
