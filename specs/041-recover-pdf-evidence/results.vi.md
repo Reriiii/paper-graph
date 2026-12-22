@@ -2,6 +2,8 @@
 
 Ngày 22/12/2026. Xem [chẩn đoán trước khi sửa](../../docs/qa-tables-figures.vi.md) và [phạm vi triển khai](spec.md).
 
+Xem thêm [kiểm chứng trên bốn PDF khác và thời gian chờ của Auto](validation.vi.md).
+
 ## Đo lại hai ca lỗi
 
 Hai câu đã được dùng để thiết kế bản sửa. Kết quả đo khả năng khắc phục lỗi đã biết, chưa dùng để ước lượng độ chính xác trên bài mới hoặc xếp hạng AirQA.
