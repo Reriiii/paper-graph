@@ -5,12 +5,18 @@ use super::{
 };
 use domain::dto::VECTOR_SERIES_SECTION;
 
-pub(super) struct Request<'a> {
-    names: Vec<String>,
-    metric: &'a str,
-    legend: &'a str,
-    target: &'a str,
-    baseline: &'a str,
+pub(super) enum Request<'a> {
+    Mean {
+        key: String,
+        highest: bool,
+    },
+    Drop {
+        names: Vec<String>,
+        metric: &'a str,
+        legend: &'a str,
+        target: &'a str,
+        baseline: &'a str,
+    },
 }
 
 fn canonical(s: &str) -> String {
@@ -24,9 +30,25 @@ pub(super) fn request(lower: &str) -> Option<Request<'_>> {
     {
         return None;
     }
+    if let Some(rest) = question.strip_prefix("which panel in ") {
+        let (reference, direction) = rest.split_once(" has the ")?;
+        let (kind, number) = reference.split_once(' ')?;
+        let key = domain::dto::visual_caption_key(kind, number)?;
+        let highest = match direction {
+            "highest mean" | "highest average" => true,
+            "lowest mean" | "lowest average" => false,
+            _ => return None,
+        };
+        return Some(Request::Mean { key, highest });
+    }
     let (models, rest) = question
-        .strip_prefix("which model, among ")?
-        .split_once(", experiences the largest drop in overall ")?;
+        .strip_prefix("which model, among ")
+        .and_then(|s| s.split_once(", experiences the largest drop in overall "))
+        .or_else(|| {
+            question
+                .strip_prefix("among ")?
+                .split_once(", which model has the largest drop in overall ")
+        })?;
     let names = models
         .split(',')
         .map(|x| canonical(x.trim().trim_start_matches("and ")))
@@ -42,7 +64,7 @@ pub(super) fn request(lower: &str) -> Option<Request<'_>> {
     let (metric, rest) = rest.split_once(" from ")?;
     let (legend, rest) = rest.split_once(" to ")?;
     let (target, baseline) = rest.split_once(", relative to ")?;
-    Some(Request {
+    Some(Request::Drop {
         names,
         metric,
         legend: legend.trim_start_matches("the "),
@@ -83,27 +105,42 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
         };
         let (points, rest) = summary.split_once(" points): ")?;
         let (mean, legend) = rest.split_once(" | Legend: ")?;
+        let (legend, total) = legend.rsplit_once(" | Panels: ")?;
+        let total = total.parse::<usize>().ok()?;
         let lower = caption.to_ascii_lowercase();
-        let Some((_, desc)) = lower.split_once(": target task: ") else {
-            continue;
-        };
-        let Some((task, metric)) = desc.split_once(". % change in ") else {
-            continue;
-        };
-        if !target_matches(task, query.target)
-            || !legend.eq_ignore_ascii_case(query.legend)
-            || metric.trim_end_matches('.')
-                != format!("{} relative to {}", query.metric, query.baseline)
-        {
-            continue;
+        match &query {
+            Request::Mean { key, .. } => {
+                if super::evidence::caption(caption).as_ref() != Some(key) {
+                    continue;
+                }
+            }
+            Request::Drop {
+                target,
+                legend: condition,
+                metric: measure,
+                baseline,
+                ..
+            } => {
+                let Some((_, desc)) = lower.split_once(": target task: ") else {
+                    continue;
+                };
+                let Some((task, metric)) = desc.split_once(". % change in ") else {
+                    continue;
+                };
+                if !target_matches(task, target)
+                    || !legend.eq_ignore_ascii_case(condition)
+                    || metric.trim_end_matches('.') != format!("{measure} relative to {baseline}")
+                {
+                    continue;
+                }
+            }
         }
-        let group = (item.row.page_start, caption, points);
+        let group = (item.row.page_start, caption, points, total);
         if chart.replace(group).is_some_and(|other| other != group) {
             return Some(ValidatedAnswer::not_found());
         }
         let value = mean.parse::<f32>().ok()?;
         if !value.is_finite()
-            || !query.names.contains(&canonical(title))
             || !title
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
@@ -112,14 +149,20 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
         }
         candidates.push((value, title, item));
     }
-    chart?;
+    let (_, _, _, total) = chart?;
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if matches!(query, Request::Mean { highest: true, .. }) {
+        candidates.reverse();
+    }
     let verified = || {
-        if candidates.len() != query.names.len()
-            || query
-                .names
-                .iter()
-                .any(|n| !candidates.iter().any(|(_, name, _)| canonical(name) == *n))
+        if candidates.len() != total {
+            return None;
+        }
+        if let Request::Drop { names, .. } = &query
+            && (candidates.len() != names.len()
+                || names
+                    .iter()
+                    .any(|n| !candidates.iter().any(|(_, name, _)| canonical(name) == *n)))
         {
             return None;
         }
@@ -127,7 +170,7 @@ pub(super) fn compare(query: Request<'_>, all: &[Excerpt<'_>]) -> Option<Validat
             return None;
         };
         // The extracted means are estimates. Do not rank near ties.
-        if *lowest >= 0. || next - lowest < 0.1 {
+        if (matches!(query, Request::Drop { .. }) && *lowest >= 0.) || (next - lowest).abs() < 0.1 {
             return None;
         }
         let visible = candidates
@@ -171,7 +214,7 @@ mod tests {
             vector_rank: None,
             cosine: None,
             text: format!(
-                "Figure 7: Target Task: CS Logic Problems. % change in recall relative to baseline.\nPanel: {model} | Estimated mean (12 points): {value} | Legend: Previous Domain\nA: 1, 2"
+                "Figure 7: Target Task: CS Logic Problems. % change in recall relative to baseline.\nPanel: {model} | Estimated mean (12 points): {value} | Legend: Previous Domain | Panels: 3\nA: 1, 2"
             ),
         };
         let mut rows = [
@@ -186,6 +229,12 @@ mod tests {
             )
         };
         let answer = run(&rows).unwrap();
+        let highest = compare(
+            request("which panel in figure 7 has the highest average?").unwrap(),
+            &super::super::evidence::excerpts(&rows),
+        )
+        .unwrap();
+        assert!(highest.text.starts_with("Fir "));
         assert!(answer.text.starts_with("Ash "));
         assert_eq!(answer.citations.len(), 3);
         assert_eq!(run(&rows[..2]).unwrap().outcome, Outcome::NotFound);

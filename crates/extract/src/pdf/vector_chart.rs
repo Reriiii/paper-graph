@@ -62,6 +62,7 @@ fn scale(ticks: &[(f32, f32)]) -> Option<(f32, f32)> {
     let slope = (last.1 - first.1) / (last.0 - first.0);
     let offset = first.1 - first.0 * slope;
     (ticks.len() >= 3
+        && ticks.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 > w[0].1)
         && slope.is_finite()
         && slope > 0.
         && offset.is_finite()
@@ -85,12 +86,20 @@ fn read(caption: &str, paths: &[PathContent], spans: &[TextSpan]) -> Option<Vec<
     let mut signature = None;
     let mut titles = Vec::new();
     let mut legend_y = None;
-    for panel in curves.chunk_by(|a, b| (a.0.bbox.x - b.0.bbox.x).abs() < 0.5) {
+    let groups = curves.chunk_by(|a, b| (a.0.bbox.x - b.0.bbox.x).abs() < 0.5);
+    let panel_count = groups.clone().count();
+    for panel in groups {
         let (first, reference) = panel.first()?;
         let rect = first.bbox;
         let left = rect.x;
         let right = left + rect.width;
-        if !(2..=8).contains(&panel.len()) {
+        let spacing = rect.width / (reference.len() - 1) as f32;
+        if !(2..=8).contains(&panel.len())
+            || reference
+                .iter()
+                .enumerate()
+                .any(|(i, p)| (p.0 - left - i as f32 * spacing).abs() > 0.5)
+        {
             return None;
         }
         let mut ticks = Vec::new();
@@ -217,6 +226,8 @@ fn read(caption: &str, paths: &[PathContent], spans: &[TextSpan]) -> Option<Vec<
         let sig = (
             names,
             reference.len(),
+            ticks.first()?.1,
+            ticks.last()?.1,
             top.round() as i32,
             bottom.round() as i32,
         );
@@ -246,7 +257,7 @@ fn read(caption: &str, paths: &[PathContent], spans: &[TextSpan]) -> Option<Vec<
             return None;
         }
         let mut text = format!(
-            "{caption}\nPanel: {title} | Estimated mean ({count} points): {mean:.2} | Legend: {legend}"
+            "{caption}\nPanel: {title} | Estimated mean ({count} points): {mean:.2} | Legend: {legend} | Panels: {panel_count}"
         );
         if text.chars().count() > 260 {
             return None;
@@ -273,6 +284,47 @@ fn read(caption: &str, paths: &[PathContent], spans: &[TextSpan]) -> Option<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legend_and_ticks_bind_values_to_the_panel() {
+        use PathOperation::{LineTo, MoveTo};
+        use pdf_oxide::{geometry::Rect, layout::Color};
+        let label = |text: &str, x, y, width| TextSpan {
+            text: text.into(),
+            bbox: Rect::new(x, y, width, 7.),
+            ..Default::default()
+        };
+        let mut spans = vec![label("Bee", 50., 74., 20.), label("Results", 35., 97., 32.)];
+        let mut paths = Vec::new();
+        for (y, tick) in [(30., "0"), (50., "10"), (70., "20")] {
+            paths.push(PathContent::from_operations(vec![
+                MoveTo(20., y),
+                LineTo(100., y),
+            ]));
+            spans.push(label(tick, 10., y - 2.45, 6.));
+        }
+        for (r, name, x, y) in [(0., "A", 20., 40.), (1., "B", 70., 30.)] {
+            let color = Color { r, g: 0., b: 0. };
+            for ops in [
+                vec![MoveTo(20., y), LineTo(60., y + 10.), LineTo(100., y + 20.)],
+                vec![MoveTo(x, 90.), LineTo(x + 12., 90.)],
+            ] {
+                let mut path = PathContent::from_operations(ops);
+                path.stroke_color = Some(color);
+                paths.push(path);
+            }
+            spans.push(label(name, x + 15., 87.55, 6.));
+        }
+        let caption = "Figure 3: Scores";
+        let panels = read(caption, &paths, &spans).unwrap();
+        assert_eq!(panels.len(), 1);
+        assert!(panels[0].text.contains(
+            "Panel: Bee | Estimated mean (6 points): 7.50 | Legend: Results | Panels: 1"
+        ));
+        assert!(panels[0].text.contains("A: 5.00, 10.00, 15.00"));
+        spans.pop();
+        assert!(read(caption, &paths, &spans).is_none());
+    }
     #[test]
     fn linear_scale_rejects_logarithmic_reversed_and_missing_ticks() {
         assert_eq!(
