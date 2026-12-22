@@ -5,6 +5,9 @@ conditional on the checks below. The current app still runs its existing code.
 See the [paired study](../specs/021-verified-evidence/architecture-review.md)
 for the decision evidence and ceilings on reusing saved answers.
 
+The [interactive QA proposal in Vietnamese](qa-pipeline.vi.md) applies this
+decision to v0.3.0 traces and proposes controlled latency and quality checks.
+
 ## Decision
 
 Keep a modular Rust application and one request coordinator. Each question part
