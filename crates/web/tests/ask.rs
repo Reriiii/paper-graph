@@ -134,6 +134,46 @@ async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes(
 }
 
 #[tokio::test]
+async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> TestResult {
+    use domain::settings::{ChatModel, NVIDIA_CHAT, NVIDIA_SUPER};
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_error(llm::traits::ModelError::Timeout)
+                .with_error(llm::traits::ModelError::Timeout)
+                .with_json(json!({"ok":true}))
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let output=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"model":"auto","retrieval":{"embedding":"auto","reranker":"auto","passages":5}})).await?;
+    assert!(
+        matches!(
+            output.last(),
+            Some(AnswerEvent::Completed {
+                outcome: Outcome::Answered,
+                ..
+            })
+        ),
+        "{output:?}"
+    );
+    let calls = app.stub_model.requests();
+    let groq = ChatModel::Groq.id();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|c| c.request.context.model.as_str())
+            .collect::<Vec<_>>(),
+        [NVIDIA_CHAT, NVIDIA_SUPER, groq, groq, groq]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
     use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;
@@ -149,10 +189,8 @@ async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
         .build()?;
     let (topic, paper) = seed(&app).await?;
     let page = app.get(&format!("/topics/{topic}/ask")).await?;
-    assert!(page.text()?.contains(NVIDIA_SUPER) && page.text()?.contains(NVIDIA_CHAT));
-    for control in ["Check models", "Reviewer", "Synthesis"] {
-        assert!(page.text()?.contains(control));
-    }
+    assert!(page.text()?.contains("Retrieval settings") && page.text()?.contains("Reader model"));
+    assert!(!page.text()?.contains("Check models"));
     assert!(app.stub_model.requests().is_empty());
     let request = |model| {
         json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
@@ -216,7 +254,7 @@ async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
     assert_eq!(logs[1].retrieval, app.state.settings.chat_retrieval());
     assert_eq!(
         logs[0].retrieval.and_then(|c| c.reviewer),
-        Some(domain::settings::NvidiaModel::Ultra)
+        Some(domain::settings::ChatModel::Ultra)
     );
     assert_eq!(
         logs.iter().map(|a| a.model.as_str()).collect::<Vec<_>>(),
