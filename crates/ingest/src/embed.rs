@@ -119,7 +119,11 @@ async fn embed_paper_in_index(
                 | ModelError::Unavailable { .. }
                 | ModelError::UnknownModel { .. },
             ) => return Err(StageError::EmbeddingUnavailable),
-            Err(ModelError::InvalidResponse { .. }) => return Err(StageError::InvalidEmbeddings),
+            Err(
+                ModelError::InvalidResponse { .. }
+                | ModelError::InvalidOutput { .. }
+                | ModelError::OutputLimit { .. },
+            ) => return Err(StageError::InvalidEmbeddings),
             Err(ModelError::RateLimited { .. } | ModelError::Timeout | ModelError::Cancelled) => {
                 return Err(StageError::Processing);
             }

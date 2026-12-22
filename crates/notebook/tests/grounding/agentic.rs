@@ -70,6 +70,29 @@ fn options() -> AgentOptions {
 }
 
 #[tokio::test]
+async fn malformed_review_does_not_start_another_generation() -> Result<(), Box<dyn Error>> {
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"106","ids":[1]}))
+            .with_json(json!({"unexpected":true})),
+    );
+    let (service, corpus, _) = setup(reader.clone()).await?;
+    let (tx, _rx) = mpsc::channel(10);
+    let result = service
+        .run_agentic(
+            corpus.topic,
+            "How many Cedar templates?".into(),
+            vec![corpus.paper_ids["origin.md"]],
+            options(),
+            &tx,
+        )
+        .await;
+    assert!(result.is_err());
+    assert_eq!(reader.requests().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_agent_repairs_searches_calculates_and_reviews() -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(
         StubLanguageModel::new()

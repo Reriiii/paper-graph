@@ -9,8 +9,7 @@ use domain::{
     ids::{PaperId, TopicId},
 };
 use llm::traits::{
-    CallContext, GenerationRequest, InputMessage, JsonSchema, LanguageModel, ModelError,
-    generate_typed,
+    CallContext, GenerationRequest, InputMessage, JsonSchema, LanguageModel, generate_typed,
 };
 use search::hybrid::{RetrievalConfig, Retriever};
 use serde::Deserialize;
@@ -340,15 +339,9 @@ impl AskService {
                     .await;
             }
             progress("read");
-            let step = match generate_typed::<Decision>(reader, req, schema(false)).await {
-                Ok(response) => response.value,
-                Err(ModelError::InvalidResponse { .. }) => {
-                    return self
-                        .resolve_stall(topic, question, &visible, options, progress)
-                        .await;
-                }
-                Err(error) => return Err(error.into()),
-            };
+            let step = generate_typed::<Decision>(reader, req, schema(false))
+                .await?
+                .value;
             let state = (
                 visible.iter().map(|s| s.id).collect::<Vec<_>>(),
                 seen.len(),
@@ -446,15 +439,9 @@ impl AskService {
                 }
                 items.remove(index);
             };
-            let verdict = match generate_typed::<Verdict>(reviewer, review, schema(true)).await {
-                Ok(response) => response.value,
-                Err(ModelError::InvalidResponse { .. }) => {
-                    return self
-                        .resolve_stall(topic, question, &visible, options, progress)
-                        .await;
-                }
-                Err(error) => return Err(error.into()),
-            };
+            let verdict = generate_typed::<Verdict>(reviewer, review, schema(true))
+                .await?
+                .value;
             match verdict.verdict {
                 Review::Publish if !proposal.proof.is_empty() => {
                     progress("approved");

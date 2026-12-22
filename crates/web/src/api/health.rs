@@ -186,7 +186,11 @@ pub(crate) mod probes {
         let result = tokio::time::timeout(Duration::from_secs(12), run(app, id)).await;
         let status = match result.unwrap_or(Err(ModelError::Timeout)) {
             Ok(true) => "Active",
-            Ok(false) | Err(ModelError::InvalidResponse { .. }) => "Invalid response",
+            Ok(false)
+            | Err(ModelError::InvalidResponse { .. } | ModelError::InvalidOutput { .. }) => {
+                "Invalid response"
+            }
+            Err(ModelError::OutputLimit { .. }) => "Output limit reached",
             Err(ModelError::MissingApiKey) if id.starts_with("kaggle/") => "Not connected",
             Err(ModelError::MissingApiKey) => "Key missing",
             Err(ModelError::Unauthorized) => "Access denied",

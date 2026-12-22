@@ -384,26 +384,26 @@ fn chat_body(model: &str, operation: UsageOperation, messages: Vec<Value>) -> Va
 }
 
 fn decode_chat(bytes: &[u8], model: &str) -> Result<(String, Usage), ModelError> {
-    #[derive(Deserialize)]
-    struct Response {
-        choices: Vec<Choice>,
-        usage: Counts,
+    let mut response: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let usage = response
+        .get("usage")
+        .and_then(|value| Counts::deserialize(value).ok())
+        .map(|counts| counts.usage(model));
+    // A truncated reasoning response can have null content.
+    let choice = &response["choices"][0];
+    if choice["finish_reason"] == "length" {
+        return Err(ModelError::OutputLimit { usage });
     }
-    #[derive(Deserialize)]
-    struct Choice {
-        message: Message,
-        finish_reason: String,
+    let usage = usage.ok_or_else(invalid)?;
+    if choice["finish_reason"] == "stop"
+        && let Some(Value::String(content)) = response
+            .pointer_mut("/choices/0/message/content")
+            .map(Value::take)
+        && !content.trim().is_empty()
+    {
+        return Ok((content, usage));
     }
-    #[derive(Deserialize)]
-    struct Message {
-        content: String,
-    }
-    let r: Response = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-    let choice = r.choices.into_iter().next().ok_or_else(invalid)?;
-    if choice.finish_reason != "stop" || choice.message.content.trim().is_empty() {
-        return Err(invalid());
-    }
-    Ok((choice.message.content, r.usage.usage(model)))
+    Err(ModelError::InvalidOutput { usage })
 }
 
 impl LanguageModel for Nvidia {
@@ -431,7 +431,9 @@ impl LanguageModel for Nvidia {
         Box::pin(async move {
             let (s, usage) = self.complete(request, Some(schema)).await?;
             Ok(JsonResponse {
-                value: serde_json::from_str(&s).map_err(|_| invalid())?,
+                value: serde_json::from_str(&s).map_err(|_| ModelError::InvalidOutput {
+                    usage: usage.clone(),
+                })?,
                 usage,
             })
         })
@@ -561,7 +563,15 @@ mod tests {
             "result"
         );
         r["choices"][0]["finish_reason"] = json!("length");
-        assert!(decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT).is_err());
+        r["choices"][0]["message"]["content"] = Value::Null;
+        let error = decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT).unwrap_err();
+        assert!(error.to_string().contains("output limit"));
+        assert_eq!(error.usage().map(|u| u.output_tokens), Some(2));
+        r["choices"][0]["finish_reason"] = json!("stop");
+        assert!(matches!(
+            decode_chat(r.to_string().as_bytes(), NVIDIA_CHAT),
+            Err(ModelError::InvalidOutput { .. })
+        ));
         Ok(())
     }
     #[tokio::test]
