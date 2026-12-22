@@ -5,8 +5,61 @@ use serde_json::{Value, json};
 use support::{TestApp, TestResult};
 
 #[tokio::test]
+async fn live_checks_use_synthetic_requests_and_isolate_failures() -> TestResult {
+    use domain::settings::{
+        BGE_M3, COHERE_RERANK, ModelProvider, NVIDIA_CHAT, NVIDIA_EMBED, NVIDIA_RERANK,
+        NVIDIA_SUPER,
+    };
+    use llm::{stub::StubLanguageModel, traits::ModelError};
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"ok":true}))
+                .with_error(ModelError::RateLimited { retry_after: None }),
+        )
+        .build()?;
+    let checks = app
+        .post_json("/api/check_chat_models", &json!({}))
+        .await?
+        .json::<Vec<Value>>()?;
+    assert_eq!(checks.len(), 6);
+    for (id, expected) in [
+        (NVIDIA_SUPER, "Active"),
+        (NVIDIA_CHAT, "Rate limited"),
+        (NVIDIA_EMBED, "Active"),
+        (BGE_M3, "Active"),
+        (NVIDIA_RERANK, "Unavailable"),
+        (COHERE_RERANK, "Key missing"),
+    ] {
+        let result = checks
+            .iter()
+            .find(|item| item["id"] == id)
+            .ok_or("missing result")?;
+        assert_eq!(result["status"], expected);
+        assert!(result["elapsed_ms"].is_u64());
+    }
+    let calls = app.stub_model.requests();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.request.context.topic_id.is_none()
+                && call.request.input == [llm::traits::InputMessage::User("Health check".into())])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn validates_persists_and_reports_public_settings() -> TestResult {
     let app = TestApp::builder().openai_key_configured(false).build()?;
+    assert!(
+        !app.post_json("/api/check_chat_models", &json!({}))
+            .await?
+            .status
+            .is_success()
+    );
+    assert!(app.stub_model.requests().is_empty());
     let before = app
         .post_json("/api/get_settings", &json!({}))
         .await?

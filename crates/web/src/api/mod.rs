@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod graph;
+pub mod health;
 pub mod library;
 pub mod notes;
 pub mod search;
