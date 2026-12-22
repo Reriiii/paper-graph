@@ -22,6 +22,8 @@ See research.md, data-model.md, contracts/chat.md, quickstart.md and evaluation.
 
 crates/notebook/src/agent.rs and agent/{table,panels,evidence}.rs, crates/notebook/tests/grounding/agentic.rs and fixtures/grounding/agentic. Test the web integration through Playwright CLI.
 
+An additional UI smoke test exposed ambiguous table ownership. In crates/extract/src/pdf/layout/banded.rs check the immediate area below the ruled grid for another table caption. Reject ambiguous structured rows in the isolated worker, retaining original text. Use synthetic geometry for the regression. The four frozen runs remain on the original build and are never reused for scoring a fix.
+
 ## Complexity Tracking
 
 No exceptions.
