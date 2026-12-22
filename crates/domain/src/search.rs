@@ -32,4 +32,7 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
     /// Hybrid search could not use vectors or the configured reranker.
     pub degraded: bool,
+    /// No exact keyword match was found, so some terms or accents were relaxed.
+    #[serde(default)]
+    pub relaxed: bool,
 }

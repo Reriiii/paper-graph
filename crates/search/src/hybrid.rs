@@ -1362,7 +1362,7 @@ fn passage_relevant(
             .is_some_and(|cosine| f64::from(cosine) >= threshold.max(0.36))
 }
 
-fn match_expression(query: &str) -> String {
+pub(crate) fn match_expression(query: &str) -> String {
     terms(query)
         .filter(|s| !STOP.iter().any(|w| s.eq_ignore_ascii_case(w)))
         .take(32)

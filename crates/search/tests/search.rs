@@ -238,6 +238,51 @@ async fn keyword_fixture() -> TestResult<Db> {
 }
 
 #[tokio::test]
+async fn keyword_recovery_keeps_scope_and_quoted_phrases() -> TestResult {
+    let db = keyword_fixture().await?;
+    db.call(|conn| {
+        conn.execute(
+            "UPDATE passage SET text = 'Hieu suat 82%, tam dong' WHERE id IN (1, 4)",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let search = SearchService::new(db, RetrievalConfig::default(), None);
+    let filter = SearchFilter {
+        paper_ids: Some(vec![PaperId::new(1)]),
+        ..SearchFilter::default()
+    };
+    for query in ["hiệu suất", "tấm đồng", "What is the value for 82 percent?"] {
+        let result = search
+            .search(TOPIC, query, SearchMode::Keyword, &filter, 5)
+            .await?;
+        assert!(result.relaxed, "{query}");
+        let [hit] = result.hits.as_slice() else {
+            return Err(format!("{result:?}").into());
+        };
+        assert_eq!(hit.paper_id, PaperId::new(1));
+        assert!(hit.snippet.contains("Hieu suat"));
+        assert!(!hit.highlights.is_empty());
+    }
+    for query in [
+        "\"what is the value for 82 percent?\"",
+        "vector?",
+        "82 missing",
+    ] {
+        let result = search
+            .search(TOPIC, query, SearchMode::Keyword, &filter, 5)
+            .await?;
+        assert!(result.hits.is_empty() && !result.relaxed);
+    }
+    let exact = search
+        .search(TOPIC, "82", SearchMode::Keyword, &filter, 5)
+        .await?;
+    assert!(!exact.relaxed && exact.hits.len() == 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn keyword_search_runs_without_embedder_and_highlights_literal_phrases() -> TestResult {
     let search = SearchService::new(keyword_fixture().await?, RetrievalConfig::default(), None);
     let response = search
