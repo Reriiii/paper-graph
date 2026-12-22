@@ -149,7 +149,17 @@ impl AskService {
             "evidence":visible.iter().map(|s|s.data()).collect::<Vec<_>>()});
         let name = self.settings.models.answer();
         let reader = self.model.as_ref();
-        let req = request(topic, name, &format!("{SYNTHESIZE}\n{COMPARISONS}"), &data);
+        let synthesis = self
+            .settings
+            .chat_retrieval()
+            .and_then(|c| c.synthesis)
+            .map_or(name, |model| model.id());
+        let req = request(
+            topic,
+            synthesis,
+            &format!("{SYNTHESIZE}\n{COMPARISONS}"),
+            &data,
+        );
         if !reader.fits_prompt(&req).await {
             return Err(failed("Synthesis context cannot fit the evidence."));
         }
@@ -248,7 +258,8 @@ impl AskService {
         let mut progress = |name| {
             (options.progress)(name);
             on_stage(match name {
-                "read" | "synthesize" => AnswerStage::Reading,
+                "read" => AnswerStage::Reading,
+                "synthesize" => AnswerStage::Synthesizing,
                 "open" => AnswerStage::Opening,
                 "grep" => AnswerStage::SearchingMore,
                 "calculate" => AnswerStage::Calculating,

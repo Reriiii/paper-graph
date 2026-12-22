@@ -160,6 +160,7 @@ async fn grounding_agent_rejects_unrelated_answer_before_abstention() -> Result<
 
 #[tokio::test]
 async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<dyn Error>> {
+    use domain::settings::{ModelProvider, NvidiaModel};
     let mut script = StubLanguageModel::new();
     for term in ["missing table", "unseen row", "unknown heading"] {
         script = script.with_json(json!({"action":"grep","value":term,"ids":[]}));
@@ -169,7 +170,13 @@ async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<
             .with_json(json!({"answer":"106","ids":[1]}))
             .with_json(json!({"supported":true})),
     );
-    let (service, corpus, _) = setup(reader).await?;
+    let (mut service, corpus, _) = setup(reader.clone()).await?;
+    let settings = Arc::make_mut(&mut service.settings);
+    settings.models.provider = ModelProvider::Nvidia;
+    settings.models.nvidia_model = NvidiaModel::Ultra;
+    let mut choice = settings.chat_retrieval().ok_or("missing chat settings")?;
+    choice.synthesis = Some(NvidiaModel::Super);
+    settings.retrieval.chat = Some(choice);
     let (tx, mut rx) = mpsc::channel(10);
     service
         .run_agentic(
@@ -182,6 +189,15 @@ async fn changing_empty_searches_trigger_reviewed_synthesis() -> Result<(), Box<
         .await?;
     assert!(matches!(rx.try_recv()?, AnswerEvent::Started { .. }));
     assert!(matches!(rx.try_recv()?,AnswerEvent::Delta{text} if text=="106 [S1]"));
+    let calls = reader.requests();
+    assert_eq!(
+        calls[calls.len() - 2].request.context.model,
+        NvidiaModel::Super.id()
+    );
+    assert_eq!(
+        calls[calls.len() - 1].request.context.model,
+        NvidiaModel::Ultra.id()
+    );
     Ok(())
 }
 

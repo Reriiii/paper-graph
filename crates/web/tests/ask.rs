@@ -134,7 +134,7 @@ async fn chat_index_requires_explicit_ready_sources_and_preserves_other_indexes(
 }
 
 #[tokio::test]
-async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
+async fn nvidia_reader_and_reviewer_are_scoped_to_one_turn() -> TestResult {
     use domain::settings::{NVIDIA_CHAT, NVIDIA_SUPER};
     let _router = CHAT_RENDER.read().await;
     let mut stub = StubLanguageModel::new();
@@ -162,7 +162,8 @@ async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
         }]
     ));
     let mut custom = request(NVIDIA_SUPER);
-    custom["retrieval"] = json!({"embedding":"nvidia","reranker":"off","passages":5});
+    custom["retrieval"] =
+        json!({"embedding":"nvidia","reranker":"off","passages":5,"reviewer":"ultra"});
     let first = events(&app, custom).await?;
     let Some(AnswerEvent::Started {
         conversation_id, ..
@@ -189,7 +190,7 @@ async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
             .iter()
             .map(|c| c.request.context.model.as_str())
             .collect::<Vec<_>>(),
-        [NVIDIA_SUPER, NVIDIA_SUPER, NVIDIA_CHAT, NVIDIA_CHAT]
+        [NVIDIA_SUPER, NVIDIA_CHAT, NVIDIA_CHAT, NVIDIA_CHAT]
     );
     assert_eq!(app.state.settings.models.answer(), NVIDIA_CHAT);
     let saved = app
@@ -209,6 +210,10 @@ async fn nvidia_selection_is_scoped_to_one_turn_and_both_roles() -> TestResult {
         Some(domain::settings::ChatReranker::Off)
     );
     assert_eq!(logs[1].retrieval, app.state.settings.chat_retrieval());
+    assert_eq!(
+        logs[0].retrieval.and_then(|c| c.reviewer),
+        Some(domain::settings::NvidiaModel::Ultra)
+    );
     assert_eq!(
         logs.iter().map(|a| a.model.as_str()).collect::<Vec<_>>(),
         [NVIDIA_SUPER, NVIDIA_CHAT]

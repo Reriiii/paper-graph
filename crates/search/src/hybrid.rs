@@ -1738,6 +1738,8 @@ mod tests {
             (ChatReranker::Off, None),
         ] {
             settings.retrieval.chat = Some(ChatRetrieval {
+                reviewer: None,
+                synthesis: None,
                 embedding: ChatEmbedding::Bge,
                 reranker,
                 passages: 5,

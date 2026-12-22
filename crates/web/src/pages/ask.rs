@@ -1297,6 +1297,7 @@ fn stage_label(stage: AnswerStage) -> String {
         AnswerStage::Matched(count) => return format!("Found {count} passages"),
         AnswerStage::SearchingMore => "Searching for more evidence",
         AnswerStage::Reading => "Reading passages",
+        AnswerStage::Synthesizing => "Synthesizing evidence",
         AnswerStage::Opening => "Opening related excerpts",
         AnswerStage::Degraded => "Continuing with limited retrieval",
         AnswerStage::Calculating => "Checking a calculation",

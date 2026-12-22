@@ -308,6 +308,8 @@ pub enum AnswerStage {
     Degraded,
     /// Reading the retrieved evidence.
     Reading,
+    /// A stalled reader requested synthesis from the available evidence.
+    Synthesizing,
     /// Checking a candidate against the evidence.
     Reviewing,
 }

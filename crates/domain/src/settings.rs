@@ -124,6 +124,8 @@ impl Settings {
                 ChatReranker::Nvidia
             },
             passages: self.retrieval.passages_per_answer,
+            reviewer: None,
+            synthesis: None,
         }))
     }
 
@@ -328,7 +330,7 @@ pub enum ModelProvider {
     LlamaCpp,
 }
 
-/// Shared by answer generation, review and utility calls.
+/// NVIDIA model choice for generation, review or synthesis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NvidiaModel {
@@ -559,6 +561,11 @@ impl ChatReranker {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ChatRetrieval {
+    /// Unset roles follow the selected reader, including on older turns.
+    #[serde(default)]
+    pub reviewer: Option<NvidiaModel>,
+    #[serde(default)]
+    pub synthesis: Option<NvidiaModel>,
     pub embedding: ChatEmbedding,
     pub reranker: ChatReranker,
     pub passages: i64,

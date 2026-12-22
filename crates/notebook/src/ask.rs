@@ -568,7 +568,12 @@ impl AskService {
         if interactive {
             agent = Some(crate::agent::AgentOptions {
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(300),
-                reviewer: None,
+                reviewer: self
+                    .settings
+                    .retrieval
+                    .chat
+                    .and_then(|c| c.reviewer)
+                    .map(|model| (self.model.clone(), model.id().to_owned())),
                 progress: |_| {},
             });
         }
