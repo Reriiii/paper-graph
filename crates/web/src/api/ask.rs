@@ -80,7 +80,14 @@ json_server! {
             let config = ingest::embed::EmbedConfig { model: embedding.id().into() };
             for &id in &ids {
                 ingest::embed::embed_paper_local(app.embedder.as_ref(), &passages, id, &config)
-                    .await.map_err(|error| AppError::validation("embedding", error.user_message()))?;
+                    .await.map_err(|error| {
+                        let message = match error {
+                            ingest::pipeline::StageError::EmbeddingUnavailable =>
+                                "Embedding unavailable. Check provider status and credentials, then retry. Completed batches are saved.".into(),
+                            _ => error.user_message(),
+                        };
+                        AppError::validation("embedding", message)
+                    })?;
             }
         }
         Ok(passages.missing_model_count(topic_id, &ids, embedding.id()).await?)

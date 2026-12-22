@@ -36,6 +36,26 @@ fn unavailable() -> ModelError {
         reason: "NVIDIA request failed".into(),
     }
 }
+// The catalog can return HTTP 400 for an unavailable deployment. Never log its body.
+fn deployment_status(bytes: &[u8]) -> Option<&'static str> {
+    let body: Value = serde_json::from_slice(bytes).ok()?;
+    let detail = body.get("detail")?.as_str()?;
+    if !detail.starts_with("Function id ") || !detail.contains("function cannot be invoked") {
+        return None;
+    }
+    [
+        "DEGRADED",
+        "INACTIVE",
+        "DISABLED",
+        "ERROR",
+        "DEPLOYING",
+        "DELETED",
+    ]
+    .into_iter()
+    .find(|state| detail.contains(state))
+    .or(Some("unavailable"))
+}
+
 fn transport(e: reqwest::Error) -> ModelError {
     if e.is_timeout() {
         ModelError::Timeout
@@ -119,6 +139,15 @@ impl Nvidia {
                 }
                 429 => return Err(ModelError::RateLimited { retry_after }),
                 _ => {
+                    if status == 400
+                        && let Ok(Some(chunk)) = r.chunk().await
+                        && let Some(deployment) = deployment_status(&chunk)
+                    {
+                        tracing::warn!(status, deployment, url, "NVIDIA deployment unavailable");
+                        return Err(ModelError::Unavailable {
+                            reason: "NVIDIA deployment unavailable. Retry later.".into(),
+                        });
+                    }
                     tracing::warn!(status, "NVIDIA request rejected");
                     return Err(unavailable());
                 }
@@ -363,6 +392,17 @@ impl Embedder for Nvidia {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reports_only_known_deployment_states() {
+        assert_eq!(
+            deployment_status(
+                br#"{"detail":"Function id 'private': DEGRADED function cannot be invoked"}"#
+            ),
+            Some("DEGRADED")
+        );
+        assert_eq!(deployment_status(br#"{"detail":"invalid input"}"#), None);
+    }
+
     #[test]
     fn lower_reasoning_effort_only_for_super_answers() {
         let body = |model, op| chat_body(model, op, vec![]);
