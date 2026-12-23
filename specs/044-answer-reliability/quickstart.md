@@ -4,6 +4,7 @@ Run `cargo xtask fixtures`, `cargo test --locked -p notebook --test grounding`, 
 
 ## Offline cases
 
+- `cargo test -p notebook --test grounding review_keeps_split_evidence` checks binary answers in English and Vietnamese, split numeric grids, reviewer IDs and saved citation boundaries.
 - `cargo test -p notebook --lib review_compares` checks peer expansion for two sources with the same caption number. The incomplete answer must be declined.
 - `cargo test -p notebook --lib scoped_means` rejects duplicate chart labels, inconsistent legends and incomplete sets.
 - `cargo test -p notebook --test grounding explicit_metric` checks the named column, signed values, conflicting units and ambiguous rows.

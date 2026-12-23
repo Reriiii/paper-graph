@@ -18,6 +18,6 @@
 - [x] T009 [US1] Reject ambiguous caption placement in crates/extract/src/pdf/layout/banded.rs and check the reprocessed document separately.
 
 - [x] T010 [US2] Reject one-sided answers to explicit selected-paper comparisons in crates/notebook/src/agent/table.rs.
-- [ ] T011 [US1] Preserve context across excerpt cuts during review and check saved citations in a diagnostic replay.
+- [x] T011 [US1] Preserve context across excerpt cuts during review and check saved citations in a diagnostic replay.
 
 T002 precedes implementation. US2 depends on US1. Run US3 after implementation.

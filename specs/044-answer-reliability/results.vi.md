@@ -37,3 +37,21 @@ Bản f54227f bỏ các hàng tổng hợp khi có hai chú thích khả dĩ nga
 Playwright CLI phát lại 12 câu hồi quy 043 với Auto trên bản sao chỉ mục cũ, mỗi câu mở hội thoại mới. Lần đầu có hai từ chối ngoài dự kiến vì một nhãn ngoài nhóm teacher xuất hiện ba lần. Chuyển kiểm tra trùng tên về phạm vi xếp hạng và thêm ca hồi quy cho cả tên trùng trong nhóm lẫn ngoài nhóm. Lần cuối 8 câu trả lời, 4 từ chối và 37 đoạn trích đều khớp bản 043 về nội dung và nguồn. Activity ghi nhận 1–4 ms mỗi lượt, tất cả xử lý cục bộ. Không tái nhập bộ 043 nên kết quả này chỉ kiểm tra phần hỏi đáp trên chỉ mục sẵn có.
 
 Bản sau sửa qua cargo xtask check với 777 lượt test đạt và 9 lượt đánh dấu bỏ qua. Bao gồm kiểm tra định dạng, Clippy, workspace, SSR và WASM. cargo leptos build với OCR thành công. Không thêm thư viện hoặc migration.
+
+## Rà soát trước 045
+
+Hai lỗi có thể tái hiện bằng dữ liệu tổng hợp. Trước 5d2aadd, câu “Compare these papers” có thể qua kiểm tra dù chỉ dẫn một bài. Trước d4a2500, câu trả lời có hoặc không có thể chỉ dẫn đoạn đối chứng khi kết luận nằm sau điểm cắt 300 ký tự. Tương tự, bảng dạng văn bản có thể mất các đối thủ ở phần trước.
+
+Đã kiểm tra các cách hỏi so sánh tiếng Anh và tiếng Việt, kiểm tra danh sách ID gửi cho Reviewer và đối chiếu đoạn trích trả về. Việc bổ sung ngữ cảnh chỉ diễn ra trong cùng đoạn nguồn, giữ giới hạn 10 trích dẫn và không thêm lượt gọi model. Bản d4a2500 qua cargo xtask check với 778 lượt đạt, 9 bỏ qua và cargo leptos build có OCR.
+
+### Chạy lại để chẩn đoán
+
+Playwright CLI mở hội thoại mới trên bản sao chỉ mục công khai, giữ cấu hình model ban đầu. Các ca này đã được xem trước nên không tính lại điểm của mẫu đã chốt. Hai lượt đầu có cảnh báo NVIDIA reranker DEGRADED. Cấu hình lưu trong hội thoại là BGE cho cả hai bước truy xuất.
+
+- **ffb1bd** lần đầu dừng sau 141,43 giây. Reader bắt đầu ở giây 13,11 và chạm giới hạn đầu ra trước khi gọi Reviewer. Hội thoại lưu lỗi với 0 trích dẫn.
+- **fb6b7a** trả lời Yes sau 22,28 giây. Cả 3 trích dẫn đều khớp đoạn 285 trang 9. Trích dẫn thứ ba xác nhận trực tiếp mô hình cần hỏi vẫn ổn định khi thay đổi điều kiện.
+- **ffb1bd** thử lại một lần trong hội thoại mới, trả lời DDN sau 144,84 giây. Reader bắt đầu ở giây 6,04 và Reviewer ở giây 45,49. Cả 2 trích dẫn khớp đoạn 32 trang 7, bao phủ 24 điểm số. Chú thích xác định phạm vi trung bình trên các miền kiểm thử vẫn nằm ở đoạn khác. Không thể tách riêng ảnh hưởng của bản sửa và sự biến động của model qua lượt chạy này.
+
+## Quyết định chuyển giai đoạn
+
+Đề xuất bắt đầu 045 với luồng cài đặt, kiểm tra cấu hình và thông báo lỗi có hướng xử lý. Ưu tiên cho người dùng biết bước nào gặp lỗi và cho phép chủ động thử lại khi model hết ngân sách đầu ra. Giữ kiểm tra 044 trong CI. Cần đánh giá độc lập trên mẫu rộng hơn trước khi công bố độ chính xác. Đặc biệt cần kiểm tra bảng nhiều cấp, chú thích tách khỏi bảng và hình so sánh nhiều nhóm sau khi nhập lại PDF.
