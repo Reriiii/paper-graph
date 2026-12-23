@@ -1,6 +1,7 @@
 //! Development automation for the paper-graph workspace.
 
 mod fixtures;
+mod package;
 mod perf;
 
 use std::env;
@@ -11,6 +12,7 @@ use std::process::{self, ExitCode};
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Check,
+    Package(OsString),
     Fixtures { encrypted_sample: bool },
     Perf,
     Usage,
@@ -19,6 +21,10 @@ enum Command {
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Command {
     match args.next() {
         Some(subcommand) if subcommand == "check" && args.next().is_none() => Command::Check,
+        Some(subcommand) if subcommand == "package" => match (args.next(), args.next()) {
+            (Some(dir), None) if !dir.is_empty() => Command::Package(dir),
+            _ => Command::Usage,
+        },
         Some(subcommand) if subcommand == "perf" && args.next().is_none() => Command::Perf,
         Some(subcommand) if subcommand == "fixtures" => match args.next() {
             None => Command::Fixtures {
@@ -39,6 +45,7 @@ fn main() -> ExitCode {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     match parse_args(env::args_os().skip(1)) {
         Command::Check => check(&workspace_root),
+        Command::Package(dir) => package::run(&workspace_root, Path::new(&dir)),
         Command::Perf => perf::run(&workspace_root),
         Command::Fixtures { encrypted_sample } => {
             match fixtures::generate(&workspace_root, encrypted_sample) {
@@ -51,7 +58,7 @@ fn main() -> ExitCode {
         }
         Command::Usage => {
             eprintln!(
-                "Usage: cargo xtask check\n       cargo xtask fixtures [--encrypted-sample]\n       cargo xtask perf"
+                "Usage: cargo xtask check\n       cargo xtask package <new-folder>\n       cargo xtask fixtures [--encrypted-sample]\n       cargo xtask perf"
             );
             ExitCode::from(2)
         }
@@ -179,6 +186,8 @@ mod tests {
             &["unknown"],
             &["check", "--extra"],
             &["perf", "--extra"],
+            &["package"],
+            &["package", "one", "two"],
             &["fixtures", "--extra"],
             &["fixtures", "--encrypted-sample", "--extra"],
         ];
