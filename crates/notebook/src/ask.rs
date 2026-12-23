@@ -740,6 +740,17 @@ impl AskService {
                 output.progress(AnswerStage::CheckingModels);
                 resolved.settings = select(scope.clone(), self.settings.clone()).await?;
                 resolved.check_chat_index(topic, &scope).await?;
+                if self
+                    .settings
+                    .chat_retrieval()
+                    .is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Auto)
+                    && resolved
+                        .settings
+                        .chat_retrieval()
+                        .is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Keyword)
+                {
+                    output.progress(AnswerStage::KeywordFallback);
+                }
                 output.progress(AnswerStage::Searching);
             }
             match agent {

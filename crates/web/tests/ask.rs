@@ -218,6 +218,7 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
         "{output:?}"
     );
     assert!(output.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::CheckingModels)));
+    assert!(output.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::KeywordFallback)));
     let calls = app.stub_model.requests();
     let groq = ChatModel::Groq.id();
     assert_eq!(
@@ -226,6 +227,52 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
             .map(|c| c.request.context.model.as_str())
             .collect::<Vec<_>>(),
         [NVIDIA_CHAT, NVIDIA_SUPER, groq, groq, groq]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_uses_a_prepared_alternative_when_nvidia_is_missing() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let index = json!({"topic_id":topic,"paper_ids":[paper],"embedding":"bge","prepare":true});
+    assert_eq!(
+        app.post_json("/api/chat_index", &index)
+            .await?
+            .json::<usize>()?,
+        0
+    );
+    let output = events(
+        &app,
+        json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"retrieval":{"embedding":"auto","reranker":"off","passages":5}}),
+    )
+    .await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = output.first()
+    else {
+        return Err(format!("{output:?}").into());
+    };
+    let saved = store::conversations::ConversationRepo::new(app.state.db.clone())
+        .get(*conversation_id)
+        .await?;
+    let choice = saved
+        .messages
+        .last()
+        .and_then(|m| m.activity.as_ref())
+        .and_then(|a| a.retrieval);
+    assert_eq!(
+        choice.map(|c| c.embedding),
+        Some(domain::settings::ChatEmbedding::Bge)
     );
     Ok(())
 }

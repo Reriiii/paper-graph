@@ -173,7 +173,11 @@ impl AppState {
             AuthorRepo::new(self.db.clone()),
             self.data_dir.join("extracted"),
             Default::default(),
-            self.embedder.clone(),
+            Arc::new(crate::api::health::probes::IndexEmbedder {
+                inner: self.embedder.clone(),
+                checks: self.model_checks.clone(),
+                manual: false,
+            }),
             EmbedConfig {
                 model: self
                     .settings

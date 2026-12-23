@@ -1329,6 +1329,7 @@ fn failed_question<'a>(history: &'a [MessageView], draft: &str) -> Option<&'a st
 fn stage_label(stage: AnswerStage) -> String {
     match stage {
         AnswerStage::CheckingModels => "Checking available models",
+        AnswerStage::KeywordFallback => "Auto selected keyword search. Check embedding availability or prepare an index in Chat settings.",
         AnswerStage::Searching => "Finding passages",
         AnswerStage::Matched(0) => "No initial matches",
         AnswerStage::Matched(1) => "Found 1 passage",
@@ -1417,7 +1418,7 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
             <details class="answer-activity">
                 <summary><span>"Activity · "{model}</span><span class="activity-time">{total.clone()}</span></summary>
                 {log.retrieval.map(|c| view! {
-                    <p>{format!("Requested {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
+                    <p>{format!("Retrieval · {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
                     <p>{format!("Reviewer · {} / Synthesis if needed · {}",
                         c.reviewer.map_or("Same as reader", ChatModel::label),
                         c.synthesis.map_or("Same as reader", ChatModel::label))}</p>
