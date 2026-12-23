@@ -88,6 +88,58 @@ async fn interactive(
 }
 
 #[tokio::test]
+async fn review_keeps_split_evidence_within_the_cited_passage() -> Result<(), Box<dyn Error>> {
+    let binary = format!(
+        "{}The baseline failed. In contrast, Cedar completed all the trials without a single error or timeout.\n\nUnrelated findings.",
+        "We ran the test in parallel. ".repeat(8)
+    );
+    let grid = format!(
+        "Method A 11% 12% 13% {} Cedar 21% 22% 23%",
+        "9% ".repeat(92)
+    );
+    for (source, question, value, id, missing) in [
+        (
+            binary.clone(),
+            "Did Cedar succeed?",
+            "Yes",
+            1,
+            "Cedar completed",
+        ),
+        (
+            binary,
+            "Cedar có thất bại không?",
+            "Không [S2].",
+            2,
+            "baseline failed",
+        ),
+        (grid, "Which method was best?", "Cedar", 2, "Method A"),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","ids":[id],"value":value}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (_, cites) = interactive(reader.clone(), &source, question).await?;
+        let calls = reader.requests();
+        assert_eq!(calls.len(), 2);
+        let [llm::traits::InputMessage::User(input)] = calls[1].request.input.as_slice() else {
+            return Err("missing review".into());
+        };
+        let data: serde_json::Value = serde_json::from_str(input)?;
+        let expected = if id == 1 {
+            json!([1, 2])
+        } else {
+            json!([2, 1])
+        };
+        assert_eq!(data["candidate"]["cited_ids"], expected);
+        assert_eq!(cites.len(), 2, "{question}");
+        assert!(cites[1].quote.contains(missing));
+        assert_eq!(cites[0].passage_id, cites[1].passage_id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn caption_lookup_requires_one_printed_caption() -> Result<(), Box<dyn Error>> {
     for (source, expected) in [
         ("See Figure 3 for Cedar.", Outcome::NotFound),

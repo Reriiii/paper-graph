@@ -188,6 +188,13 @@ pub(super) fn rank(query: &Column<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedA
     Some(propose(&step, &visible).ok()?.answer)
 }
 
+fn numeric_fragment(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|w| decimal(w.trim_end_matches('%')).is_some())
+        .nth(2)
+        .is_some()
+}
+
 // A printed caption can sit just above or below a compact, unstructured grid.
 // Include the actual text in review without inferring a cell-to-header mapping.
 fn linked_grid(all: &[Excerpt<'_>], key: &str) -> Option<Vec<usize>> {
@@ -209,15 +216,7 @@ fn linked_grid(all: &[Excerpt<'_>], key: &str) -> Option<Vec<usize>> {
             && s.row_id.is_none()
             && caption(s.text).is_none()
     };
-    let numeric = |s: &Excerpt<'_>| {
-        nearby(s)
-            && s.text
-                .split_whitespace()
-                .filter(|w| decimal(w.trim_end_matches('%')).is_some())
-                .take(3)
-                .count()
-                == 3
-    };
+    let numeric = |s: &Excerpt<'_>| nearby(s) && numeric_fragment(s.text);
     for s in all[..i].iter().rev().take(2).take_while(|s| numeric(s)) {
         ids.push(s.id);
     }
@@ -320,8 +319,29 @@ pub(super) fn complete<'a>(
         }
         (ids.len() <= 10).then_some(())
     };
+    let claim = proposal
+        .claim
+        .split('[')
+        .next()?
+        .trim()
+        .trim_end_matches(['.', '!']);
+    let binary = proposal.proof.len() == 1
+        && matches!(claim.to_lowercase().as_str(), "yes" | "no" | "có" | "không");
     for &id in &proposal.proof {
         let e = proof(id)?;
+        // A hard cut can separate the baseline from the result or split a grid.
+        let grid = !binary && comparative && numeric_fragment(e.text);
+        if e.row_id.is_none() && (binary || grid) {
+            let related = |s: &&Excerpt<'_>| {
+                s.row.passage_id == e.row.passage_id && (!grid || numeric_fragment(s.text))
+            };
+            let before = all[..id - 1].iter().rev().take_while(related);
+            let after = all[id..].iter().take_while(related);
+            let limit = if grid { 10 } else { 1 };
+            for part in before.take(limit).chain(after.take(limit)) {
+                include(id, part.id)?;
+            }
+        }
         // A list cut at an excerpt boundary loses the category and earlier exceptions.
         if e.row_id.is_none()
             && e.text.contains("”,")

@@ -104,6 +104,10 @@ row omitted by PDF extraction.
 In interactive NVIDIA review, each cited table is looked up within its paper.
 Explicit requests covering both papers require support from both. The reviewer
 receives the original claim and its peer evidence with source-specific markers.
+For a one-excerpt yes/no answer it also sees the adjacent excerpts in that
+passage. For a ranking over unstructured numbers it sees contiguous numeric
+fragments in the same passage. The saved citations match this expanded set.
+These checks cannot reconstruct missing column labels or a separate caption.
 See the [044 evaluation protocol](../specs/044-answer-reliability/evaluation.md).
 
 ## Decision
