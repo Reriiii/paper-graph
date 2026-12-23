@@ -38,7 +38,7 @@ impl SearchService {
         }
     }
 
-    /// Finds ranked passages in ready papers that satisfy all supplied filters.
+    /// Explicit keyword search also includes indexed papers during enrichment.
     ///
     /// # Errors
     /// Returns an error for invalid inputs, a missing topic, or a database failure.
@@ -92,7 +92,7 @@ impl SearchService {
         };
 
         let LiteralQuery { expression, words } = LiteralQuery::new(query);
-        let filter = CandidateFilter::search(topic, filter);
+        let filter = CandidateFilter::search(topic, filter, mode);
         let mut config = self.config.clone();
         // Keep the fused pool until we can remove weak vector-only matches.
         config.top_n = config.fts_k.saturating_add(config.vector_k);

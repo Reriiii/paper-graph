@@ -12,7 +12,7 @@ use std::{
 use domain::{
     enums::UsageOperation,
     ids::{PaperId, PassageId, TopicId},
-    search::SearchFilter,
+    search::{SearchFilter, SearchMode},
     settings::Settings,
 };
 use llm::traits::{CallContext, Embedder, EmbeddingRequest, check_embeddings};
@@ -718,6 +718,7 @@ pub(crate) async fn embed_query(
 }
 
 pub(crate) struct CandidateFilter {
+    early_keyword: bool,
     topic: i64,
     paper_ids: String,
     author: Option<String>,
@@ -726,13 +727,15 @@ pub(crate) struct CandidateFilter {
 }
 
 impl CandidateFilter {
-    pub(crate) fn search(topic: TopicId, filter: &SearchFilter) -> Self {
-        Self::new(
+    pub(crate) fn search(topic: TopicId, filter: &SearchFilter, mode: SearchMode) -> Self {
+        let mut result = Self::new(
             topic,
             filter.paper_ids.as_deref().unwrap_or_default(),
             filter.author.as_deref(),
             filter.year_range,
-        )
+        );
+        result.early_keyword = mode == SearchMode::Keyword;
+        result
     }
 
     fn new(
@@ -748,6 +751,7 @@ impl CandidateFilter {
             .collect::<Vec<_>>()
             .join(",");
         Self {
+            early_keyword: false,
             topic: topic.get(),
             paper_ids: format!("[{ids}]"),
             author: author.map(normalize_name).filter(|name| !name.is_empty()),
@@ -1435,12 +1439,14 @@ pub(crate) fn match_expression(query: &str) -> String {
         .join(" OR ")
 }
 
-// Both lists use exactly the same eligibility test before limiting the results.
-const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, b.year, p.page_start, p.page_end,
+// Keep scope, body and metadata constraints identical for both eligibility rules.
+macro_rules! scoped_passages {
+    () => {
+        "SELECT p.id, p.paper_id, b.title, b.year, p.page_start, p.page_end,
     p.section, p.text, p.char_start, p.char_end, p.embedding
     FROM passage p JOIN paper b ON b.id=p.paper_id
     JOIN topic_paper t ON t.paper_id=b.id
-    WHERE t.topic_id=?1 AND b.status='ready' AND p.in_references=0
+    WHERE t.topic_id=?1 AND p.in_references=0
     AND p.section IS NOT '[paper-graph original image]'
     AND (?2='[]' OR b.id IN (SELECT value FROM json_each(?2)))
     AND (?3 IS NULL OR EXISTS (
@@ -1448,7 +1454,17 @@ const CANDIDATES: &str = "SELECT p.id, p.paper_id, b.title, b.year, p.page_start
         WHERE pa.paper_id=b.id AND instr(a.normalized_name, ?3)=1
     ))
     AND (?4 IS NULL OR b.year >= ?4)
-    AND (?5 IS NULL OR b.year <= ?5)";
+    AND (?5 IS NULL OR b.year <= ?5)"
+    };
+}
+
+const CANDIDATES: &str = concat!(scoped_passages!(), " AND b.status='ready'");
+const EARLY_KEYWORD: &str = concat!(
+    scoped_passages!(),
+    " AND (b.status='ready' OR (b.status='processing' AND EXISTS (
+        SELECT 1 FROM job j WHERE j.paper_id=b.id AND j.status IN ('queued','running')
+          AND j.stage IN ('metadata','embed','references','connect'))))"
+);
 
 fn read_passage(row: &Row<'_>) -> rusqlite::Result<RetrievedPassage> {
     Ok(RetrievedPassage {
@@ -1478,8 +1494,13 @@ fn keyword_hits(
     if expression.is_empty() {
         return Ok(Vec::new());
     }
+    let candidates = if filter.early_keyword {
+        EARLY_KEYWORD
+    } else {
+        CANDIDATES
+    };
     let sql = format!(
-        "SELECT c.* FROM ({CANDIDATES}) c JOIN passage_fts ON passage_fts.rowid=c.id
+        "SELECT c.* FROM ({candidates}) c JOIN passage_fts ON passage_fts.rowid=c.id
         WHERE passage_fts MATCH ?6 ORDER BY bm25(passage_fts), c.id LIMIT ?7"
     );
     conn.prepare(&sql)?
