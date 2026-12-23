@@ -24,6 +24,8 @@ crates/notebook/src/agent.rs and agent/{table,panels,evidence}.rs, crates/notebo
 
 An additional UI smoke test exposed ambiguous table ownership. In crates/extract/src/pdf/layout/banded.rs check the immediate area below the ruled grid for another table caption. Reject ambiguous structured rows in the isolated worker, retaining original text. Use synthetic geometry for the regression. The four frozen runs remain on the original build and are never reused for scoring a fix.
 
+For the follow-up review, extend interactive proof completion before the existing audit. Only add neighbouring prose within the cited passage for a single yes/no citation and contiguous numeric fragments for rankings. Check explicit English and Vietnamese multi-source requests before expanding the proof. Use synthetic tests and report any replay separately from the frozen sample.
+
 ## Complexity Tracking
 
 No exceptions.

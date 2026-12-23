@@ -30,6 +30,7 @@ Repeated captions, truncated rows, duplicate or near-tied chart panels, unsuppor
 - FR-004 Keep unsupported open-ended questions on their existing path. Never add provider calls for a verified local result.
 - FR-005 Freeze public evaluation IDs before implementation. Report evidence quality, refusals and failures separately.
 - FR-006 A ruled table with plausible captions on both sides must not publish synthetic rows under an ambiguous caption. Preserve the original page text.
+- FR-007 Keep local context when a single binary citation or a numeric comparison is split into excerpts. Review and publish the same evidence within the ten-citation limit.
 
 ### Key Entities
 

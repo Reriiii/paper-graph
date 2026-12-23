@@ -274,13 +274,27 @@ pub(super) fn complete<'a>(
         "each paper",
         "across papers",
         "both studies",
+        "both documents",
+        "two documents",
+        "compare these papers",
+        "compare the selected papers",
+        "compare these documents",
+        "compare the selected documents",
         "hai bài",
+        "hai tài liệu",
+        "so sánh các bài",
+        "so sánh các tài liệu",
         "từng bài",
         "mỗi bài",
         "hai nghiên cứu",
     ]
     .iter()
-    .any(|phrase| requested.contains(phrase));
+    .any(|phrase| {
+        requested.match_indices(phrase).any(|(start, _)| {
+            !requested[..start].ends_with(char::is_alphanumeric)
+                && !requested[start + phrase.len()..].starts_with(char::is_alphanumeric)
+        })
+    });
     if each
         && (partial
             || all.first()?.row.paper_id == all.last()?.row.paper_id

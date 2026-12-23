@@ -617,7 +617,7 @@ mod tests {
         let mut all = excerpts(&rows);
         group_rows(&mut all);
         let visible = initial(&all, &[]);
-        let check = |value: &str, ids: Vec<usize>| {
+        let check = |question: &str, value: &str, ids: Vec<usize>| {
             let p = propose(
                 &Decision {
                     action: "answer".into(),
@@ -627,17 +627,26 @@ mod tests {
                 &visible,
             )
             .ok()?;
-            super::super::table::complete(
-                "Compare both papers",
-                p,
-                &all,
-                false,
-                &mut json!({"evidence":[]}),
-            )
+            super::super::table::complete(question, p, &all, false, &mut json!({"evidence":[]}))
         };
-        assert!(check("Cedar wins", vec![1]).is_none());
-        let result =
-            check("Cedar [S1].\nMaple [S3].", vec![1, 3]).ok_or("missing paired answer")?;
+        for question in [
+            "Compare both papers",
+            "Compare these papers",
+            "Compare the selected papers",
+            "So sánh hai tài liệu",
+        ] {
+            assert!(
+                check(question, "Cedar wins", vec![1]).is_none(),
+                "{question}"
+            );
+        }
+        let result = check(
+            "Compare both papers",
+            "Cedar [S1].\nMaple [S3].",
+            vec![1, 3],
+        )
+        .ok_or("missing paired answer")?;
+        assert!(check("Triển khai bài toán nào?", "Cedar", vec![1]).is_some());
         assert_eq!(result.proof, vec![1, 3, 2, 4]);
         assert_eq!(result.answer.text, "Cedar [S1] [S3].\n\nMaple [S2] [S4].");
         Ok(())
