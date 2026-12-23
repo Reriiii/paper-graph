@@ -28,6 +28,23 @@ Dashed lines indicate optional paths. [Table example](specs/043-verify-table-com
 
 ## Run locally
 
+### Windows x64 portable build
+
+If you have a portable folder, extract it completely, open `paper-graph.exe` and go to [Paper Graph](http://127.0.0.1:7878). Keep the console open. Press Ctrl+C to stop. The app stores papers and settings in its [data directory](docs/configuration.md#data-directory). The package includes the OCR runtime. [OCR weights](specs/018-ocr-throughput/quickstart.md) are optional and installed separately.
+
+To build the folder from source, follow the prerequisites below. Extract the [verified Windows ONNX Runtime 1.27.0 archive](specs/018-ocr-throughput/quickstart.md) into `target/` so it contains `onnxruntime-win-x64-1.27.0/lib`. With the repository tools on Windows, run
+
+```powershell
+$env:PATH = "$PWD\.codex\bin;$env:PATH"
+cargo xtask package target/PaperGraph
+```
+
+Choose a new destination for each build. Keep private `.env` files and data outside any folder you distribute.
+
+For an [offline first answer](specs/045-product-readiness/quickstart.md#first-answer-without-credentials), check the individual paper in Sources. **All sources** uses a dynamic scope and can require a model even with one ready paper.
+
+### Development
+
 Install [Rust with rustup](https://rustup.rs/) and Git. On Windows, install Visual Studio Build Tools with **Desktop development with C++**. The [toolchain file](rust-toolchain.toml) pins Rust and the WebAssembly target.
 
 ```sh
@@ -85,7 +102,9 @@ Hosted chat starts on **Auto**. NVIDIA has priority, followed by other configure
 
 For the retrieval pair from experiment 029, enable [Cloudflare BGE-M3 and Cohere Rerank](docs/configuration.md#cloudflare-bge-m3-and-cohere-rerank) and pin both in chat. This workspace setting sends existing passages to Cloudflare when indexing starts.
 
-Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values.
+Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values. Expand the citation count to open a passage by paper and page. During generation, **Activity** shows elapsed time since sending. A saved reply shows the time from each stage to the next event, including network and queue time.
+
+If a model fails, inspect the last stage and your draft. **Try again** sends the question once with your current settings. You can also edit the question or switch readers. If the connection drops, check for the saved reply first.
 
 ### Other providers
 
