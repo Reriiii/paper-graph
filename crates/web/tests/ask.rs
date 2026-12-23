@@ -172,6 +172,42 @@ async fn identical_review_is_reused_only_for_the_same_packet() -> TestResult {
 }
 
 #[tokio::test]
+async fn all_sources_resolves_one_ready_caption_without_freezing_scope() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(StubLanguageModel::new())
+        .build()?;
+    let (_, paper) = seed_papers(&app, ["Other", "Figure 3: Solar flare activity."]).await?;
+    let topics = TopicRepo::new(app.state.db.clone());
+    let topic = topics.create(TopicName::new("Single")?, None).await?;
+    topics.add_paper(topic, paper).await?;
+    let output = events(
+        &app,
+        json!({"topic_id":topic,"question":"What is the caption of Figure 3?",
+        "model":"auto","retrieval":{"embedding":"auto","reranker":"auto","passages":5}}),
+    )
+    .await?;
+    assert!(app.stub_model.requests().is_empty(), "{output:?}");
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = output.first()
+    else {
+        return Err("no conversation".into());
+    };
+    let saved = store::conversations::ConversationRepo::new(app.state.db.clone())
+        .get(*conversation_id)
+        .await?;
+    assert!(!saved.scope_is_fixed);
+    assert!(saved.scope_paper_ids.is_empty());
+    assert!(
+        matches!(output.last(),Some(AnswerEvent::Completed{outcome:Outcome::Answered,citations,..})
+        if citations.len()==1 && citations[0].paper_id==Some(paper))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_resolves_a_caption_before_testing_models() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()

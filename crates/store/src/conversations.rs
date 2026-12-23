@@ -141,6 +141,16 @@ fn source_identities(
 }
 
 impl SourceSnapshot {
+    /// Resolve All sources for this turn only. Never narrow a fixed selection.
+    #[must_use]
+    pub fn sole_ready_source(&self) -> Option<PaperId> {
+        if self.scope.is_empty() && self.identities.len() == 1 {
+            self.identities.keys().next().copied()
+        } else {
+            None
+        }
+    }
+
     /// Whether both selections refer to the same source in the same topic.
     #[must_use]
     pub fn same_source(&self, other: &Self, paper: PaperId) -> bool {

@@ -365,6 +365,69 @@ async fn grounding_checks_complete_sections() -> Result<(), Box<dyn Error>> {
 }
 
 #[tokio::test]
+async fn author_count_needs_an_exact_scoped_first_page_byline() -> Result<(), Box<dyn Error>> {
+    let corpus = graph_corpus().await?;
+    let paper = corpus.paper_ids["origin.md"];
+    let authors = store::authors::AuthorRepo::new(corpus.db.clone());
+    authors
+        .set_paper_authors(
+            paper,
+            &["Ada Reid".into(), "Kim Le".into(), "Jan Doe".into()],
+        )
+        .await?;
+    let model = Arc::new(StubLanguageModel::new());
+    let service = AskService {
+        db: corpus.db.clone(),
+        settings: Arc::new(Settings::default()),
+        model: model.clone(),
+        embedder: Arc::new(HashEmbedder),
+        key_configured: true,
+        image_verifier: None,
+    };
+    let line = "Ada Reid, Kim Le & Jan Doe";
+    let text = format!("Solar phenomena\n\n{line}\n\nNorth Institute");
+    PassageRepo::new(corpus.db.clone())
+        .replace_for_paper(
+            paper,
+            vec![NewPassage {
+                ordinal: 0,
+                page_start: 1,
+                page_end: 1,
+                char_start: 0,
+                char_end: text.len() as i64,
+                section: None,
+                text,
+                is_reference: false,
+            }],
+        )
+        .await?;
+    for question in [
+        "How many authors does this paper have?",
+        "Bài báo này có bao nhiêu tác giả?",
+    ] {
+        let (tx, mut rx) = mpsc::channel(16);
+        service
+            .run(corpus.topic, None, question.into(), vec![paper], None, &tx)
+            .await?;
+        let mut answer = String::new();
+        let mut proof = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed { citations, .. } => proof = citations,
+                _ => {}
+            }
+        }
+        assert_eq!(answer, "3 [S1]");
+        assert!(
+            matches!(proof.as_slice(), [citation] if citation.paper_id == Some(paper) && citation.quote == line)
+        );
+    }
+    assert!(model.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn grounding_binds_both_rates_before_subtraction() -> Result<(), Box<dyn Error>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/grounding/rates");
     let cases: EvidenceAnswerCases = toml::from_str(&fs::read_to_string(dir.join("cases.toml"))?)?;

@@ -317,6 +317,79 @@ fn retrieval_query<'a>(question: &'a str, history: &[Message]) -> Cow<'a, str> {
     Cow::Borrowed(question)
 }
 
+fn asks_author_count(question: &str) -> bool {
+    let lower = question.trim().to_lowercase();
+    let request =
+        lower
+            .split_once(" your answer should be ")
+            .map_or(lower.as_str(), |(q, format)| {
+                if matches!(
+                    format.trim_end_matches('.'),
+                    "an integer" | "a python integer" | "a number"
+                ) {
+                    q
+                } else {
+                    ""
+                }
+            });
+    let request = request.trim_end_matches(['?', '.']);
+    let request = match request.rsplit_once(". ") {
+        Some((context, request))
+            if context.contains("a paper ") && !context.contains(['?', '!']) =>
+        {
+            request
+        }
+        _ => request,
+    };
+    matches!(
+        request,
+        "how many authors"
+            | "how many authors does this paper have"
+            | "how many authors are there"
+            | "how many authors wrote this paper"
+            | "how many authors are on this paper"
+            | "tell me the number of authors of this paper"
+            | "what is the number of authors of this paper"
+            | "có bao nhiêu tác giả"
+            | "bài này có bao nhiêu tác giả"
+            | "bài báo này có bao nhiêu tác giả"
+            | "bài báo có bao nhiêu tác giả"
+            | "có bao nhiêu tác giả trong bài báo này"
+    )
+}
+
+// Require the entire printed line in publication order. A substring match could
+// count an incomplete metadata list or a reference to a different paper.
+fn matches_byline(line: &str, authors: &[String]) -> bool {
+    use store::authors::normalize_name;
+    let Some((last, others)) = authors.split_last() else {
+        return false;
+    };
+    if line.len() > 1024
+        || authors.iter().any(|a| {
+            a.contains([',', '&', ';', '@', '\n'])
+                || a.split_whitespace().count() < 2
+                || a.to_lowercase().contains("et al")
+        })
+    {
+        return false;
+    }
+    let line = normalize_name(line);
+    let prefix = normalize_name(&others.join(", "));
+    let last = normalize_name(last);
+    if others.is_empty() {
+        return line == last;
+    }
+    line.strip_prefix(&prefix)
+        .and_then(|end| end.strip_suffix(&last))
+        .is_some_and(|separator| {
+            matches!(
+                separator,
+                ", " | " & " | ", & " | " and " | ", and " | " và "
+            )
+        })
+}
+
 impl AskService {
     /// Prevent an unavailable or over-budget request before asking for an embedding.
     pub async fn check_budget(&self) -> Result<(), AppError> {
@@ -719,7 +792,7 @@ impl AskService {
             AgentPolicy::deadline,
         );
         let mut resolved = self.clone();
-        let mut local = select.is_some();
+        let mut local = false;
         let work = async {
             if interactive && ambiguous_split(question) {
                 let mut clarification = ValidatedAnswer::not_found();
@@ -727,16 +800,20 @@ impl AskService {
                 return Ok(clarification);
             }
             let query = retrieval_query(question, &history);
+            let single = snapshot.sole_ready_source();
+            let local_scope = single
+                .as_ref()
+                .map_or(scope.as_slice(), std::slice::from_ref);
             // Explicit agent evaluations exercise the requested policy alone.
             if (agent.is_none() || interactive)
                 && let Some(answer) = self
-                    .document_answer(topic, &scope, question, &query, purpose, &mut output)
+                    .document_answer(topic, local_scope, question, &query, purpose, &mut output)
                     .await?
             {
+                local = true;
                 return Ok(answer);
             }
             if let Some(select) = select {
-                local = false;
                 output.progress(AnswerStage::CheckingModels);
                 resolved.settings = select(scope.clone(), self.settings.clone()).await?;
                 resolved.check_chat_index(topic, &scope).await?;
@@ -780,7 +857,11 @@ impl AskService {
             answer = work => answer,
         };
         let activity = output.activity.take().map(|(start, steps)| AnswerActivity {
-            retrieval: resolved.settings.chat_retrieval(),
+            retrieval: if local {
+                None
+            } else {
+                resolved.settings.chat_retrieval()
+            },
             model: if local {
                 "Document evidence".into()
             } else {
@@ -872,6 +953,42 @@ impl AskService {
             self.embedder.clone(),
             RetrievalConfig::from(self.settings.as_ref()),
         );
+        if purpose.is_none()
+            && query == question
+            && asks_author_count(question)
+            && let [paper] = scope
+        {
+            let authors = store::authors::AuthorRepo::new(self.db.clone())
+                .authors_of(*paper)
+                .await?;
+            if !authors.is_empty()
+                && let Some(rows) = retriever.ordered_body(topic, scope).await?
+            {
+                for row in rows
+                    .iter()
+                    .take_while(|row| row.page_start == 1 && row.page_end == 1)
+                {
+                    if let Some(line) = row.text.lines().find(|line| matches_byline(line, &authors))
+                    {
+                        let sources = AnswerSources::new(std::slice::from_ref(row));
+                        let mut answer = sources.validate(&format!("{} [S1]", authors.len()))?;
+                        if let [citation] = answer.citations.as_mut_slice() {
+                            citation.quote = line.trim().to_owned();
+                            output.progress(AnswerStage::Calculating);
+                            output.record(&sources, AttemptReason::VerifiedEvidence, None);
+                            emit(
+                                tx,
+                                AnswerEvent::Sources {
+                                    sources: sources.previews(),
+                                },
+                            )
+                            .await?;
+                            return Ok(Some(answer));
+                        }
+                    }
+                }
+            }
+        }
         let collection = if purpose.is_none() && query == question {
             crate::collection::Plan::parse(question)
         } else {
@@ -1617,6 +1734,23 @@ pub(crate) async fn within_deadline<T>(
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+
+    #[test]
+    fn reject_partial_lists_and_qualified_counts() {
+        let names = ["Ada Reid".to_owned(), "Jan Doe".to_owned()];
+        assert!(!matches_byline("Ada Reid, Jan Doe & Ted Kim", &names));
+        assert!(!matches_byline("Ada Reid et al.", &names));
+        assert!(!matches_byline("Jan Doe & Ada Reid", &names));
+        assert!(!asks_author_count(
+            "How many authors have an affiliation in France?"
+        ));
+        assert!(!asks_author_count(
+            "How many authors does this paper have and who are they?"
+        ));
+        assert!(asks_author_count(
+            "A paper describes satellites. Tell me the number of authors of this paper. Your answer should be an integer."
+        ));
+    }
 
     #[tokio::test]
     async fn a_stalled_reader_has_a_terminal_error() {
