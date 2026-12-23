@@ -45,15 +45,7 @@ fn TopicSearch(topic_id: TopicId) -> impl IntoView {
 
     let papers = Resource::new_blocking(
         || (),
-        move |()| {
-            list_papers(
-                topic_id,
-                PaperFilter {
-                    status: Some(PaperStatus::Ready),
-                    ..Default::default()
-                },
-            )
-        },
+        move |()| list_papers(topic_id, PaperFilter::default()),
     );
     view! {
         <Suspense fallback=|| view! { <p role="status">"Loading search filters…"</p> }>
@@ -172,7 +164,15 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
     });
     let options = papers
         .into_iter()
-        .map(|paper| view! { <option value=paper.id.to_string()>{paper.title}</option> })
+        .filter(|paper| matches!(paper.status, PaperStatus::Ready | PaperStatus::Processing))
+        .map(|paper| {
+            let title = if paper.status == PaperStatus::Processing {
+                format!("{} (indexing · keyword only)", paper.title)
+            } else {
+                paper.title
+            };
+            view! { <option value=paper.id.to_string()>{title}</option> }
+        })
         .collect_view();
     view! {
         <form class="search-form" role="search" aria-label="Search paper passages" on:submit=move |event| {

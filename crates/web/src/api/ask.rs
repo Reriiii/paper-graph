@@ -79,7 +79,7 @@ json_server! {
         let passages = PassageRepo::new(app.db);
         if prepare {
             let config = ingest::embed::EmbedConfig { model: embedding.id().into() };
-            let embedder = super::health::probes::IndexEmbedder {
+            let embedder = crate::api::health::probes::IndexEmbedder {
                 inner: app.embedder, checks: app.model_checks, manual: true,
             };
             for &id in &ids {
