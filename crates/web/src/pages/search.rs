@@ -2,7 +2,7 @@
 
 use domain::{
     dto::{CharRange, PaperSummary, SearchHit},
-    enums::PaperStatus,
+    enums::{JobStage, PaperStatus},
     error::AppError,
     ids::{PaperId, PassageId, TopicId},
     search::{SearchFilter, SearchMode, SearchResponse},
@@ -45,7 +45,23 @@ fn TopicSearch(topic_id: TopicId) -> impl IntoView {
 
     let papers = Resource::new_blocking(
         || (),
-        move |()| list_papers(topic_id, PaperFilter::default()),
+        move |()| async move {
+            let mut papers = list_papers(topic_id, PaperFilter::default()).await?;
+            papers.retain(|paper| {
+                paper.status == PaperStatus::Ready
+                    || (paper.status == PaperStatus::Processing
+                        && matches!(
+                            paper.stage,
+                            Some(
+                                JobStage::Metadata
+                                    | JobStage::Embed
+                                    | JobStage::References
+                                    | JobStage::Connect
+                            )
+                        ))
+            });
+            Ok::<_, AppError>(papers)
+        },
     );
     view! {
         <Suspense fallback=|| view! { <p role="status">"Loading search filters…"</p> }>
@@ -164,7 +180,6 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
     });
     let options = papers
         .into_iter()
-        .filter(|paper| matches!(paper.status, PaperStatus::Ready | PaperStatus::Processing))
         .map(|paper| {
             let title = if paper.status == PaperStatus::Processing {
                 format!("{} (indexing · keyword only)", paper.title)
