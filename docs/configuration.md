@@ -87,13 +87,17 @@ The NVIDIA client keeps up to 32 numeric query vectors or reranking results in m
 | Embedding | NVIDIA Embed 8B, Cloudflare BGE-M3, Cloudflare BGE Large EN, Kaggle Qwen3 Embedding, then keyword search | Query for an existing index. Only explicit preparation sends missing passages |
 | Reranking | NVIDIA Rerank 8B, Cloudflare BGE, Cohere Rerank v5.0 Pro, Kaggle BGE, then off | Query and candidate passages. Configured providers may charge for reranking |
 
-Supported table comparisons can run entirely on stored passages in a single selected paper. The workspace still checks index readiness and Auto can probe providers before this step. Ordinary interactive NVIDIA chat uses up to two reads and two reviews. The last read can only propose an answer, calculate or abstain.
+With one ready paper, Chat checks stored evidence before Auto probes providers. This also works in **All sources** while only one paper is ready. A printed caption or a simple author count can be answered locally. For a count, the full author list must match a byline on page one in publication order. Check the cited line if extraction mixed names with affiliations. Ordinary interactive NVIDIA chat uses up to two reads and two reviews. The last read can only propose an answer, calculate or abstain.
 
 Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
 
+Automatic NVIDIA indexing waits up to 15 seconds per batch. After a timeout or an unavailable deployment, background indexing skips that model for 60 seconds. Explicit index preparation can retry immediately. Auto can use another complete, responsive index. If it falls back to keywords, **Activity** shows how to recover. To build a different index, select the papers, open **Retrieval → Embedding**, choose a provider and review the passage count before confirming. Preparing the index sends those passages to that provider.
+
 When a hosted chat request times out, encounters a service outage or reaches a rate limit, Auto skips that reader for the next 60 seconds. A longer rate-limit delay can extend this period up to one hour. Pinned models stay pinned. NVIDIA chat retries a transient HTTP failure at most once and skips the retry if the requested delay exceeds four seconds.
 
-On the Search page, **Keyword only** first looks for all query terms. If an unquoted search has no hits, it tries accent folding and, for questions containing a question mark, matches individual keywords. The result banner identifies these broader matches. A quoted phrase keeps the original search rules. Source text and highlights always use the stored passage.
+On the Search page, **Keyword only** can find indexed passages while metadata, vectors and graph links are still processing. Author and year filters may have incomplete data until the paper is ready. Chat and hybrid search require ready sources.
+
+Keyword search first looks for all query terms. If an unquoted search has no hits, it tries accent folding and, for questions containing a question mark, matches individual keywords. The result banner identifies these broader matches. A quoted phrase keeps the original search rules. Source text and highlights always use the stored passage.
 
 A ready index must cover every selected source. Without one, Auto uses keyword search and skips automatic reranking. A pinned reranker can still score keyword results. Choosing an embedding manually shows the missing count in that menu. **Don’t show this again** hides the cost reminder in this browser across topics and sessions when local storage is available. Preparing still requires a click. Back up the workspace before upgrading. Schema 6 copies existing named vectors to support the additional index.
 
