@@ -12,7 +12,11 @@ use domain::{
 use leptos::{ev::MouseEvent, html, prelude::*};
 
 #[component]
-pub fn CitedText(text: String, citations: Vec<CitationView>) -> impl IntoView {
+pub fn CitedText(
+    text: String,
+    citations: Vec<CitationView>,
+    #[prop(optional)] show_sources: bool,
+) -> impl IntoView {
     let reader = Reader::new();
     let mut marker_labels = BTreeMap::new();
     for citation in &citations {
@@ -20,6 +24,19 @@ pub fn CitedText(text: String, citations: Vec<CitationView>) -> impl IntoView {
             .entry(citation.marker.clone())
             .or_insert_with(|| citation_label(citation));
     }
+    let sources = (show_sources && !citations.is_empty()).then(|| {
+        let count = marker_labels.len();
+        let mut seen = std::collections::BTreeSet::new();
+        let links = citations.iter().filter(|c| seen.insert(&c.marker)).map(|c| view! {
+            <button type="button" data-marker=c.marker.clone()>{citation_label(c)}</button>
+        }).collect_view();
+        view! {
+            <details class="answer-sources">
+                <summary>{if count == 1 { "1 citation".into() } else { format!("{count} citations") }}</summary>
+                {links}
+            </details>
+        }
+    });
     #[cfg(all(target_arch = "wasm32", feature = "hydrate"))]
     let evidence = use_context::<WorkspaceEvidence>();
 
@@ -38,6 +55,7 @@ pub fn CitedText(text: String, citations: Vec<CitationView>) -> impl IntoView {
             }
         }>
             <Markdown text marker_labels/>
+            {sources}
         </div>
         <CitationReader reader/>
     }
@@ -493,7 +511,7 @@ mod tests {
 
     #[test]
     #[cfg(feature = "ssr")]
-    fn notes_and_chat_keep_citation_buttons_without_the_link_list() {
+    fn only_chat_adds_collapsible_links_for_distinct_citations() {
         let citation = CitationView {
             marker: "S4".into(),
             paper_id: Some(PaperId::new(1)),
@@ -504,13 +522,19 @@ mod tests {
         };
         let html = Owner::new().with(|| {
             view! {
-                <CitedText text="Claim [S4].".to_owned() citations=vec![citation]/>
+                <CitedText text="Claim [S4].".to_owned() citations=vec![citation.clone()]/>
             }
             .to_html()
         });
         assert!(html.contains("data-marker=\"S4\""));
         assert!(html.contains("aria-label=\"S4 · Sample paper · p. 1\">4</button>"));
-        assert!(!html.contains("citation-list"));
+        assert!(!html.contains("answer-sources"));
+        let chat = Owner::new().with(|| view! {
+            <CitedText text="Claim [S4].".to_owned() citations=vec![citation.clone(), citation] show_sources=true/>
+        }.to_html());
+        assert!(chat.contains("answer-sources"));
+        assert!(chat.contains("1 citation"));
+        assert_eq!(chat.matches("data-marker=\"S4\"").count(), 2);
     }
 
     #[test]
