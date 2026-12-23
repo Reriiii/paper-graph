@@ -75,6 +75,13 @@ pub(super) fn generate(workspace_root: &Path, encrypted_sample: bool) -> io::Res
     )?;
     let valid = valid.into_inner();
     fs::write(generated.join("valid-3pages.pdf"), &valid)?;
+    let caption = include_str!("../../fixtures/grounding/agentic/sources/caption.md").trim();
+    let caption_page = text_column(72, 720, &[caption])?;
+    write_file(
+        &generated.join("first-answer.pdf"),
+        &[PageContent::new(&caption_page)],
+        false,
+    )?;
     let (truncated, _) = valid.split_at(valid.len() / 2);
     fs::write(generated.join("truncated.pdf"), truncated)?;
 

@@ -22,6 +22,8 @@ See research.md, data-model.md, contracts/portable.md and quickstart.md.
 
 Use xtask/src for staging, crates/web/src/main.rs for packaged asset resolution and crates/web/src/pages for first use and retry. Reuse existing UI styles in crates/web/style/main.css. No changes to answer generation.
 
+For US3, render a single synthetic caption with the existing Rust fixture writer. Run the same text through the notebook caption regression and upload the generated file in the browser. This isolates the release path from external model availability.
+
 ## Complexity Tracking
 
 No new exceptions. Package the already approved ONNX Runtime DLLs required by the existing OCR build.

@@ -141,16 +141,20 @@ async fn review_keeps_split_evidence_within_the_cited_passage() -> Result<(), Bo
 
 #[tokio::test]
 async fn caption_lookup_requires_one_printed_caption() -> Result<(), Box<dyn Error>> {
+    let caption = include_str!("../../../../fixtures/grounding/agentic/sources/caption.md").trim();
     for (source, expected) in [
         ("See Figure 3 for Cedar.", Outcome::NotFound),
         ("Figure 3: Cedar.\n\nFigure 3: Maple.", Outcome::NotFound),
-        ("Figure 3: Cedar.", Outcome::Answered),
+        (caption, Outcome::Answered),
     ] {
         let reader = Arc::new(StubLanguageModel::new());
         let (outcome, citations) =
             interactive(reader.clone(), source, "What is the caption of Figure 3?").await?;
         assert_eq!(outcome, expected);
         assert_eq!(citations.len(), usize::from(expected == Outcome::Answered));
+        if let Some(citation) = citations.first() {
+            assert_eq!(citation.quote, caption);
+        }
         assert!(reader.requests().is_empty());
     }
     Ok(())
