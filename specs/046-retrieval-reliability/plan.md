@@ -1,0 +1,17 @@
+# Implementation plan for 046
+
+## Summary
+
+Move chunking ahead of metadata and enable early results only in explicit keyword search. Share short-lived NVIDIA deployment failures with Auto. Extend the existing verified document path for single-source answers before reader selection.
+
+## Technical context and structure
+
+Stable Rust 2024 workspace. crates/ingest runs durable jobs. crates/search uses existing FTS and scope filters. crates/web wires health checks, Auto and the activity view. crates/notebook validates first-page evidence. No new network destinations, tables or dependencies.
+
+## Constitution check
+
+Before research and after design, I–V pass. Rust only. Require real in-scope citation spans. Preserve parser limits and provider consent. Cover ordering, recovery, local answers and abstention offline. Reuse the queue, probe cache and validation paths.
+
+## Complexity tracking
+
+No exceptions.
