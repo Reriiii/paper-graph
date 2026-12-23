@@ -14,4 +14,6 @@ Before research and after design, I–V pass. Rust only. Require real in-scope c
 
 ## Complexity tracking
 
+The first live batch was still pending after a minute despite a subsequent degraded probe. Limit automatic NVIDIA passage batches to 15 seconds each. Treat timeouts separately from deployment failures, with the same 60 second pause. Explicit preparation retains its provider timeout.
+
 No exceptions.
