@@ -574,7 +574,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                                 AnswerEvent::Delta { text } => { preview.try_update(|value| value.push_str(&text)); }
                                 _ => {}
                             }).await.map(|_| ()),
-                            Err(error) => Err(error.to_string()),
+                            Err(_) => Err("Couldn’t confirm delivery. Check your connection to Paper Graph, then open conversation history before sending again. Your draft is still here.".into()),
                         };
                         let receipt = drafts.try_with_untracked(|state| state.receipt.clone()).flatten();
                         if let Some(receipt) = receipt && recover(receipt).await? {
@@ -713,7 +713,11 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             && question.with(|text| !text.trim().is_empty())
     };
     let retry = Memo::new(move |_| {
-        if busy.get() || awaiting_read.get() || selected.get() != active.get() {
+        if busy.get()
+            || awaiting_read.get()
+            || selected.get() != active.get()
+            || !error.with(String::is_empty)
+        {
             return None;
         }
         messages.with(|history| {
