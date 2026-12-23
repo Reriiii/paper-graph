@@ -66,8 +66,15 @@ fn TopicList(
             Some(Ok(topics)) if topics.is_empty() => view! {
                 <div class="topics-empty">
                     <span class="empty-graph" aria-hidden="true"><i></i><i></i><i></i></span>
-                    <h3>"No topics yet"</h3>
+                    <h3>"Start with your first paper"</h3>
                     <p>"Create a topic to organize your papers."</p>
+                    <ol class="first-steps">
+                        <li><strong>"Add a PDF"</strong><p>"Open your topic, add a file in Sources and wait for Ready."</p></li>
+                        <li><strong>"Search without a key"</strong><p>"Open Tools → Search and choose Keyword only."</p></li>
+                        <li><strong>"Ask and verify"</strong><p>"Check your model in "
+                            <a href="/settings">"Settings"</a>". Ask in Chat, then select a citation to see the passage."</p></li>
+                    </ol>
+                    <p>"Hosted models receive questions and excerpts. Indexing can send text from existing papers."</p>
                 </div>
             }.into_any(),
             Some(Err(error)) => view! { <p class="topics-error" role="alert">{error.to_string()}</p> }.into_any(),
@@ -390,6 +397,9 @@ mod tests {
     fn empty_list_invites_topic_creation() {
         let html = render_list(Ok(vec![]));
         assert!(html.contains("Create a topic to organize your papers."));
+        assert!(html.contains("Keyword only"));
+        assert!(html.contains("href=\"/settings\""));
+        assert!(html.contains("select a citation"));
         assert!(!html.contains("class=\"topics-card\""));
     }
 
@@ -403,6 +413,7 @@ mod tests {
             description: Some("A & B <em>as text</em>".to_owned()),
         }]));
         assert!(html.contains("href=\"/topics/12\""));
+        assert!(!html.contains("first-steps"));
         assert!(html.contains("&lt;Study&gt;"));
         assert!(html.contains("A &amp; B &lt;em&gt;as text&lt;/em&gt;"));
         assert!(html.contains("1 paper"));

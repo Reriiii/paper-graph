@@ -391,6 +391,19 @@ summary.icon-button::-webkit-details-marker { display: none; }
 }
 .topics-empty h3, .library-empty h3 { color: var(--ink); }
 .topics-empty p { margin: 0; }
+.first-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
+    gap: 1rem 2rem;
+    width: min(100%, 53rem);
+    margin-block: 1.6rem;
+    padding: 1.25rem 1rem 1.25rem 2rem;
+    border-block: 1px solid var(--border);
+    text-align: start;
+}
+.first-steps strong, .first-steps li::marker { color: var(--ink); }
+.first-steps p { margin-top: .3rem; font-size: .9rem; }
+.first-steps a { color: var(--ink); text-decoration: underline; }
 .text-action {
     display: inline-flex;
     align-items: center;
