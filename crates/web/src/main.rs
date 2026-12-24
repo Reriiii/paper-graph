@@ -280,6 +280,23 @@ mod startup {
             .await?)
     }
 
+    fn portable_site(exe: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
+        let site = exe.with_file_name("site");
+        if !site.try_exists()? {
+            return Ok(None);
+        }
+        for ext in ["css", "js", "wasm"] {
+            let file = site.join("pkg").join(format!("paper-graph.{ext}"));
+            if !file.is_file() {
+                return Err(std::io::Error::other(format!(
+                    "Missing {}. Extract the entire Paper Graph folder.",
+                    file.display()
+                )));
+            }
+        }
+        Ok(Some(site))
+    }
+
     async fn serve(data_dir: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
         let filter = EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| EnvFilter::new("info"))
@@ -291,6 +308,13 @@ mod startup {
             .with(tracing_subscriber::fmt::layer())
             .try_init()?;
 
+        let mut leptos_options = get_configuration(None)?.leptos_options;
+        if std::env::var_os("LEPTOS_SITE_ROOT").is_none()
+            && let Some(site) = portable_site(&std::env::current_exe()?)?
+        {
+            leptos_options.site_root = site.to_string_lossy().into_owned().into();
+            leptos_options.output_name = "paper-graph".into();
+        }
         let config::LoadedConfig {
             settings,
             data_dir,
@@ -348,7 +372,6 @@ mod startup {
                 (client, embedder)
             };
 
-        let mut leptos_options = get_configuration(None)?.leptos_options;
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, u16::try_from(settings.server.port)?));
         leptos_options.site_addr = address;
         let fetch = Arc::new(ReqwestFetch::new()?);
@@ -478,6 +501,21 @@ mod startup {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn portable_site_requires_all_browser_assets_next_to_executable() -> std::io::Result<()> {
+            let root = tempfile::tempdir()?;
+            let exe = root.path().join("paper-graph.exe");
+            let site = root.path().join("site");
+            assert_eq!(portable_site(&exe)?, None);
+            std::fs::create_dir_all(site.join("pkg"))?;
+            for ext in ["css", "js", "wasm"] {
+                assert!(portable_site(&exe).is_err());
+                std::fs::write(site.join(format!("pkg/paper-graph.{ext}")), "data")?;
+            }
+            assert_eq!(portable_site(&exe)?, Some(site));
+            Ok(())
+        }
 
         fn command(args: &[&str]) -> Option<Command> {
             parse(&args.iter().map(OsString::from).collect::<Vec<_>>())

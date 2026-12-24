@@ -34,24 +34,7 @@ async fn setup_source(
     let cases = toml::from_str(include_str!(
         "../../../../fixtures/grounding/agentic/cases.toml"
     ))?;
-    let chunks = source
-        .replace("\r\n", "\n")
-        .split("\n\n")
-        .enumerate()
-        .map(|(i, text)| {
-            let ordinal = i64::try_from(i)?;
-            Ok(NewPassage {
-                ordinal,
-                page_start: 1,
-                page_end: 1,
-                char_start: ordinal * 200,
-                char_end: ordinal * 200 + i64::try_from(text.chars().count())?,
-                text: text.trim().to_owned(),
-                section: None,
-                is_reference: false,
-            })
-        })
-        .collect::<Result<Vec<_>, std::num::TryFromIntError>>()?;
+    let chunks = chunks(source)?;
     PassageRepo::new(corpus.db.clone())
         .replace_for_paper(corpus.paper_ids["origin.md"], chunks)
         .await?;
@@ -105,17 +88,140 @@ async fn interactive(
 }
 
 #[tokio::test]
+async fn clipped_passage_keeps_the_answer_sentence_and_original_id() -> Result<(), Box<dyn Error>> {
+    let prefix = format!("{}.", "background ".repeat(24));
+    let fact = "The Pelican telescope weighs 450 kilograms.";
+    let source = format!("{}{}", format!("{prefix} ").repeat(14), fact);
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"450 kilograms","ids":[15]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (outcome, proof) = interactive(
+        reader.clone(),
+        &source,
+        "What is the weight of the Pelican telescope?",
+    )
+    .await?;
+    let calls = reader.requests();
+    let [llm::traits::InputMessage::User(input)] = calls[0].request.input.as_slice() else {
+        return Err("missing prompt".into());
+    };
+    let data: serde_json::Value = serde_json::from_str(input)?;
+    assert!(input.contains(fact));
+    assert_eq!(
+        data["evidence"].as_array().ok_or("missing evidence")?.len(),
+        12
+    );
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(proof.first().map(|p| p.quote.as_str()), Some(fact));
+    Ok(())
+}
+
+#[tokio::test]
+async fn dataset_provenance_requires_the_studys_own_evidence() -> Result<(), Box<dyn Error>> {
+    let prior = "Prior work proposed a benchmark derived from the Cedar4D dataset.";
+    let direct = "We used Cedar4D dataset to construct our benchmark.";
+    let question = "Which dataset is the proposed benchmark derived from?";
+    for (source, expected) in [
+        (format!("{prior}\n\n{direct}"), Outcome::Answered),
+        (prior.to_owned(), Outcome::NotFound),
+        (
+            format!("{prior}\n\nWe used Cedar4DPlus dataset instead."),
+            Outcome::NotFound,
+        ),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Cedar4D","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, proof) = interactive(reader.clone(), &source, question).await?;
+        assert_eq!(outcome, expected);
+        if expected == Outcome::Answered {
+            assert!(matches!(proof.as_slice(),[c] if c.quote == direct));
+            let calls = reader.requests();
+            assert!(format!("{:?}", calls[0].request.input).contains(direct));
+            let [InputMessage::User(input)] = calls[1].request.input.as_slice() else {
+                return Err("missing review".into());
+            };
+            let data: serde_json::Value = serde_json::from_str(input)?;
+            assert_eq!(data["candidate"]["cited_ids"], json!([2]));
+        } else {
+            assert!(proof.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_keeps_split_evidence_within_the_cited_passage() -> Result<(), Box<dyn Error>> {
+    let binary = format!(
+        "{}The baseline failed. In contrast, Cedar completed all the trials without a single error or timeout.\n\nUnrelated findings.",
+        "We ran the test in parallel. ".repeat(8)
+    );
+    let grid = format!(
+        "Method A 11% 12% 13% {} Cedar 21% 22% 23%",
+        "9% ".repeat(92)
+    );
+    for (source, question, value, id, missing) in [
+        (
+            binary.clone(),
+            "Did Cedar succeed?",
+            "Yes",
+            1,
+            "Cedar completed",
+        ),
+        (
+            binary,
+            "Cedar có thất bại không?",
+            "Không [S2].",
+            2,
+            "baseline failed",
+        ),
+        (grid, "Which method was best?", "Cedar", 2, "Method A"),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","ids":[id],"value":value}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (_, cites) = interactive(reader.clone(), &source, question).await?;
+        let calls = reader.requests();
+        assert_eq!(calls.len(), 2);
+        let [llm::traits::InputMessage::User(input)] = calls[1].request.input.as_slice() else {
+            return Err("missing review".into());
+        };
+        let data: serde_json::Value = serde_json::from_str(input)?;
+        let expected = if id == 1 {
+            json!([1, 2])
+        } else {
+            json!([2, 1])
+        };
+        assert_eq!(data["candidate"]["cited_ids"], expected);
+        assert_eq!(cites.len(), 2, "{question}");
+        assert!(cites[1].quote.contains(missing));
+        assert_eq!(cites[0].passage_id, cites[1].passage_id);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn caption_lookup_requires_one_printed_caption() -> Result<(), Box<dyn Error>> {
+    let caption = include_str!("../../../../fixtures/grounding/agentic/sources/caption.md").trim();
     for (source, expected) in [
         ("See Figure 3 for Cedar.", Outcome::NotFound),
         ("Figure 3: Cedar.\n\nFigure 3: Maple.", Outcome::NotFound),
-        ("Figure 3: Cedar.", Outcome::Answered),
+        (caption, Outcome::Answered),
     ] {
         let reader = Arc::new(StubLanguageModel::new());
         let (outcome, citations) =
             interactive(reader.clone(), source, "What is the caption of Figure 3?").await?;
         assert_eq!(outcome, expected);
         assert_eq!(citations.len(), usize::from(expected == Outcome::Answered));
+        if let Some(citation) = citations.first() {
+            assert_eq!(citation.quote, caption);
+        }
         assert!(reader.requests().is_empty());
     }
     Ok(())
@@ -190,6 +296,16 @@ async fn table_proof_checks_role_and_every_score_before_choosing() -> Result<(),
     let source = "In Table 3, we use Pine-A/8 as a teacher. Next, we benchmark Oak-B4 against all splits. Using the same model as our teacher, we see gains. C/16 teacher gives similar results.\n\nTable 3: Evaluation\nMethod: Pine-A/8 | Test ↑: 72 | Average: 70\n\nTable 3: Evaluation\nMethod: Oak-B-4 | Test ↑: 80 | Average: 76\n\nTable 3: Evaluation\nMethod: Beech-C/16 | Test ↑: 73 | Average: 69\n\nTable 3: Evaluation\nMethod: Student (Ours) | Test ↑: 92 | Average: 90";
     for (text, valid) in [
         (source.to_owned(), true),
+        (
+            format!(
+                "{source}\n\nTable 3: Evaluation\nMethod: Student (Ours) | Test ↑: 95 | Average: 91"
+            ),
+            true,
+        ),
+        (
+            format!("{source}\n\nTable 3: Evaluation\nMethod: Oak-B-4 | Test ↑: 85 | Average: 80"),
+            false,
+        ),
         (
             source.replace(
                 "similar results.",
@@ -1832,5 +1948,285 @@ async fn repeated_rejection_and_empty_synthesis_do_not_trigger_more_reviews()
     assert!(
         matches!(rx.try_recv()?, AnswerEvent::Completed {outcome:Outcome::NotFound,citations,..} if citations.is_empty())
     );
+    Ok(())
+}
+
+fn chunks(source: &str) -> Result<Vec<NewPassage>, std::num::TryFromIntError> {
+    source
+        .replace("\r\n", "\n")
+        .split("\n\n")
+        .enumerate()
+        .map(|(i, text)| {
+            let ordinal = i64::try_from(i)?;
+            Ok(NewPassage {
+                ordinal,
+                page_start: 1,
+                page_end: 1,
+                char_start: ordinal * 200,
+                char_end: ordinal * 200 + i64::try_from(text.chars().count())?,
+                text: text.trim().to_owned(),
+                section: None,
+                is_reference: false,
+            })
+        })
+        .collect::<Result<Vec<_>, std::num::TryFromIntError>>()
+}
+
+#[tokio::test]
+async fn maximum_gain_requires_every_aligned_row() -> Result<(), Box<dyn Error>> {
+    let source = "Table 8a: Trial (2 rows)\nRow: Lake | 2 runs: 0.901 | 4 runs: 0.922\n\nTable 8a: Trial (2 rows)\nRow: Hill | 2 runs: 0.799 | 4 runs: 0.853";
+    for (input, valid) in [
+        (source.to_owned(), true),
+        (source.replace("2 rows", "3 rows"), false),
+        (source.replace("Hill", "Lake"), false),
+        (source.replace("0.853", "?"), false),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &input).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let paper = corpus.paper_ids["origin.md"];
+        let mut data = chunks(&input)?;
+        for p in &mut data {
+            p.section = Some(domain::dto::TABLE_ROW_SECTION.into());
+        }
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(paper, data)
+            .await?;
+        let (tx, mut rx) = mpsc::channel(30);
+        service
+            .run(
+                corpus.topic,
+                None,
+                "What is the maximum gain from more runs across datasets?".into(),
+                vec![paper],
+                None,
+                &tx,
+            )
+            .await?;
+        let mut done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => assert_eq!(text, "0.054 [S1] [S2]"),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    assert_eq!(citations.len(), if valid { 2 } else { 0 });
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done && reader.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn chart_decrease_requires_one_verified_original_page() -> Result<(), Box<dyn Error>> {
+    let caption =
+        "Figure 2: The sum of MSE and MAE in\n\nLake’s first trial. We show all 3 rounds.";
+    for (enabled, duplicate) in [(true, false), (false, false), (true, true)] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), caption).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let paper = corpus.paper_ids["origin.md"];
+        let extra = if duplicate { caption } else { "" };
+        let mut data = chunks(
+            format!("{extra}\n\n{caption}\n\n{PAGE_SNAPSHOT_LABEL}\nfigure 2\nfigure 3")
+                .trim_start(),
+        )?;
+        data.last_mut().ok_or("no page")?.section = Some(domain::dto::IMAGE_REGION_SECTION.into());
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(paper, data)
+            .await?;
+        if enabled {
+            service.image_verifier = Some(Arc::new(FixtureImageVerifier(paper)));
+        }
+        let (tx, mut rx) = mpsc::channel(30);
+        let question = "In Lake's first trial, what is the maximum decrease of MSE+MAE between North and South across all rounds?";
+        service
+            .run(corpus.topic, None, question.into(), vec![paper], None, &tx)
+            .await?;
+        let valid = enabled && !duplicate;
+        let mut done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => assert_eq!(text, "0.43 [S1]"),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    if valid {
+                        let [c] = citations.as_slice() else {
+                            return Err("expected one page".into());
+                        };
+                        assert_eq!(c.paper_id, Some(paper));
+                        assert!(c.quote.starts_with(PAGE_SNAPSHOT_LABEL));
+                    } else {
+                        assert!(citations.is_empty());
+                    }
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done && reader.requests().is_empty());
+    }
+    Ok(())
+}
+
+const METRICS: &str = include_str!("../../../../fixtures/grounding/agentic/sources/metrics.md");
+
+#[tokio::test]
+async fn explicit_metric_ranks_only_comparable_rows() -> Result<(), Box<dyn Error>> {
+    for (source, question, expected) in [
+        (
+            METRICS.into(),
+            "In Table 2, which method has the highest accuracy?",
+            Some("Cedar"),
+        ),
+        (
+            METRICS.into(),
+            "Trong bảng 2, phương pháp nào có latency (ms) thấp nhất?",
+            Some("Ash"),
+        ),
+        (
+            METRICS.replace("83.2%", "-2%").replace("79%", "−0.50%"),
+            "Which method in Table 2 has the highest accuracy?",
+            Some("Ash"),
+        ),
+        (
+            METRICS.replace("79%", "83.2%"),
+            "Which method in Table 2 has the highest accuracy?",
+            None,
+        ),
+        (
+            METRICS.replace("79%", "99"),
+            "Which method in Table 2 has the highest accuracy?",
+            None,
+        ),
+        (
+            METRICS.replace("Ash", "Cedar"),
+            "Which method in Table 2 has the highest accuracy?",
+            None,
+        ),
+        (
+            METRICS.replace("79%", "NaN"),
+            "Which method in Table 2 has the highest accuracy?",
+            None,
+        ),
+        (
+            METRICS.replace("Ash | Accuracy", "Ash | Test Accuracy"),
+            "Which method in Table 2 has the highest accuracy?",
+            None,
+        ),
+        (
+            METRICS.replace("79%", "150%"),
+            "Which method in Table 9 has the highest accuracy?",
+            None,
+        ),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (outcome, citations) = interactive(reader.clone(), &source, question).await?;
+        assert_eq!(outcome == Outcome::Answered, expected.is_some(), "{source}");
+        if let Some(name) = expected {
+            assert_eq!(citations.len(), 2);
+            assert!(citations[0].quote.contains(name));
+        } else {
+            assert!(citations.is_empty());
+        }
+        assert!(reader.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_paper_requires_two_independent_ranks() -> Result<(), Box<dyn Error>> {
+    let chart = "Figure 2: Scores\nPanel: Cedar | Estimated mean (2 points): 83.2 | Legend: Test | Panels: 2\nA: 82, 84.4\n\nFigure 2: Scores\nPanel: Ash | Estimated mean (2 points): 79 | Legend: Test | Panels: 2\nA: 79, 79";
+    for (source, question, complete) in [
+        (
+            METRICS,
+            "In each paper, which method in Table 2 has the highest accuracy?",
+            true,
+        ),
+        (
+            METRICS,
+            "In each paper, which method in Table 2 has the highest accuracy?",
+            false,
+        ),
+        (
+            chart,
+            "Trong từng bài, ô nào trong Hình 2 có giá trị trung bình cao nhất?",
+            true,
+        ),
+        (
+            chart,
+            "In each paper, which panel in Figure 2 has the highest mean?",
+            false,
+        ),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), source).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let a = corpus.paper_ids["origin.md"];
+        let b = corpus.paper_ids["follow-up.md"];
+        let second = source.replace("79", "94").replace("Cedar", "Fir");
+        let mut rows = chunks(&second)?;
+        if source == chart {
+            let mut first = chunks(source)?;
+            for p in first.iter_mut().chain(&mut rows) {
+                p.section = Some(domain::dto::VECTOR_SERIES_SECTION.into());
+            }
+            PassageRepo::new(corpus.db.clone())
+                .replace_for_paper(a, first)
+                .await?;
+        }
+        if !complete {
+            rows.pop();
+        }
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(b, rows)
+            .await?;
+        let (tx, mut rx) = mpsc::channel(30);
+        service
+            .run(corpus.topic, None, question.into(), vec![a, b], None, &tx)
+            .await?;
+        let mut done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if complete => {
+                    assert!(text.contains("Cedar [S1] [S2]"), "{text}");
+                    assert!(text.contains("Ash [S3] [S4]"), "{text}");
+                }
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, complete);
+                    if complete {
+                        assert_eq!(citations.len(), 4);
+                        for (i, c) in citations.iter().enumerate() {
+                            let (id, body) = if i < 2 {
+                                (a, source)
+                            } else {
+                                (b, second.as_str())
+                            };
+                            assert_eq!(c.paper_id, Some(id));
+                            assert_eq!(c.marker, format!("S{}", i + 1));
+                            assert!(body.contains(&c.quote));
+                        }
+                    } else {
+                        assert!(citations.is_empty());
+                    }
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done && reader.requests().is_empty());
+    }
     Ok(())
 }

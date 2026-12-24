@@ -153,6 +153,35 @@ impl Drafts {
         }
     }
 
+    fn finish_turn(&mut self, receipt: &Receipt, answered: bool) -> bool {
+        if self.receipt.as_ref() != Some(receipt) {
+            return false;
+        }
+        self.receipt = None;
+        let new_turn = receipt.origin.is_none() && self.new_question == receipt.submitted;
+        if new_turn {
+            // Keep a failed first question with its saved thread for a manual retry.
+            if !answered {
+                self.questions
+                    .entry(receipt.conversation)
+                    .or_insert_with(|| receipt.submitted.clone());
+            }
+            if let Some(choice) = self.new_retrieval.take() {
+                self.retrieval.insert(receipt.conversation, choice);
+            }
+            self.new_scope.clear();
+            self.new_scope_mode = None;
+            self.graph_pair = None;
+        }
+        if answered || new_turn {
+            self.clear_submitted(receipt);
+            if self.selected == receipt.origin {
+                self.selected = Some(receipt.conversation);
+            }
+        }
+        self.selected == Some(receipt.conversation)
+    }
+
     fn scope_mode(&self) -> ConversationScope {
         self.new_scope_mode.unwrap_or(if self.new_scope.is_empty() {
             ConversationScope::AllReady
@@ -417,29 +446,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
         };
         let answered = matches!(outcome, Outcome::Answered | Outcome::NotFound);
         let show_saved = drafts
-            .try_update(|state| {
-                if state.receipt.as_ref() != Some(&receipt) {
-                    return false;
-                }
-                state.receipt = None;
-                if answered {
-                    let clear_new_scope =
-                        receipt.origin.is_none() && state.new_question == receipt.submitted;
-                    state.clear_submitted(&receipt);
-                    if clear_new_scope {
-                        if let Some(choice) = state.new_retrieval.take() {
-                            state.retrieval.insert(receipt.conversation, choice);
-                        }
-                        state.new_scope.clear();
-                        state.new_scope_mode = None;
-                        state.graph_pair = None;
-                    }
-                    if state.selected == receipt.origin {
-                        state.selected = Some(receipt.conversation);
-                    }
-                }
-                state.selected == Some(receipt.conversation)
-            })
+            .try_update(|state| state.finish_turn(&receipt, answered))
             .unwrap_or(false);
         if show_saved {
             thread.try_set(Some(saved));
@@ -567,7 +574,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                                 AnswerEvent::Delta { text } => { preview.try_update(|value| value.push_str(&text)); }
                                 _ => {}
                             }).await.map(|_| ()),
-                            Err(error) => Err(error.to_string()),
+                            Err(_) => Err("Couldn’t confirm delivery. Check your connection to Paper Graph, then open conversation history before sending again. Your draft is still here.".into()),
                         };
                         let receipt = drafts.try_with_untracked(|state| state.receipt.clone()).flatten();
                         if let Some(receipt) = receipt && recover(receipt).await? {
@@ -705,6 +712,18 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
             && blocked().is_none()
             && question.with(|text| !text.trim().is_empty())
     };
+    let retry = Memo::new(move |_| {
+        if busy.get()
+            || awaiting_read.get()
+            || selected.get() != active.get()
+            || !error.with(String::is_empty)
+        {
+            return None;
+        }
+        messages.with(|history| {
+            question.with(|draft| failed_question(history, draft).map(str::to_owned))
+        })
+    });
     let open = Callback::new(move |id| {
         if !busy.get_untracked() {
             action.dispatch(Command::Open(id));
@@ -823,6 +842,24 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                 </div>
             </Show>
             {move || messages.get().into_iter().map(|message| view! { <Turn topic message/> }).collect_view()}
+            {move || retry.get().map(|previous| view! {
+                <div class="ask-recovery-links">
+                    <button type="button" disabled=move || !question.with(String::is_empty) && !can_send()
+                        on:click=move |_| {
+                            if question.with_untracked(String::is_empty) {
+                                edit.run(previous.clone());
+                                if let Some(field) = question_field.get_untracked() {
+                                    let _ = field.focus();
+                                }
+                            } else if untrack(can_send) {
+                                action.dispatch(Command::Send(untrack(custom)));
+                            }
+                        }>
+                        {move || if question.with(String::is_empty) { "Edit question" } else { "Try again" }}
+                    </button>
+                    <a href="/settings">"Check models"</a>
+                </div>
+            })}
             {move || pending_turn.get().map(|text| view! { <p class="ask-question"><strong>"You"</strong>{text}</p> })}
             <Show when=move || pending_turn.with(Option::is_some)>
                 <details class="answer-activity live" open>
@@ -830,7 +867,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         <span role="status">{move || progress.get()}</span>
                         <span class="activity-time" aria-hidden="true">{move || format!("{}s", elapsed.get())}</span>
                     </summary>
-                    <ol>{move || activity_rows(steps.get())}</ol>
+                    <ol>{move || activity_rows(steps.get(), None)}</ol>
                 </details>
             </Show>
             <p class="chat-progress" role="status" hidden=move || progress.with(String::is_empty) || pending_turn.with(Option::is_some)>
@@ -1039,6 +1076,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_first_turn_retains_draft_and_model_settings_without_overwriting_edits() {
+        let id = ConversationId::new(3);
+        let receipt = Receipt {
+            origin: None,
+            submitted: "Question".into(),
+            conversation: id,
+            message: MessageId::new(7),
+        };
+        let fresh = || Drafts {
+            receipt: Some(receipt.clone()),
+            new_question: receipt.submitted.clone(),
+            new_retrieval: Some(ChatRetrieval::automatic(10)),
+            ..Drafts::default()
+        };
+        let mut drafts = fresh();
+        let mut edited = fresh();
+        edited.new_question.push('?');
+        assert!(!edited.finish_turn(&receipt, false));
+        assert_eq!(edited.question(), "Question?");
+        assert!(edited.new_retrieval.is_some());
+        assert!(drafts.finish_turn(&receipt, false));
+        assert_eq!(drafts.selected, Some(id));
+        assert_eq!(drafts.question(), receipt.submitted);
+        assert_eq!(
+            drafts.retrieval.get(&id),
+            Some(&ChatRetrieval::automatic(10))
+        );
+        assert!(drafts.new_question.is_empty());
+        assert!(!drafts.finish_turn(&receipt, false));
+    }
+
+    #[test]
+    fn retry_requires_latest_error_and_an_unchanged_or_empty_draft() {
+        let user = MessageView {
+            id: MessageId::new(3),
+            role: MessageRole::User,
+            content: "Which method?".into(),
+            outcome: None,
+            flags: vec![],
+            citations: vec![],
+            activity: None,
+        };
+        let mut history = [
+            user.clone(),
+            MessageView {
+                id: MessageId::new(4),
+                role: MessageRole::Assistant,
+                content: "Model reached its output limit.".into(),
+                outcome: Some(Outcome::Error),
+                ..user
+            },
+        ];
+        assert_eq!(failed_question(&history, ""), Some("Which method?"));
+        assert_eq!(
+            failed_question(&history, "Which method?"),
+            Some("Which method?")
+        );
+        assert_eq!(failed_question(&history, "My edit"), None);
+        for outcome in [
+            None,
+            Some(Outcome::Answered),
+            Some(Outcome::NotFound),
+            Some(Outcome::RefusedBudget),
+        ] {
+            history[1].outcome = outcome;
+            assert_eq!(failed_question(&history, ""), None);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ssr")]
+    fn saved_trace_shows_intervals_and_live_trace_shows_offsets() {
+        let steps = vec![
+            AnswerStep {
+                stage: AnswerStage::Reading,
+                elapsed_ms: 100,
+            },
+            AnswerStep {
+                stage: AnswerStage::Reviewing,
+                elapsed_ms: 300,
+            },
+        ];
+        let html = Owner::new().with(|| activity_rows(steps.clone(), Some(800)).to_html());
+        assert!(html.contains("200ms") && html.contains("500ms"));
+        let live = Owner::new().with(|| activity_rows(steps, None).to_html());
+        assert!(live.contains("+100ms") && live.contains("+300ms"));
+    }
+
+    #[test]
     fn legacy_draft_retains_exact_text_and_fixed_scope() -> serde_json::Result<()> {
         let state: Drafts = serde_json::from_value(serde_json::json!({
             "new_question": "  First line\nSecond line 🌱 ", "new_scope": [3]
@@ -1188,9 +1314,22 @@ mod tests {
     }
 }
 
+fn failed_question<'a>(history: &'a [MessageView], draft: &str) -> Option<&'a str> {
+    let [.., user, reply] = history else {
+        return None;
+    };
+    (user.role == MessageRole::User
+        && reply.role == MessageRole::Assistant
+        && reply.outcome == Some(Outcome::Error)
+        && !user.content.trim().is_empty()
+        && (draft.is_empty() || draft.trim() == user.content.trim()))
+    .then_some(user.content.as_str())
+}
+
 fn stage_label(stage: AnswerStage) -> String {
     match stage {
-        AnswerStage::CheckingModels => "Checking available models",
+        AnswerStage::CheckingModels => "Auto · Checking models and indexes",
+        AnswerStage::KeywordFallback => "Auto selected keyword search. Check embedding availability or prepare an index in Chat settings.",
         AnswerStage::Searching => "Finding passages",
         AnswerStage::Matched(0) => "No initial matches",
         AnswerStage::Matched(1) => "Found 1 passage",
@@ -1201,6 +1340,7 @@ fn stage_label(stage: AnswerStage) -> String {
         AnswerStage::Opening => "Opening related excerpts",
         AnswerStage::Degraded => "Continuing with limited retrieval",
         AnswerStage::Calculating => "Checking a calculation",
+        AnswerStage::InspectingPage(page) => return format!("Verifying chart on PDF page {page}"),
         AnswerStage::Revising => "Revising the answer",
         AnswerStage::Reviewing => "Verifying the answer against sources",
     }
@@ -1215,9 +1355,17 @@ fn activity_time(ms: u64) -> String {
     }
 }
 
-fn activity_rows(steps: Vec<AnswerStep>) -> impl IntoView {
-    steps.into_iter().map(|step| view! {
-        <li><span>{stage_label(step.stage)}</span><span class="activity-time" title="Time since the question was sent">"+"{activity_time(step.elapsed_ms)}</span></li>
+fn activity_rows(steps: Vec<AnswerStep>, total: Option<u64>) -> impl IntoView {
+    steps.iter().enumerate().map(|(index, step)| {
+        let start = activity_time(step.elapsed_ms);
+        let (label, time) = match total {
+            Some(end) => {
+                let next = steps.get(index + 1).map_or(end, |s| s.elapsed_ms);
+                (format!("Started at +{start} · time until next event"), activity_time(next.saturating_sub(step.elapsed_ms)))
+            }
+            None => ("Time since the question was sent".to_owned(), format!("+{start}")),
+        };
+        view! { <li><span>{stage_label(step.stage)}</span><span class="activity-time" title=label>{time}</span></li> }
     }).collect_view()
 }
 
@@ -1228,6 +1376,31 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
             .into_any();
     }
     let id = message.id;
+    let failure = (message.outcome == Some(Outcome::Error)).then(|| {
+        let stage = message
+            .activity
+            .as_ref()
+            .and_then(|log| log.steps.last())
+            .map_or_else(
+                || "Answer failed".into(),
+                |s| format!("Stopped · {}", stage_label(s.stage)),
+            );
+        let reason = message.content.to_lowercase();
+        let hint = if reason.contains("output limit") {
+            "Try a narrower question or choose another reader."
+        } else if reason.contains("connection") || reason.contains("timed out") {
+            "Check your connection and try again when the provider is reachable."
+        } else {
+            "Check your model and source selection before trying again."
+        };
+        view! {
+            <div class="ask-failure" role="status">
+                <strong>{stage}</strong>
+                <p>{message.content.clone()}</p>
+                <p>{hint}</p>
+            </div>
+        }
+    });
     let activity = message.activity.map(|log| {
         let model = ChatModel::from_id(&log.model).map(ChatModel::label)
             .or_else(|| ASK_MODELS.iter().find(|m| m.id == log.model).map(|m| m.label))
@@ -1246,13 +1419,13 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
             <details class="answer-activity">
                 <summary><span>"Activity · "{model}</span><span class="activity-time">{total.clone()}</span></summary>
                 {log.retrieval.map(|c| view! {
-                    <p>{format!("Requested {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
+                    <p>{format!("Retrieval · {} · {} · Up to {} passages", embedding_name(c.embedding), reranker_name(c.reranker), c.passages)}</p>
                     <p>{format!("Reviewer · {} / Synthesis if needed · {}",
                         c.reviewer.map_or("Same as reader", ChatModel::label),
                         c.synthesis.map_or("Same as reader", ChatModel::label))}</p>
                 })}
                 <ol>
-                    {activity_rows(log.steps)}
+                    {activity_rows(log.steps, Some(log.elapsed_ms))}
                     <li><span>{outcome}</span><span class="activity-time">{total}</span></li>
                 </ol>
             </details>
@@ -1272,7 +1445,10 @@ fn Turn(topic: TopicId, message: MessageView) -> impl IntoView {
         <article>
             <p class="chat-speaker"><BrandMark/>"Paper Graph"</p>
             {activity}
-            <CitedText text citations=message.citations/>
+            {match failure {
+                Some(failure) => failure.into_any(),
+                None => view! { <CitedText text citations=message.citations show_sources=true/> }.into_any(),
+            }}
             {message.flags.into_iter().map(|flag|view!{<p class="answer-warning">{match flag{
                 AnswerFlag::PartialAnswer=>"Partial answer. Only the cited part could be verified.",
                 AnswerFlag::InvalidCitationsRemoved=>"Invalid citations were removed.",

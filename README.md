@@ -28,6 +28,23 @@ Dashed lines indicate optional paths. [Table example](specs/043-verify-table-com
 
 ## Run locally
 
+### Windows x64 portable build
+
+If you have a portable folder, extract it completely, open `paper-graph.exe` and go to [Paper Graph](http://127.0.0.1:7878). Keep the console open. Press Ctrl+C to stop. The app stores papers and settings in its [data directory](docs/configuration.md#data-directory). The package includes the OCR runtime. [OCR weights](specs/018-ocr-throughput/quickstart.md) are optional and installed separately.
+
+To build the folder from source, follow the prerequisites below. Extract the [verified Windows ONNX Runtime 1.27.0 archive](specs/018-ocr-throughput/quickstart.md) into `target/` so it contains `onnxruntime-win-x64-1.27.0/lib`. With the repository tools on Windows, run
+
+```powershell
+$env:PATH = "$PWD\.codex\bin;$env:PATH"
+cargo xtask package target/PaperGraph
+```
+
+Choose a new destination for each build. Keep private `.env` files and data outside any folder you distribute.
+
+For an [offline first answer](specs/045-product-readiness/quickstart.md#first-answer-without-credentials), check the individual paper in Sources. **All sources** uses a dynamic scope and can require a model even with one ready paper.
+
+### Development
+
 Install [Rust with rustup](https://rustup.rs/) and Git. On Windows, install Visual Studio Build Tools with **Desktop development with C++**. The [toolchain file](rust-toolchain.toml) pins Rust and the WebAssembly target.
 
 ```sh
@@ -83,9 +100,11 @@ nvidia_model = "super"
 
 Hosted chat starts on **Auto**. NVIDIA has priority, followed by other configured providers of open models and then a connected Kaggle server. Auto may send questions and evidence to another provider. Open the reader button or [Retrieval in Chat](docs/configuration.md#retrieval-in-chat) to see live status, pin individual roles, choose a passage limit, or inspect local OCR for future PDF imports. **Activity** shows the models selected for each reply.
 
-For the retrieval pair from experiment 029, enable [Cloudflare BGE-M3 and Cohere Rerank](docs/configuration.md#cloudflare-bge-m3-and-cohere-rerank) and pin both in chat. This workspace setting sends existing passages to Cloudflare when indexing starts.
+To prefer [Cloudflare BGE-M3 and Cohere Rerank](docs/configuration.md#cloudflare-bge-m3-and-cohere-rerank) in Auto, enable the workspace option. This sends existing passages to Cloudflare when indexing starts. Cohere can receive candidate passages even if Auto falls back to keywords. Pin models in chat to require a particular pair.
 
-Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values.
+Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values. Expand the citation count to open a passage by paper and page. During generation, **Activity** shows elapsed time since sending. A saved reply shows the time from each stage to the next event, including network and queue time.
+
+If a model fails, inspect the last stage and your draft. **Try again** sends the question once with your current settings. You can also edit the question or switch readers. If the connection drops, check for the saved reply first.
 
 ### Other providers
 
@@ -104,7 +123,7 @@ Local Qwen mode keeps inference on your machine. DOI and arXiv imports still con
 
 1. **Index papers.** [Ingestion](crates/ingest) runs the [PDF parser](crates/extract) in a child process. [SQLite](crates/store) stores passages, page locations, and [embeddings](crates/llm). The [topic graph](crates/graph) shows citations, shared references, and similarity between papers.
 2. **Check the selected papers.** Chat can answer supported table comparisons and chart questions directly from indexed evidence. It checks competing values and can decline ambiguous comparisons. An optional visual verifier reads the selected image twice. [Check where images are sent](docs/configuration.md) before enabling it.
-3. **Retrieve evidence when needed.** Auto looks for an available embedding model with an index covering all selected sources. It uses keyword search if none qualifies. [Hybrid search](crates/search/src/hybrid.rs) combines BM25 and cosine similarity with reciprocal rank fusion. An optional reranker scores up to 24 candidates. Chat settings let you choose 5, 10 or 20 passages.
+3. **Retrieve evidence when needed.** Auto looks for an available embedding model with an index covering all selected sources. It uses keyword search if none qualifies. [Hybrid search](crates/search/src/hybrid.rs) combines BM25 and cosine similarity with reciprocal rank fusion. An optional reranker scores up to 24 candidates. For ordinary multi-paper chat, high-ranking semantic matches keep places in the candidate pool and alternate with the ranked results. Chat settings let you choose 5, 10 or 20 passages.
 4. **Check the answer.** In interactive NVIDIA chat, the [reader](crates/notebook/src/agent.rs) proposes a claim with citations and the reviewer checks its evidence. They share one opportunity to find missing evidence or correct the answer. Chat checks the source revision before saving. Expand **Activity** for timings and open a citation to inspect its page.
 
 The [Rust web app](crates/web) runs on Axum and Leptos. You can also browse [Graph → Evidence](specs/009-interactive-evidence-graph/quickstart.md) to trace datasets, metrics, and results to indexed passages without a model call.

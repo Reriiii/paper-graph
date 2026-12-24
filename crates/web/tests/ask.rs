@@ -172,6 +172,42 @@ async fn identical_review_is_reused_only_for_the_same_packet() -> TestResult {
 }
 
 #[tokio::test]
+async fn all_sources_resolves_one_ready_caption_without_freezing_scope() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .stub_model(StubLanguageModel::new())
+        .build()?;
+    let (_, paper) = seed_papers(&app, ["Other", "Figure 3: Solar flare activity."]).await?;
+    let topics = TopicRepo::new(app.state.db.clone());
+    let topic = topics.create(TopicName::new("Single")?, None).await?;
+    topics.add_paper(topic, paper).await?;
+    let output = events(
+        &app,
+        json!({"topic_id":topic,"question":"What is the caption of Figure 3?",
+        "model":"auto","retrieval":{"embedding":"auto","reranker":"auto","passages":5}}),
+    )
+    .await?;
+    assert!(app.stub_model.requests().is_empty(), "{output:?}");
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = output.first()
+    else {
+        return Err("no conversation".into());
+    };
+    let saved = store::conversations::ConversationRepo::new(app.state.db.clone())
+        .get(*conversation_id)
+        .await?;
+    assert!(!saved.scope_is_fixed);
+    assert!(saved.scope_paper_ids.is_empty());
+    assert!(
+        matches!(output.last(),Some(AnswerEvent::Completed{outcome:Outcome::Answered,citations,..})
+        if citations.len()==1 && citations[0].paper_id==Some(paper))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn auto_resolves_a_caption_before_testing_models() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
@@ -218,6 +254,7 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
         "{output:?}"
     );
     assert!(output.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::CheckingModels)));
+    assert!(output.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::KeywordFallback)));
     let calls = app.stub_model.requests();
     let groq = ChatModel::Groq.id();
     assert_eq!(
@@ -226,6 +263,78 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
             .map(|c| c.request.context.model.as_str())
             .collect::<Vec<_>>(),
         [NVIDIA_CHAT, NVIDIA_SUPER, groq, groq, groq]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_prefers_the_configured_ready_index_and_preserves_off() -> TestResult {
+    check_auto_index(true).await
+}
+
+#[tokio::test]
+async fn auto_uses_a_prepared_alternative_when_nvidia_is_missing() -> TestResult {
+    check_auto_index(false).await
+}
+
+async fn check_auto_index(prefer_bge: bool) -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(|s| {
+            s.models.provider = ModelProvider::Nvidia;
+            s.models.bge_cohere = prefer_bge;
+        })
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let index = json!({"topic_id":topic,"paper_ids":[paper],"embedding":"bge","prepare":true});
+    if prefer_bge {
+        let other =
+            json!({"topic_id":topic,"paper_ids":[paper],"embedding":"nvidia","prepare":true});
+        assert_eq!(
+            app.post_json("/api/chat_index", &other)
+                .await?
+                .json::<usize>()?,
+            0
+        );
+    }
+    assert_eq!(
+        app.post_json("/api/chat_index", &index)
+            .await?
+            .json::<usize>()?,
+        0
+    );
+    let output = events(
+        &app,
+        json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"retrieval":{"embedding":"auto","reranker":"off","passages":5}}),
+    )
+    .await?;
+    let Some(AnswerEvent::Started {
+        conversation_id, ..
+    }) = output.first()
+    else {
+        return Err(format!("{output:?}").into());
+    };
+    let saved = store::conversations::ConversationRepo::new(app.state.db.clone())
+        .get(*conversation_id)
+        .await?;
+    let choice = saved
+        .messages
+        .last()
+        .and_then(|m| m.activity.as_ref())
+        .and_then(|a| a.retrieval);
+    assert_eq!(
+        choice.map(|c| c.embedding),
+        Some(domain::settings::ChatEmbedding::Bge)
+    );
+    assert_eq!(
+        choice.map(|c| c.reranker),
+        Some(domain::settings::ChatReranker::Off)
     );
     Ok(())
 }

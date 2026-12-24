@@ -79,8 +79,11 @@ json_server! {
         let passages = PassageRepo::new(app.db);
         if prepare {
             let config = ingest::embed::EmbedConfig { model: embedding.id().into() };
+            let embedder = crate::api::health::probes::IndexEmbedder {
+                inner: app.embedder, checks: app.model_checks, manual: true,
+            };
             for &id in &ids {
-                ingest::embed::embed_paper_local(app.embedder.as_ref(), &passages, id, &config)
+                ingest::embed::embed_paper_local(&embedder, &passages, id, &config)
                     .await.map_err(|error| {
                         let message = match error {
                             ingest::pipeline::StageError::EmbeddingUnavailable =>
@@ -179,11 +182,7 @@ pub async fn ask(
                         choice.embedding = probes::embedding(&app, topic_id, &ids).await?;
                     }
                     if choice.reranker == ChatReranker::Auto {
-                        choice.reranker = if choice.embedding == ChatEmbedding::Keyword {
-                            ChatReranker::Off
-                        } else {
-                            probes::ranking(&app).await
-                        };
+                        choice.reranker = probes::ranking(&app, choice.embedding).await;
                     }
                 }
                 if auto_reader {

@@ -301,6 +301,8 @@ pub fn image_region_order(quote: &str) -> Option<usize> {
 pub enum AnswerStage {
     /// Resolve automatic model choices only after local evidence checks.
     CheckingModels,
+    /// Auto found no complete responsive embedding index in this scope.
+    KeywordFallback,
     /// Looking for relevant passages in the authorized scope.
     Searching,
     /// Number of passages returned by the initial search.
@@ -311,6 +313,8 @@ pub enum AnswerStage {
     Opening,
     /// Evaluating supported arithmetic.
     Calculating,
+    /// Confirming labelled values on a specific original PDF page.
+    InspectingPage(u32),
     /// Revising a candidate after a check.
     Revising,
     /// Retrieval continued with fewer ranking signals.

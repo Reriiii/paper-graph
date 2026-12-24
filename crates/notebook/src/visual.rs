@@ -23,6 +23,8 @@ pub enum VisualProperty {
     Label,
     /// Read one short visual fact from a bounded PDF page.
     Fact,
+    /// Transcribe two labelled series for a checked calculation.
+    Series,
 }
 
 /// Verify a visible property in a selected original region.
@@ -233,6 +235,7 @@ impl VisualProperty {
             Self::Color => "one plain English color name",
             Self::Label => "the exact visible text",
             Self::Fact => "only the short answer with any visible unit",
+            Self::Series => "exactly the two requested labelled rows of printed values, in order",
             Self::Count => "one decimal integer",
         };
         [
@@ -248,6 +251,9 @@ impl VisualProperty {
     fn literal(self, result: &str) -> Option<String> {
         let result = result.trim();
         match self {
+            Self::Series => {
+                (result.len() <= 1024 && result.lines().count() == 2).then(|| result.to_owned())
+            }
             Self::Count => parse_count(result).map(|count| count.to_string()),
             Self::Color => {
                 let result = result.to_ascii_lowercase();
@@ -297,6 +303,7 @@ impl VisualProperty {
             Self::Count => format!("The count in the image is **{result}** [S1]."),
             Self::Color => format!("**{result}** [S1]."),
             Self::Label | Self::Fact => format!("`{result}` [S1]."),
+            Self::Series => return None,
         })
     }
 }
@@ -433,6 +440,27 @@ pub(crate) fn diagram_target(
     if phrase.is_empty() {
         return None;
     }
+    figure_target(rows, |caption| {
+        let words = caption
+            .split(|c: char| !c.is_ascii_alphabetic() && c != '-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        words
+            .windows(phrase.len())
+            .any(|w| w == phrase)
+            .then_some(())
+    })
+    .map(|(page, key, ())| VisualPageQuestion {
+        page: Some(page),
+        caption: Some(key),
+        property: VisualProperty::Fact,
+    })
+}
+
+fn figure_target<T>(
+    rows: &[search::hybrid::RetrievedPassage],
+    matches: impl Fn(&str) -> Option<T>,
+) -> Option<(u32, String, T)> {
     let mut target = None;
     for (i, row) in rows.iter().enumerate() {
         let mut words = row.text.split_whitespace();
@@ -461,22 +489,130 @@ pub(crate) fn diagram_target(
             caption.push(' ');
             caption.push_str(&next.text.to_ascii_lowercase());
         }
-        let words = caption
-            .split(|c: char| !c.is_ascii_alphabetic() && c != '-')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>();
-        if words.windows(phrase.len()).any(|w| w == phrase) {
+        if let Some(value) = matches(&caption) {
             if target.is_some() {
                 return None;
             }
-            target = Some(VisualPageQuestion {
-                page: Some(row.page_start.try_into().ok()?),
-                caption: Some(key),
-                property: VisualProperty::Fact,
-            });
+            target = Some((row.page_start.try_into().ok()?, key, value));
         }
     }
     target
+}
+
+pub(crate) struct Decrease<'a> {
+    context: &'a str,
+    metric: &'a str,
+    first: &'a str,
+    second: &'a str,
+    axis: &'a str,
+}
+
+impl<'a> Decrease<'a> {
+    pub fn parse(question: &'a str) -> Option<Self> {
+        let (body, tail) = question.trim().split_once('?')?;
+        if body.len() > 300
+            || tail.contains('?')
+            || !(tail.trim().is_empty() || tail.trim().starts_with("Your answer should be "))
+        {
+            return None;
+        }
+        let (context, request) = body.strip_prefix("In ")?.split_once(", what is the ")?;
+        let rest = request
+            .strip_prefix("maximum ")
+            .or_else(|| request.strip_prefix("largest "))?;
+        let rest = ["decrease of ", "decrease in ", "drop in "]
+            .iter()
+            .find_map(|s| rest.strip_prefix(s))?;
+        let (metric, rest) = rest.split_once(" between ")?;
+        let (first, rest) = rest.split_once(" and ")?;
+        let (second, axis) = rest.split_once(" across all ")?;
+        if first.eq_ignore_ascii_case(second)
+            || [first, second].iter().any(|s| {
+                !(1..=40).contains(&s.len())
+                    || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+        {
+            return None;
+        }
+        let context = context.strip_suffix(" setting").unwrap_or(context);
+        (context.chars().any(char::is_alphanumeric)
+            && metric.split('+').all(|term| {
+                !term.trim().is_empty()
+                    && term
+                        .trim()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            && !axis.is_empty())
+        .then_some(Self {
+            context,
+            metric,
+            first,
+            second,
+            axis,
+        })
+    }
+
+    pub fn target(
+        &self,
+        rows: &[search::hybrid::RetrievedPassage],
+    ) -> Option<(u32, String, usize)> {
+        let tokens = |s: &str| {
+            s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase)
+                .collect::<Vec<_>>()
+        };
+        let context = tokens(self.context);
+        let metric = tokens(self.metric);
+        let sum = tokens(&format!("sum of {}", metric.join(" and ")));
+        let expression = metric.join("+");
+        let axis = tokens(self.axis);
+        if context.is_empty() || metric.is_empty() || axis.is_empty() {
+            return None;
+        }
+        figure_target(rows, |caption| {
+            let words = tokens(caption);
+            let measure = if metric.len() == 1 {
+                words.contains(&expression)
+            } else {
+                words.windows(sum.len()).any(|w| w == sum)
+                    || caption
+                        .replace(" +", "+")
+                        .replace("+ ", "+")
+                        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '+'))
+                        .any(|s| s == expression)
+            };
+            if !words.windows(context.len()).any(|w| w == context) || !measure {
+                return None;
+            }
+            let mut counts = words
+                .windows(axis.len() + 2)
+                .filter(|w| w[0] == "all" && w[2..] == axis);
+            let count = counts.next()?[1].parse().ok()?;
+            (counts.next().is_none() && (2..=32).contains(&count)).then_some(count)
+        })
+    }
+
+    pub fn prompt(&self, key: &str, n: usize) -> String {
+        format!(
+            "In {key} only, transcribe all {n} printed values per series from left to right. Return exactly two lines, first '{}: ' then '{}: ', each followed by {n} space-separated decimals. No calculation. If any label or value is unclear return UNKNOWN.",
+            self.first, self.second
+        )
+    }
+
+    pub fn calculate(&self, observed: &str, n: usize) -> Option<String> {
+        let text = VisualProperty::Series.literal(observed)?;
+        let mut lines = text.lines();
+        let mut read = |name: &str| {
+            let (label, values) = lines.next()?.split_once(':')?;
+            let values = values.split_whitespace().collect::<Vec<_>>();
+            (label == name && values.len() == n).then_some(values)
+        };
+        let first = read(self.first)?;
+        let second = read(self.second)?;
+        crate::agent::maximum_difference(first.into_iter().zip(second))
+    }
 }
 
 /// Only use this fallback after verifying the PDF has exactly one physical page.
@@ -617,6 +753,23 @@ fn visual_target(question: &str, implicit: bool) -> Option<VisualPageQuestion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chart_decrease_rejects_incomplete_or_reordered_observations() {
+        let Some(request) = Decrease::parse(
+            "In Lake, what is the maximum decrease of MAE between A and B across all rounds?",
+        ) else {
+            panic!("missing request")
+        };
+        for text in [
+            "A: 1 2\nB: 1",
+            "B: 1 2\nA: 1 1",
+            "A: 1 NaN\nB: 1 1",
+            "A: 1 2\nB: 2 3",
+            "A: 2 2\nB: 1 1\nC: 1 1",
+        ] {
+            assert_eq!(request.calculate(text, 2), None);
+        }
+    }
     use llm::traits::{
         CallContext, GenerationRequest, JsonResponse, JsonSchema, LanguageModel, ModelError,
         ModelInfo, TextEvent, Usage,
@@ -720,6 +873,18 @@ mod tests {
         assert!(diagram_target(&part, &rows).is_none());
         rows[1].page_start = 4;
         assert!(diagram_target(&part, &rows[..2]).is_none());
+
+        let request = Decrease::parse(
+            "In Lake, what is the largest drop in X+Y between A and B across all rounds?",
+        )
+        .unwrap();
+        let mut chart = [row(
+            4,
+            "Figure 6: Difference of X and Y in Lake over all 4 rounds.",
+        )];
+        assert!(request.target(&chart).is_none());
+        chart[0].text = "Figure 6: X + Y in Lake over all 4 rounds.".into();
+        assert_eq!(request.target(&chart), Some((3, "figure 6".into(), 4)));
     }
 
     #[test]

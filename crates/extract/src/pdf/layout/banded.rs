@@ -53,6 +53,16 @@ pub(super) fn recover(
         }
         bottom = line.y;
     }
+    // Stacked grids can put the previous table's caption above this grid.
+    // Keep the page text but don't manufacture rows with ambiguous ownership.
+    if spans.iter().any(|s| {
+        (0.0..=24.0).contains(&(bottom - s.bbox.y))
+            && (top.x - 5.0..top.x + top.width).contains(&s.bbox.x)
+            && caption_key(&format!("{} label", s.text.trim()))
+                .is_some_and(|other| other.starts_with("table ") && other != key)
+    }) {
+        return None;
+    }
     let mut cells = paths
         .iter()
         .filter(|p| p.fill_color.is_some())
@@ -199,6 +209,13 @@ mod tests {
                 .text
                 .ends_with("Model: Ash | Test F1: 7 | Train F1: 9")
         );
+        // Two stacked tables with captions below them. The upper caption
+        // belongs to the preceding grid, not the one we recovered.
+        spans.push(s("Table 8:", 140., 38.));
+        assert_eq!(recover(&spans, &paths, cap).unwrap().len(), 2);
+        spans.last_mut().unwrap().bbox.x = 0.;
+        assert!(recover(&spans, &paths, cap).is_none());
+        spans.pop();
         spans.last_mut().unwrap().bbox.x = 70.;
         assert!(recover(&spans, &paths, cap).is_none());
     }

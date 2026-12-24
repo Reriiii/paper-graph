@@ -39,8 +39,9 @@ pub(crate) mod probes {
     };
     use futures::{future::BoxFuture, stream::BoxStream};
     use llm::traits::{
-        CallContext, EmbeddingRequest, GenerationRequest, InputMessage, JsonResponse, JsonSchema,
-        LanguageModel, ModelError, ModelInfo, TextEvent, check_embeddings,
+        CallContext, Embedder, EmbeddingRequest, EmbeddingResponse, GenerationRequest,
+        InputMessage, JsonResponse, JsonSchema, LanguageModel, ModelError, ModelInfo, TextEvent,
+        check_embeddings,
     };
     use serde_json::json;
     use std::{
@@ -68,6 +69,127 @@ pub(crate) mod probes {
         async fn entry(&self, id: &'static str) -> Entry {
             self.checks.lock().await.entry(id).or_default().clone()
         }
+    }
+
+    // Only ingestion and explicit preparation use this adapter. Query and rerank
+    // continue to use the provider's asymmetric encoders directly.
+    pub(crate) struct IndexEmbedder {
+        pub inner: Arc<dyn Embedder>,
+        pub checks: Arc<Cache>,
+        pub manual: bool,
+    }
+
+    impl Embedder for IndexEmbedder {
+        fn embed<'a>(
+            &'a self,
+            request: &'a EmbeddingRequest,
+        ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+            Box::pin(async move {
+                if request.context.model != NVIDIA_EMBED {
+                    return self.inner.embed(request).await;
+                }
+                let entry = self.checks.entry(NVIDIA_EMBED).await;
+                let start = Instant::now();
+                if !self.manual
+                    && entry.lock().await.as_ref().is_some_and(|(until, check)| {
+                        *until > start && matches!(check.status.as_str(), "Degraded" | "Timed out")
+                    })
+                {
+                    return Err(ModelError::Unavailable {
+                        reason: "NVIDIA indexing temporarily paused.".into(),
+                    });
+                }
+                let call = self.inner.embed(request);
+                let result = if self.manual {
+                    call.await
+                } else {
+                    // A stalled batch must not occupy an ingestion slot for the full reader timeout.
+                    tokio::time::timeout(Duration::from_secs(15), call)
+                        .await
+                        .unwrap_or(Err(ModelError::Timeout))
+                };
+                let status = match &result {
+                    Err(ModelError::Unavailable { reason })
+                        if reason.starts_with("NVIDIA deployment") =>
+                    {
+                        "Degraded"
+                    }
+                    Err(ModelError::Timeout) => "Timed out",
+                    Ok(_) if self.manual => {
+                        // A successful passage retry allows a fresh query probe.
+                        *entry.lock().await = None;
+                        return result;
+                    }
+                    _ => return result,
+                };
+                *entry.lock().await = Some((
+                    Instant::now() + Duration::from_secs(60),
+                    ModelCheck {
+                        id: NVIDIA_EMBED.into(),
+                        status: status.into(),
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                    },
+                ));
+                result
+            })
+        }
+    }
+
+    #[cfg(test)]
+    #[tokio::test(start_paused = true)]
+    async fn degraded_deployment_pauses_background_only_until_recovery() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Recovering(AtomicUsize);
+        impl Embedder for Recovering {
+            fn embed<'a>(
+                &'a self,
+                req: &'a EmbeddingRequest,
+            ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                let call = self.0.fetch_add(1, Ordering::SeqCst);
+                if call == 3 {
+                    return Box::pin(std::future::pending());
+                }
+                if call == 0 {
+                    return Box::pin(async {
+                        Err(ModelError::Unavailable {
+                            reason: "NVIDIA deployment unavailable. Retry later.".into(),
+                        })
+                    });
+                }
+                llm::stub::HashEmbedder.embed(req)
+            }
+        }
+        let inner = Arc::new(Recovering(AtomicUsize::new(0)));
+        let mut index = IndexEmbedder {
+            inner: inner.clone(),
+            checks: Arc::default(),
+            manual: false,
+        };
+        let request = EmbeddingRequest {
+            context: CallContext {
+                model: NVIDIA_EMBED.into(),
+                operation: UsageOperation::Embed,
+                topic_id: None,
+            },
+            inputs: vec!["solar".into()],
+            dimensions: 512,
+        };
+        assert!(index.embed(&request).await.is_err());
+        assert!(index.embed(&request).await.is_err());
+        assert_eq!(inner.0.load(Ordering::SeqCst), 1);
+        index.manual = true;
+        assert!(index.embed(&request).await.is_ok());
+        index.manual = false;
+        assert!(index.embed(&request).await.is_ok());
+        assert_eq!(inner.0.load(Ordering::SeqCst), 3);
+        let start = tokio::time::Instant::now();
+        assert!(matches!(
+            index.embed(&request).await,
+            Err(ModelError::Timeout)
+        ));
+        assert_eq!(start.elapsed(), Duration::from_secs(15));
+        assert!(index.embed(&request).await.is_err());
+        assert_eq!(inner.0.load(Ordering::SeqCst), 4);
     }
 
     // Actual chat calls can exhaust quotas even after a successful small probe.
@@ -207,7 +329,7 @@ pub(crate) mod probes {
         scope: &[domain::ids::PaperId],
     ) -> Result<ChatEmbedding, domain::error::AppError> {
         let repo = store::passages::PassageRepo::new(app.db.clone());
-        for candidate in ChatEmbedding::CHOICES {
+        for candidate in ChatEmbedding::priority(app.settings.models.uses_bge()) {
             if repo
                 .missing_model_count(topic, scope, candidate.id())
                 .await?
@@ -220,8 +342,8 @@ pub(crate) mod probes {
         Ok(ChatEmbedding::Keyword)
     }
 
-    pub(crate) async fn ranking(app: &AppState) -> ChatReranker {
-        for candidate in ChatReranker::CHOICES {
+    pub(crate) async fn ranking(app: &AppState, embedding: ChatEmbedding) -> ChatReranker {
+        for &candidate in ChatReranker::priority(app.settings.models.uses_bge(), embedding) {
             if let Some(id) = candidate.id()
                 && check(app, id).await.status == "Active"
             {

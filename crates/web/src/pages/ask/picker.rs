@@ -309,15 +309,29 @@ pub(super) fn ModelPicker(
         let mut rows = vec![("auto", "Auto")];
         let hint = match p {
             Embedding => {
-                rows.extend(ChatEmbedding::CHOICES.map(|v| (v.id(), embedding_name(v))));
-                "Use a ready index, then keyword search"
+                let prefer_bge = defaults.embedding == ChatEmbedding::Bge;
+                rows.extend(
+                    ChatEmbedding::priority(prefer_bge).map(|v| (v.id(), embedding_name(v))),
+                );
+                if prefer_bge {
+                    "Prefer a ready BGE-M3 index, then other indexes or keywords"
+                } else {
+                    "Use a ready index, then keyword search"
+                }
             }
             Reranking => {
+                let prefer_cohere = defaults.reranker == ChatReranker::Cohere;
                 rows.extend(
-                    ChatReranker::CHOICES.map(|v| (v.id().unwrap_or("off"), reranker_name(v))),
+                    ChatReranker::priority(prefer_cohere, ChatEmbedding::Auto)
+                        .iter()
+                        .map(|&v| (v.id().unwrap_or("off"), reranker_name(v))),
                 );
                 rows.push(("off", "Off"));
-                "NVIDIA → Cloudflare → Cohere → Kaggle → Off"
+                if prefer_cohere {
+                    "Cohere first, including for keyword matches. Off skips reranking."
+                } else {
+                    "NVIDIA → Cloudflare → Cohere → Kaggle → Off"
+                }
             }
             _ => {
                 rows.extend(ChatModel::CHOICES.map(|v| (v.id(), v.label())));

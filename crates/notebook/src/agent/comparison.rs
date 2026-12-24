@@ -26,6 +26,26 @@ pub(super) fn decimal(s: &str) -> Option<u128> {
     units.checked_add(fraction)
 }
 
+pub(crate) fn maximum_difference<'a>(
+    pairs: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Option<String> {
+    let mut best = 0;
+    for (higher, lower) in pairs {
+        best = best.max(decimal(higher)?.saturating_sub(decimal(lower)?));
+    }
+    if best == 0 {
+        return None;
+    }
+    let scale = 1_000_000_000_000u128;
+    let result = format!("{}.{:012}", best / scale, best % scale);
+    Some(
+        result
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned(),
+    )
+}
+
 fn cells<'a>(mut words: &'a [&str], count: usize) -> Option<(Vec<u128>, &'a [&'a str])> {
     let mut values = Vec::with_capacity(count);
     for _ in 0..count {

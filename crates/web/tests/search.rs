@@ -101,6 +101,17 @@ async fn search_without_a_key_filters_results_and_opens_their_source_passage() -
         ))
         .await?;
     topics.add_paper(topic, metadata).await?;
+    let pending = papers
+        .insert(NewPaper::new(
+            "Pending vectors",
+            PaperStatus::Processing,
+            MetadataSource::User,
+        ))
+        .await?;
+    topics.add_paper(topic, pending).await?;
+    store::jobs::JobRepo::new(app.state.db.clone())
+        .enqueue(pending, domain::enums::JobStage::Embed)
+        .await?;
 
     let page = app.get(&format!("/topics/{topic}/search")).await?;
     assert_eq!(page.status, StatusCode::OK);
@@ -112,6 +123,7 @@ async fn search_without_a_key_filters_results_and_opens_their_source_passage() -
         "Filters",
         "Café position paper",
         "Second ready paper",
+        "Pending vectors (indexing · keyword only)",
     ] {
         assert!(
             html.contains(text),

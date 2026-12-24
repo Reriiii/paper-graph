@@ -233,6 +233,98 @@ pub(super) fn initial<'a>(
     rows
 }
 
+// Keep the leading passages intact. Share remaining space across papers without
+// changing excerpt IDs or splitting grouped rows.
+pub(super) fn first_window<'a>(
+    all: &'a [Excerpt<'a>],
+    ranked: &[&'a Excerpt<'a>],
+    limit: usize,
+    question: &str,
+) -> Vec<&'a Excerpt<'a>> {
+    if ranked.len() > limit
+        && ranked.iter().all(|s| {
+            s.row_id.is_none() && s.row.section.as_deref() != Some(domain::dto::EQUATION_SECTION)
+        })
+        && ranked
+            .iter()
+            .any(|s| s.row.paper_id != ranked[0].row.paper_id)
+    {
+        let groups: Vec<_> = ranked
+            .chunk_by(|a, b| a.row.passage_id == b.row.passage_id)
+            .collect();
+        let head = groups.iter().take(3).map(|g| g.len()).sum::<usize>();
+        if head < limit {
+            let tail = &groups[3..];
+            let mut counts = vec![0; tail.len()];
+            let mut left = limit - head;
+            while left > 0 {
+                for (parts, count) in tail.iter().zip(&mut counts) {
+                    if left > 0 && *count < parts.len() {
+                        *count += 1;
+                        left -= 1;
+                    }
+                }
+            }
+            let mut visible = ranked[..head].to_vec();
+            for (parts, count) in tail.iter().zip(counts) {
+                visible.extend_from_slice(&parts[..count]);
+            }
+            return visible;
+        }
+    }
+    let mut visible = window(all, ranked, limit);
+    let Some(last) = visible.last().copied() else {
+        return visible;
+    };
+    if visible.len() != limit || last.row_id.is_some() {
+        return visible;
+    }
+    let same = |e: &&Excerpt<'_>| e.row.passage_id == last.row.passage_id;
+    let count = visible.iter().rev().take_while(|e| same(e)).count();
+    let start = limit - count;
+    let Some(rest) = ranked.get(start..) else {
+        return visible;
+    };
+    let parts = &rest[..rest.iter().take_while(|e| same(e)).count()];
+    if parts.len() <= count
+        || !parts
+            .iter()
+            .take(count)
+            .map(|s| s.id)
+            .eq(visible[start..].iter().map(|s| s.id))
+    {
+        return visible;
+    }
+    let words: HashSet<_> = search::hybrid::query_terms(question)
+        .filter(|w| w.len() >= 3)
+        .map(str::to_lowercase)
+        .collect();
+    let scores: Vec<_> = parts
+        .iter()
+        .map(|e| {
+            e.text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.len() >= 3)
+                .map(str::to_lowercase)
+                .filter(|w| words.contains(w))
+                .collect::<HashSet<_>>()
+                .len()
+        })
+        .collect();
+    let mut best = 0;
+    let mut score = scores[..count].iter().sum::<usize>();
+    let mut high = score;
+    for (i, (old, new)) in scores.iter().zip(scores.iter().skip(count)).enumerate() {
+        score = score - old + new;
+        if score > high {
+            high = score;
+            best = i + 1;
+        }
+    }
+    visible[start..].copy_from_slice(&parts[best..best + count]);
+    visible
+}
+
 pub(super) fn caption(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let mut words = line.split_whitespace();
@@ -382,6 +474,65 @@ pub(super) fn prefer_caption<'a>(
     visible.retain(|s| !nearby.iter().any(|r| r.id == s.id));
     visible.splice(..0, nearby);
     explicit.map(|_| index)
+}
+
+pub(super) fn dataset_question(question: &str) -> bool {
+    let lower = question.to_lowercase();
+    let q = lower.split('?').next().unwrap_or_default();
+    q.contains("dataset")
+        && ["which ", "what "].iter().any(|w| q.contains(w))
+        && [
+            "derived from",
+            "based on",
+            "did the authors use",
+            "does this paper use",
+            "did this study use",
+        ]
+        .iter()
+        .any(|w| q.contains(w))
+        && !["prior work", "previous work", "baseline", "other studies"]
+            .iter()
+            .any(|w| q.contains(w))
+}
+
+// Use the same sentence for the attribution and the name, even in mixed related-work paragraphs.
+pub(super) fn attribution(text: &str, name: &str) -> bool {
+    let lower = text.to_lowercase();
+    let name = name.to_lowercase();
+    lower.split(['.', '!', '?', '\n', ';']).any(|sentence| {
+        let sentence = sentence.trim();
+        if !sentence.contains("dataset")
+            || [
+                "prior work",
+                "previous work",
+                " not ",
+                " instead of ",
+                " rather than ",
+            ]
+            .iter()
+            .any(|w| sentence.contains(w))
+        {
+            return false;
+        }
+        let direct = [
+            "we used ",
+            "we use ",
+            "we built ",
+            "we construct",
+            "we prepared ",
+            "our dataset ",
+            "our benchmark ",
+        ]
+        .iter()
+        .any(|prefix| sentence.starts_with(prefix));
+        direct
+            && (name.is_empty()
+                || sentence.match_indices(&name).any(|(i, _)| {
+                    let boundary = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+');
+                    !sentence[..i].ends_with(boundary)
+                        && !sentence[i + name.len()..].starts_with(boundary)
+                }))
+    })
 }
 
 pub(super) fn grep<'a>(
@@ -587,6 +738,72 @@ mod tests {
     use domain::ids::{PaperId, PassageId};
 
     #[test]
+    fn review_compares_only_complete_source_local_tables() -> Result<(), &'static str> {
+        let source = include_str!("../../../../fixtures/grounding/agentic/sources/metrics.md")
+            .replace("\r\n", "\n");
+        let other = source
+            .replace("Validation", "Testing")
+            .replace("Cedar", "Maple");
+        let rows = [&source, &other]
+            .into_iter()
+            .flat_map(|s| s.trim().split("\n\n"))
+            .enumerate()
+            .map(|(i, text)| RetrievedPassage {
+                passage_id: PassageId::new(i as i64 + 1),
+                paper_id: PaperId::new(i as i64 / 2 + 1),
+                paper_title: format!("Paper {}", i / 2 + 1),
+                year: None,
+                page_start: 1,
+                page_end: 1,
+                section: None,
+                text: text.into(),
+                char_start: 0,
+                char_end: text.len() as i64,
+                score: 1.,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            })
+            .collect::<Vec<_>>();
+        let mut all = excerpts(&rows);
+        group_rows(&mut all);
+        let visible = initial(&all, &[]);
+        let check = |question: &str, value: &str, ids: Vec<usize>| {
+            let p = propose(
+                &Decision {
+                    action: "answer".into(),
+                    value: value.into(),
+                    ids,
+                },
+                &visible,
+            )
+            .ok()?;
+            super::super::table::complete(question, p, &all, false, &mut json!({"evidence":[]}))
+        };
+        for question in [
+            "Compare both papers",
+            "Compare these papers",
+            "Compare the selected papers",
+            "So sánh hai tài liệu",
+        ] {
+            assert!(
+                check(question, "Cedar wins", vec![1]).is_none(),
+                "{question}"
+            );
+        }
+        let result = check(
+            "Compare both papers",
+            "Cedar [S1].\nMaple [S3].",
+            vec![1, 3],
+        )
+        .ok_or("missing paired answer")?;
+        assert!(check("Triển khai bài toán nào?", "Cedar", vec![1]).is_some());
+        assert_eq!(result.proof, vec![1, 3, 2, 4]);
+        assert_eq!(result.answer.text, "Cedar [S1] [S3].\n\nMaple [S2] [S4].");
+        Ok(())
+    }
+
+    #[test]
     fn grouped_excerpt_ids_are_not_displayed_as_article_numbers() {
         for claim in [
             "First [170, 232]. Second [10].",
@@ -665,6 +882,38 @@ mod tests {
             assert_eq!(propose(&step, &visible)?.claim, good);
         }
         Ok(())
+    }
+
+    #[test]
+    fn first_read_preserves_leaders_and_reaches_the_last_paper() {
+        let mut rows: Vec<_> = (1..=5)
+            .map(|id| RetrievedPassage {
+                passage_id: PassageId::new(id),
+                paper_id: PaperId::new(1),
+                paper_title: "Evidence".into(),
+                year: None,
+                page_start: 1,
+                page_end: 1,
+                section: None,
+                text: "x".repeat(900),
+                char_start: 0,
+                char_end: 900,
+                score: 1.,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            })
+            .collect();
+        let ids = |rows: &[RetrievedPassage], limit| {
+            let all = excerpts(rows);
+            first_window(&all, &initial(&all, rows), limit, "unrelated")
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&rows, 10), (1..=10).collect::<Vec<_>>());
+        rows[4].paper_id = PaperId::new(2);
+        assert_eq!(ids(&rows, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
     }
 
     #[test]

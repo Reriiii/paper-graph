@@ -2,7 +2,7 @@
 
 use domain::{
     dto::{CharRange, PaperSummary, SearchHit},
-    enums::PaperStatus,
+    enums::{JobStage, PaperStatus},
     error::AppError,
     ids::{PaperId, PassageId, TopicId},
     search::{SearchFilter, SearchMode, SearchResponse},
@@ -45,14 +45,22 @@ fn TopicSearch(topic_id: TopicId) -> impl IntoView {
 
     let papers = Resource::new_blocking(
         || (),
-        move |()| {
-            list_papers(
-                topic_id,
-                PaperFilter {
-                    status: Some(PaperStatus::Ready),
-                    ..Default::default()
-                },
-            )
+        move |()| async move {
+            let mut papers = list_papers(topic_id, PaperFilter::default()).await?;
+            papers.retain(|paper| {
+                paper.status == PaperStatus::Ready
+                    || (paper.status == PaperStatus::Processing
+                        && matches!(
+                            paper.stage,
+                            Some(
+                                JobStage::Metadata
+                                    | JobStage::Embed
+                                    | JobStage::References
+                                    | JobStage::Connect
+                            )
+                        ))
+            });
+            Ok::<_, AppError>(papers)
         },
     );
     view! {
@@ -172,7 +180,14 @@ fn SearchForm(topic_id: TopicId, papers: Vec<PaperSummary>) -> impl IntoView {
     });
     let options = papers
         .into_iter()
-        .map(|paper| view! { <option value=paper.id.to_string()>{paper.title}</option> })
+        .map(|paper| {
+            let title = if paper.status == PaperStatus::Processing {
+                format!("{} (indexing · keyword only)", paper.title)
+            } else {
+                paper.title
+            };
+            view! { <option value=paper.id.to_string()>{title}</option> }
+        })
         .collect_view();
     view! {
         <form class="search-form" role="search" aria-label="Search paper passages" on:submit=move |event| {

@@ -1,0 +1,20 @@
+Paper Graph for Windows x64
+
+Extract the entire folder. Start paper-graph.exe inside the folder and keep
+its console open. Open http://127.0.0.1:7878 in a browser, or use the address
+printed in the console if you changed the port. Press Ctrl+C to stop.
+
+New here? Create a topic, add a text PDF and wait for Ready. In Tools, choose
+Search and Keyword only. This works without an API key.
+
+For hosted answers, review Settings first. To enable NVIDIA, create a private
+.env file in the folder where you start the app and set NVIDIA_API_KEY there.
+Restart and choose Check saved models in Settings. Indexing can send text
+from existing PDFs at startup. Auto can send queries and evidence to other
+configured providers. Never share your .env file or a folder containing it.
+
+The data folder is separate. Back it up before upgrading. To use a fresh
+workspace, run .\paper-graph.exe --data-dir .\my-workspace in PowerShell.
+Optional OCR model files are separate downloads.
+
+https://github.com/Reriiii/paper-graph/blob/main/docs/configuration.md

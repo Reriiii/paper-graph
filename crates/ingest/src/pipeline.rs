@@ -274,6 +274,13 @@ impl Pipeline {
         let next = match stage {
             Extract => {
                 self.extract_paper(paper).await?;
+                Chunk
+            }
+            Chunk => {
+                let Some(doc) = self.load(paper).await? else {
+                    return Ok(Some(Extract));
+                };
+                self.index_text(paper, doc).await?;
                 Metadata
             }
             Metadata => {
@@ -286,15 +293,10 @@ impl Pipeline {
                     .apply(&self.papers, &self.authors, paper, resolved)
                     .await?;
                 crate::connect::save_works(self.papers.db(), paper, works).await?;
-                Chunk
-            }
-            Chunk => {
-                let Some(doc) = self.load(paper).await? else {
-                    return Ok(Some(Extract));
-                };
-                let config = self.chunk_config;
-                let passages = spawn_blocking(move || chunk::chunk(&doc, &config)).await??;
-                self.passages.replace_for_paper(paper, passages).await?;
+                // A Metadata job queued by 045 may still need its first chunking pass.
+                if self.passages.count_for_paper(paper).await? == 0 {
+                    self.index_text(paper, doc).await?;
+                }
                 Embed
             }
             Embed => {
@@ -343,6 +345,13 @@ impl Pipeline {
             }
         };
         Ok(Some(next))
+    }
+
+    async fn index_text(&self, paper: PaperId, doc: ExtractedDocument) -> Result<(), StageError> {
+        let config = self.chunk_config;
+        let passages = spawn_blocking(move || chunk::chunk(&doc, &config)).await??;
+        self.passages.replace_for_paper(paper, passages).await?;
+        Ok(())
     }
 
     async fn extract_paper(&self, paper: PaperId) -> Result<(), StageError> {
@@ -699,10 +708,10 @@ mod tests {
             jobs.claim_next().await?.map(|claimed| claimed.id),
             Some(job)
         );
-        assert_eq!(pipeline.run(paper, Extract).await?, Some(Metadata));
+        assert_eq!(pipeline.run(paper, Extract).await?, Some(Chunk));
         assert!(!checkpoint.exists());
-        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Embed));
-        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Embed));
+        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Metadata));
+        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Metadata));
         let passages = pipeline
             .papers
             .db()
@@ -798,7 +807,7 @@ mod tests {
         let mut previous = None;
         for _ in 0..2 {
             let mut next = Some(Extract);
-            for stage in [Extract, Metadata, Chunk, Embed, References, Connect] {
+            for stage in [Extract, Chunk, Metadata, Embed, References, Connect] {
                 assert_eq!(next, Some(stage));
                 next = pipeline.run(paper, stage).await?;
             }
@@ -843,7 +852,8 @@ mod tests {
             assert_eq!(pipeline.run(paper, stage).await?, Some(Extract));
         }
         pipeline.run(paper, Extract).await?;
-        assert_eq!(pipeline.run(paper, Chunk).await?, Some(Embed));
+        assert_eq!(pipeline.run(paper, Metadata).await?, Some(Embed));
+        assert!(pipeline.passages.count_for_paper(paper).await? > 0);
         Ok(())
     }
 

@@ -96,6 +96,41 @@ async fn grounding_fixture() -> TestResult<Db> {
 }
 
 #[tokio::test]
+async fn early_keyword_hits_require_active_enrichment_and_stay_in_scope() -> TestResult {
+    let db = grounding_fixture().await?;
+    db.call(|conn| {
+        conn.execute_batch(
+            "UPDATE paper SET status='processing' WHERE id=1;
+            INSERT INTO topic (id,name,name_key,created_at,updated_at)
+                SELECT 2,'Other','other',created_at,updated_at FROM topic WHERE id=1;
+            INSERT INTO job (paper_id,stage,status,updated_at) VALUES (1,'metadata','running','');",
+        )?;
+        Ok(())
+    })
+    .await?;
+    let service = SearchService::new(db.clone(), RetrievalConfig::default(), None);
+    let check = |topic, mode| {
+        let service = &service;
+        async move {
+            let result = service
+                .search(topic, "Scaled", mode, &SearchFilter::default(), 5)
+                .await?;
+            Ok::<_, AppError>(result.hits.len())
+        }
+    };
+    assert_eq!(check(TOPIC, SearchMode::Keyword).await?, 1);
+    assert_eq!(check(TopicId::new(2), SearchMode::Keyword).await?, 0);
+    assert_eq!(check(TOPIC, SearchMode::Hybrid).await?, 0);
+    db.call(|conn| {
+        conn.execute("UPDATE job SET stage='extract'", [])?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(check(TOPIC, SearchMode::Keyword).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn hybrid_ranks_grounding_fixtures_in_top_five_and_preserves_citations() -> TestResult {
     let db = grounding_fixture().await?;
     let search = SearchService::new(

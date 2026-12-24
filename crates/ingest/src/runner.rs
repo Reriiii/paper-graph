@@ -451,7 +451,7 @@ mod tests {
         let (mut lib, runner) = Library::setup(Fake::Pdf, 2)?;
         let paper = lib.upload().await?;
         let (stop, worker) = start(runner);
-        for stage in [Metadata, Chunk, Embed, References, Connect] {
+        for stage in [Chunk, Metadata, Embed, References, Connect] {
             let event = lib.event().await?;
             assert_eq!(
                 (event.paper_id, event.status, event.stage),
