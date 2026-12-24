@@ -772,14 +772,15 @@ impl AskService {
             }
             data["candidate"] = json!({"action":step.action,"result":proposal.claim,
                 "cited_ids":proposal.proof,"program":if step.action=="calculate"{step.value.as_str()}else{""}});
+            if interactive && !proposal.prepare_review(question, &all, &mut data["candidate"]) {
+                progress("abstained");
+                return Ok(ValidatedAnswer::not_found());
+            }
             self.check_budget().await?;
             progress("review");
             let search = interactive && !last_read;
             let mut audit = REVIEW.to_owned();
             if interactive {
-                if !proposal.prepare_review(question, &all, &mut data["candidate"]) {
-                    return Ok(ValidatedAnswer::not_found());
-                }
                 audit.push_str("\nCheck each entry in claims only against its own cited_ids. Reject the whole answer if any assertion lacks support. Check who performed each action, and whether a negation refers to the exact property asked about.");
             }
             if search {

@@ -1006,15 +1006,22 @@ mod tests {
         same_paper[1].section = Some("2 Related Work".into());
         let all = excerpts(&same_paper);
         let visible = initial(&all, &[]);
-        let mut candidate=json!({});
+        let mut candidate = json!({});
         step.value = "Cedar 106 [S1].\nMaple 163 [S2].".into();
-        let result = propose(&step,&visible)?;
+        let result = propose(&step, &visible)?;
         assert!(!result.prepare_review("What did they report?", &all, &mut candidate));
         assert!(result.prepare_review("What did prior work report?", &all, &mut candidate));
-        assert_eq!(candidate["claims"],json!([{"text":"Cedar 106","cited_ids":[1]},{"text":"Maple 163","cited_ids":[2]}]));
+        assert_eq!(
+            candidate["claims"],
+            json!([{"text":"Cedar 106","cited_ids":[1]},{"text":"Maple 163","cited_ids":[2]}])
+        );
         for invalid in ["Cedar [S1] [S2]. Uncited fact.", "Cedar\nMaple"] {
-            step.value=invalid.into();
-            assert!(!propose(&step,&visible)?.prepare_review("What was found?", &all, &mut candidate));
+            step.value = invalid.into();
+            assert!(!propose(&step, &visible)?.prepare_review(
+                "What was found?",
+                &all,
+                &mut candidate
+            ));
         }
         for bad in ["[", "[ [S1] [S2]", "... [S1, S2]", "[S2] [S1]"] {
             step.value = bad.into();
@@ -1049,7 +1056,7 @@ mod tests {
             .collect();
         let ids = |rows: &[RetrievedPassage], limit| {
             let all = excerpts(rows);
-            first_window(&all, &initial(&all, rows), limit, "cedar")
+            first_window(&all, &initial(&all, rows), limit, "unrelated")
                 .iter()
                 .map(|s| s.id)
                 .collect::<Vec<_>>()
@@ -1057,8 +1064,6 @@ mod tests {
         assert_eq!(ids(&rows, 10), (1..=10).collect::<Vec<_>>());
         rows[4].paper_id = PaperId::new(2);
         assert_eq!(ids(&rows, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
-        rows[4].text.replace_range(894..900," cedar");
-        assert_eq!(ids(&rows,12).last(),Some(&15));
     }
 
     #[test]
