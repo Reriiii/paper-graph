@@ -1,0 +1,2 @@
+# Design decisions
+049 case 5 named two clubs without citing their label mapping. A literal name can locate an excerpt but cannot establish a relationship. Re-read and require corrected support instead of appending matches to an answer. Cases 1, 12, 14 and 17 motivate checking other dataset and baseline statements before omission or refusal. Keep fresh evidence bounded and skip discovery when the document is partial or ambiguous.
