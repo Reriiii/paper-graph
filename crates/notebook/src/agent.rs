@@ -561,8 +561,11 @@ impl AskService {
                 let existing: HashSet<_> = visible.iter().map(|s| s.id).collect();
                 visible.extend(ranked.into_iter().filter(|s| !existing.contains(&s.id)));
             }
-            if interactive {
-                visible = evidence::window(&all, &visible, if direct { 12 } else { 32 });
+            if interactive && reads == 0 && !hits.is_empty() {
+                visible =
+                    evidence::first_window(&all, &visible, if direct { 12 } else { 32 }, question);
+            } else if interactive {
+                visible = evidence::window(&all, &visible, 32);
             } else {
                 visible.truncate(32);
             }

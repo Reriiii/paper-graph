@@ -88,6 +88,37 @@ async fn interactive(
 }
 
 #[tokio::test]
+async fn clipped_passage_keeps_the_answer_sentence_and_original_id() -> Result<(), Box<dyn Error>> {
+    let prefix = format!("{}.", "background ".repeat(24));
+    let fact = "The Pelican telescope weighs 450 kilograms.";
+    let source = format!("{}{}", format!("{prefix} ").repeat(14), fact);
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"450 kilograms","ids":[15]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (outcome, proof) = interactive(
+        reader.clone(),
+        &source,
+        "What is the weight of the Pelican telescope?",
+    )
+    .await?;
+    let calls = reader.requests();
+    let [llm::traits::InputMessage::User(input)] = calls[0].request.input.as_slice() else {
+        return Err("missing prompt".into());
+    };
+    let data: serde_json::Value = serde_json::from_str(input)?;
+    assert!(input.contains(fact));
+    assert_eq!(
+        data["evidence"].as_array().ok_or("missing evidence")?.len(),
+        12
+    );
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(proof.first().map(|p| p.quote.as_str()), Some(fact));
+    Ok(())
+}
+
+#[tokio::test]
 async fn dataset_provenance_requires_the_studys_own_evidence() -> Result<(), Box<dyn Error>> {
     let prior = "Prior work proposed a benchmark derived from the Cedar4D dataset.";
     let direct = "We used Cedar4D dataset to construct our benchmark.";

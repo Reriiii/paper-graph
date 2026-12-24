@@ -1503,13 +1503,18 @@ fn passage_relevant(
 }
 
 pub(crate) fn match_expression(query: &str) -> String {
-    terms(query)
-        .filter(|s| !STOP.iter().any(|w| s.eq_ignore_ascii_case(w)))
-        .take(32)
+    query_terms(query)
         // Alphanumeric words cannot contain a quote or escape the literal.
         .map(|word| format!("\"{word}\""))
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+/// Bounded query words shared by keyword retrieval and the initial evidence window.
+pub fn query_terms(query: &str) -> impl Iterator<Item = &str> {
+    terms(query)
+        .filter(|s| !STOP.iter().any(|w| s.eq_ignore_ascii_case(w)))
+        .take(32)
 }
 
 // Keep scope, body and metadata constraints identical for both eligibility rules.

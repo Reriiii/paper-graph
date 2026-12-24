@@ -233,6 +233,71 @@ pub(super) fn initial<'a>(
     rows
 }
 
+// Only shift the clipped prose passage. Preserve higher-ranked evidence, stable
+// IDs, and the complete-row policy of window().
+pub(super) fn first_window<'a>(
+    all: &'a [Excerpt<'a>],
+    ranked: &[&'a Excerpt<'a>],
+    limit: usize,
+    question: &str,
+) -> Vec<&'a Excerpt<'a>> {
+    let mut visible = window(all, ranked, limit);
+    let Some(last) = visible.last().copied() else {
+        return visible;
+    };
+    if visible.len() != limit || last.row_id.is_some() {
+        return visible;
+    }
+    let same = |e: &&Excerpt<'_>| e.row.passage_id == last.row.passage_id;
+    let count = visible.iter().rev().take_while(|e| same(e)).count();
+    let start = limit - count;
+    let Some(rest) = ranked.get(start..) else {
+        return visible;
+    };
+    let parts = &rest[..rest.iter().take_while(|e| same(e)).count()];
+    if parts.len() <= count
+        || !parts
+            .iter()
+            .take(count)
+            .map(|s| s.id)
+            .eq(visible[start..].iter().map(|s| s.id))
+    {
+        return visible;
+    }
+    let words: HashSet<_> = search::hybrid::query_terms(question)
+        .filter(|w| w.len() >= 3)
+        .map(str::to_lowercase)
+        .collect();
+    let scores: Vec<_> = parts
+        .iter()
+        .map(|e| {
+            e.text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.len() >= 3)
+                .map(str::to_lowercase)
+                .filter(|w| words.contains(w))
+                .collect::<HashSet<_>>()
+                .len()
+        })
+        .collect();
+    let mut best = 0;
+    let mut score = scores[..count].iter().sum::<usize>();
+    let mut high = score;
+    for (i, (old, new)) in scores.iter().zip(scores.iter().skip(count)).enumerate() {
+        score = score - old + new;
+        if score > high {
+            high = score;
+            best = i + 1;
+        }
+    }
+    // The start of a chunk can repeat the end of its neighbor.
+    if high == 0 && start > 0 {
+        best = (parts.len() - count) / 2;
+    }
+    visible[start..].copy_from_slice(&parts[best..best + count]);
+    visible
+}
+
 pub(super) fn caption(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let mut words = line.split_whitespace();
