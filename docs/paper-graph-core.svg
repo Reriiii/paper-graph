@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="990" viewBox="0 0 1440 990" role="img" aria-labelledby="title desc">
-  <title id="title">Paper Graph · Evidence flow in interactive NVIDIA chat</title>
-  <desc id="desc">PDFs are parsed in an isolated process and indexed in SQLite. Chat limits evidence to the selected papers. It can compare indexed values directly, verify a page image if enabled or retrieve and review passages. Citation and revision checks precede a saved answer or refusal.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1120" viewBox="0 0 1440 1120" role="img" aria-labelledby="title desc">
+  <title id="title">Paper Graph v0.5.0 · Evidence flow in interactive NVIDIA chat</title>
+  <desc id="desc">PDFs are parsed in an isolated process and indexed in SQLite. Chat limits evidence to the selected papers. It can compare indexed values directly, verify a page image if enabled or retrieve and review passages. For multi-paper questions, strong vector matches can survive the rerank cutoff. The reader receives up to 12 or 32 excerpts with original IDs. Citation and revision checks precede a saved answer or refusal.</desc>
   <defs>
     <style>
       text { text-anchor: middle; font: 23px Arial, Helvetica, "Liberation Sans", sans-serif; fill: #192e40 }
@@ -76,7 +76,7 @@
       <circle cx="30" cy="30" r="26"/><path d="M30 13V31L43 39" stroke-width="4"/>
     </g>
   </defs>
-  <rect width="1440" height="990" fill="white"/>
+  <rect width="1440" height="1120" fill="white"/>
   <g id="index">
     <title>Isolated PDF extraction with optional PP-OCRv4 for sparse pages</title>
     <rect x="14" y="14" width="1412" height="208" rx="14" fill="#eff7ff" stroke="#4c86ad" stroke-width="2"/>
@@ -101,7 +101,7 @@
     </g>
     <text x="258" y="184">Native</text>
     <text x="324" y="132" class="head blue">/</text>
-    <text x="389" y="184">PP-OCR</text>
+    <text x="389" y="184">PP-OCRv4</text>
     <path d="M454 130H502" class="flow"/>
     <g class="line" stroke="#326f98">
       <path d="M526 95H581M526 107H566M526 119H581M526 131H574M526 143H560" stroke-width="4"/>
@@ -121,7 +121,7 @@
       <rect x="1054" y="126" width="64" height="24" rx="4"/>
     </g>
     <use href="#vectors" x="1171" y="84"/><use href="#graph" x="1297" y="89"/>
-    <text x="952" y="184">FTS5</text><text x="1073" y="184">Chunks</text>
+    <text x="952" y="184">FTS5</text><text x="1073" y="184">Passages</text>
     <text x="1201" y="184">Vectors</text><text x="1327" y="184">Graph</text>
   </g>
 
@@ -151,8 +151,8 @@
   </g>
   <!-- Alternative evidence routes. Table 1 values from the 043 regression report. -->
   <g id="local">
-    <rect x="14" y="394" width="400" height="379" rx="14" fill="#fff6e9" stroke="#bf772a" stroke-width="2"/>
-    <text x="214" y="436" class="stage amber">Local comparison</text>
+    <rect x="14" y="394" width="400" height="509" rx="14" fill="#fff6e9" stroke="#bf772a" stroke-width="2"/>
+    <text x="214" y="436" class="stage amber">Local evidence</text>
     <g transform="translate(49 464)">
       <rect width="330" height="122" fill="white"/>
       <path fill="#f9dfb6" d="M0 0H330V33H0Z"/>
@@ -174,11 +174,14 @@
     <text x="232" y="654">Group · Metric · Unit</text>
     <path d="M214 670V701" class="flow"/>
     <text x="214" y="741" class="stage green">max = 81.4</text>
+    <path d="M40 771H388" stroke="#d7ac75" stroke-width="2"/>
+    <text x="214" y="807" class="small amber">Table 3a · CSQA · p. 12</text>
+    <text x="214" y="853" class="head green">0.802 − 0.769 = 0.033</text>
   </g>
 
   <g id="vision">
     <title>Optional two-read verification using local vision, Kaggle or NVIDIA Super</title>
-    <rect x="444" y="394" width="416" height="379" rx="14" fill="#fffaf2" stroke="#bf772a" stroke-width="2" class="optional"/>
+    <rect x="444" y="394" width="416" height="509" rx="14" fill="#fffaf2" stroke="#bf772a" stroke-width="2" class="optional"/>
     <text x="652" y="436" class="stage amber">Visual verification</text>
     <g transform="translate(491 458)">
       <use href="#paper" transform="scale(1.5)"/>
@@ -203,37 +206,65 @@
     <use href="#eye" transform="translate(513 700) scale(.92)"/>
     <text x="660" y="737" class="label">2 reads</text>
     <use href="#shield" transform="translate(755 710) scale(.61)"/>
+    <path d="M470 771H834" stroke="#d7ac75" stroke-width="2"/>
+    <text x="652" y="807" class="small amber">Chart · same page</text>
+    <g fill="#e5f4ec" stroke="#39866c" stroke-width="2">
+      <rect x="497" y="829" width="58" height="33" rx="5"/>
+      <rect x="564" y="829" width="58" height="33" rx="5"/>
+      <rect x="631" y="829" width="58" height="33" rx="5"/>
+    </g>
+    <path class="line" stroke="#23618b" d="M508 855L527 838L545 846M575 846L594 851L611 838M642 838L659 855L679 846" style="stroke-width:3"/>
+    <path d="M702 845H738" class="flow"/>
+    <use href="#shield" transform="translate(750 824) scale(.68)"/>
   </g>
 
   <g id="retrieval">
-    <title>Reciprocal rank fusion, optional graph expansion and reranking, then at most one shared recovery</title>
-    <rect x="890" y="394" width="536" height="379" rx="14" fill="#fff6e9" stroke="#bf772a" stroke-width="2"/>
-    <text x="1158" y="436" class="stage amber">Hybrid retrieval</text>
-    <use href="#lens" transform="translate(941 460) scale(.8)"/>
-    <use href="#vectors" transform="translate(1063 454) scale(.82)"/>
-    <text x="965" y="540" class="small">BM25</text>
-    <text x="1088" y="540" class="small">Cosine</text>
-    <path d="M965 551V569H1027V594" class="flow"/>
-    <path d="M1088 551V569H1027" class="optional" fill="none" stroke="#354959" stroke-width="2.8"/>
-    <rect x="942" y="597" width="170" height="48" rx="7" fill="white" stroke="#bb813d" stroke-width="1.8"/>
-    <text x="1027" y="629" class="label">RRF</text>
-    <path d="M1112 621H1191" class="flow"/>
-    <rect x="1195" y="597" width="178" height="48" rx="7" fill="white" stroke="#bb813d" stroke-width="1.8" class="optional"/>
-    <text x="1284" y="629" class="label">Rerank</text>
-    <use href="#graph" transform="translate(1260 456) scale(.81)"/>
-    <text x="1284" y="540" class="small">Graph</text>
-    <path d="M1284 551V568H1152V617" class="flow optional"/>
-    <path d="M1284 645V667H1027V686" class="flow"/>
-    <use href="#book" transform="translate(932 691) scale(.73)"/>
-    <text x="1036" y="721" class="label">Reader</text>
-    <path d="M1096 712H1190" class="flow"/>
-    <use href="#shield" transform="translate(1205 691) scale(.71)"/>
-    <text x="1315" y="721" class="label">Reviewer</text>
-    <path d="M1315 733V750H1195M1093 750H1036V731" class="flow optional"/>
-    <text x="1144" y="756" class="small amber">≤ 1 fix</text>
+    <title>Auto checks index coverage. Standard multi-paper retrieval protects semantic matches and can blend them back after reranking. Graph assistance is a separate option.</title>
+    <rect x="890" y="394" width="536" height="509" rx="14" fill="#fff6e9" stroke="#bf772a" stroke-width="2"/>
+    <text x="1158" y="436" class="stage amber">Adaptive retrieval</text>
+    <use href="#lens" transform="translate(941 457) scale(.72)"/>
+    <use href="#vectors" transform="translate(1091 452) scale(.73)"/>
+    <use href="#graph" transform="translate(1310 456) scale(.72)"/>
+    <text x="963" y="528" class="small">BM25</text>
+    <text x="1114" y="528" class="small">Cosine</text>
+    <text x="1332" y="528" class="small">Graph</text>
+    <path d="M963 539V551H1038V564" class="flow"/>
+    <path d="M1114 539V551H1038" class="optional" fill="none" stroke="#354959" stroke-width="2.8"/>
+    <rect x="920" y="568" width="224" height="47" rx="7" fill="white" stroke="#bb813d" stroke-width="1.8"/>
+    <text x="1032" y="599" class="label">RRF · up to 24</text>
+    <path d="M1144 592H1202" class="flow"/>
+    <path d="M1332 539V550H1173V587" class="flow optional"/>
+    <rect x="1206" y="568" width="190" height="47" rx="7" fill="white" stroke="#bb813d" stroke-width="1.8" class="optional"/>
+    <text x="1301" y="599" class="label">Rerank</text>
+    <path d="M1301 615V643" class="flow"/>
+    <rect x="1206" y="647" width="190" height="50" rx="7" fill="white" stroke="#bb813d" stroke-width="1.8" class="optional"/>
+    <g stroke-width="5" stroke-linecap="round">
+      <path stroke="#327fa9" d="M1225 660H1254M1225 676H1254"/>
+      <path stroke="#bf772a" d="M1225 668H1254M1225 684H1254"/>
+    </g>
+    <text x="1324" y="680" class="label">Blend</text>
+    <path d="M1206 672H1148" class="flow"/>
+    <rect x="920" y="647" width="224" height="50" rx="7" fill="white" stroke="#bb813d" stroke-width="1.8"/>
+    <text x="1032" y="679" class="label">5 / 10 / 20 hits</text>
+    <path d="M1032 697V720" class="flow"/>
+    <rect x="920" y="724" width="476" height="54" rx="7" fill="#fff" stroke="#bb813d" stroke-width="1.8"/>
+    <g fill="#84badb" stroke="#356c94" stroke-width="1.2">
+      <rect x="940" y="740" width="32" height="22" rx="3"/><rect x="978" y="740" width="32" height="22" rx="3"/>
+      <rect x="1016" y="740" width="32" height="22" rx="3"/><rect x="1054" y="740" width="16" height="22" rx="3" fill="#c3e3f4"/>
+      <rect x="1076" y="740" width="16" height="22" rx="3" fill="#c3e3f4"/><rect x="1098" y="740" width="16" height="22" rx="3" fill="#c3e3f4"/>
+    </g>
+    <text x="1256" y="759" class="label">12 / 32 excerpts</text>
+    <path d="M1032 778V800" class="flow"/>
+    <use href="#book" transform="translate(933 804) scale(.73)"/>
+    <text x="1036" y="836" class="label">Reader</text>
+    <path d="M1096 827H1190" class="flow"/>
+    <use href="#shield" transform="translate(1205 806) scale(.71)"/>
+    <text x="1315" y="836" class="label">Reviewer</text>
+    <path d="M1315 848V873H1224M1065 873H1036V846" class="flow optional"/>
+    <text x="1144" y="880" class="small amber">≤ 1 recovery</text>
   </g>
 
-  <g id="validation">
+  <g id="validation" transform="translate(0 130)">
     <path d="M214 773V803H652V831" class="flow"/>
     <path d="M1160 773V803H652" fill="none" stroke="#354959" stroke-width="2.8"/>
     <path d="M652 773V803" class="optional" stroke="#354959" stroke-width="2.8"/>

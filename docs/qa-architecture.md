@@ -1,6 +1,6 @@
 # Decision 001 · Grounded answers in Paper Graph
 
-**Status** Partially implemented in [Paper Graph v0.4.0](paper-graph-core.svg).
+**Status** Partially implemented in [Paper Graph v0.5.0](paper-graph-core.svg).
 The interactive flow below records what ships. The later design and evaluation
 criteria also cover work that remains experimental.
 See the [paired study](../specs/021-verified-evidence/architecture-review.md)
@@ -16,7 +16,7 @@ The [041 regression report](../specs/041-recover-pdf-evidence/results.vi.md)
 describes how chat uses positioned table cells and calibrated vector series before
 calling a visual reader. Existing PDFs need reprocessing to gain those passages.
 
-## Interactive chat in v0.4.0
+## Interactive chat in v0.5.0
 
 The [system diagram](paper-graph-core.svg) connects the PDF worker, storage
 and chat. The [025–029 experiments](../specs/029-evidence-diagnostics/results.md)
@@ -36,8 +36,16 @@ flowchart TD
     C -->|Needs retrieval| E[Resolve Auto choices and check index]
     E -->|Standard chat| D[Standard retrieval and validation]
     D --> Z
-    E -->|Interactive NVIDIA chat| G[Hybrid retrieval with optional graph assistance]
-    G --> R{One direct fact in a complete paper?}
+    E -->|Ready index| F[FTS5 and cosine via reciprocal rank fusion]
+    E -->|No ready index| W[Keyword fallback]
+    F -->|Ordinary multi-paper| M[Protect strong semantic matches]
+    F -->|Other scopes| G[Single paper, graph or comparison policy]
+    M --> X[Optional rerank and semantic blend]
+    G --> Y[Optional rerank]
+    W --> Y
+    X --> D2[Select passages and preserve row groups]
+    Y --> D2
+    D2 --> R{One direct fact in a complete paper?}
     R -->|Yes| H[Focused reader up to 12 excerpts]
     R -->|No| K[Full reader up to 32 excerpts]
     H --> P{Reader result}
@@ -57,6 +65,28 @@ flowchart TD
 ```
 
 The diagram describes ordinary chat. Graph pairs use their own preflight.
+Search can show keyword results while vector indexing is pending. A stalled
+automatic NVIDIA indexing batch pauses background retries. Users can retry
+index preparation explicitly. Chat Auto uses an index only when it covers
+the selected papers. With `bge_cohere = true`, Auto prefers BGE-M3 and
+Cohere. In that configuration, Cohere may receive scoped passages even
+on keyword fallback. See [routing and costs](configuration.md#retrieval-in-chat).
+
+In ordinary multi-paper retrieval, the two search lists contain up to
+50 candidates each. With reranking enabled, up to 24 candidates are scored.
+Strong vector matches can keep slots before that cutoff and re-enter the
+final order alongside reranked passages. The first result stays first.
+The graph and detailed comparison paths retain their own ordering.
+When several papers compete for the first prompt, the reader can keep
+the first three prose passages and share the remaining space among later
+passages. Grouped rows stay intact. A clipped passage can shift toward
+matching terms without changing excerpt identifiers.
+
+The [36-paper evaluation](../specs/048-adaptive-retrieval/results.vi.md)
+found a matching paragraph in 84 of 103 top-ten lists. Only 79 first
+prompts retained one. Keeping Cohere's order on the same candidate pool
+also reached 79 prompts, with more complete coverage in that sample.
+
 Local comparisons require a complete paper and can abstain. A numbered equation
 can bring adjacent text from its page. The interactive reader and reviewer share
 at most one recovery. New single-paper turns can reuse one positive review for
