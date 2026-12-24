@@ -83,16 +83,20 @@ impl ValidatedAnswer {
     }
     const NOT_FOUND: &str = "I couldn't find this in the papers in this topic.";
 
+    pub(crate) fn vietnamese(question: &str) -> bool {
+        // Detect Vietnamese-specific letters without treating every accent as Vietnamese.
+        question
+            .chars()
+            .any(|c| matches!(c, 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | 'ă' | 'Ă' | 'Ạ'..='ỹ'))
+            || question.to_lowercase().contains("là gì")
+    }
+
     // Keep specific guidance (e.g. an image-only PDF) intact.
     pub(crate) fn scope_refusal(&mut self, question: &str, papers: usize) {
         if self.outcome != Outcome::NotFound || self.text != Self::NOT_FOUND {
             return;
         }
-        // Detect Vietnamese-specific letters without treating every accent as Vietnamese.
-        let vietnamese = question
-            .chars()
-            .any(|c| matches!(c, 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | 'ă' | 'Ă' | 'Ạ'..='ỹ'))
-            || question.to_lowercase().contains("là gì");
+        let vietnamese = Self::vietnamese(question);
         self.text = match (vietnamese, papers) {
             (true, 0) => {
                 "Chưa tìm thấy đủ bằng chứng trong các tài liệu của chủ đề này để trả lời."

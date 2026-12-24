@@ -29,7 +29,7 @@ use search::hybrid::{
 };
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use store::{
-    conversations::{ConversationRepo, Message},
+    conversations::{ConversationRepo, Message, SourceSnapshot},
     db::Db,
     papers::PaperRepo,
     passages::PassageRepo,
@@ -226,6 +226,135 @@ async fn cite_visual(
 
 // A conjunction alone can introduce a new topic. Require a question about a
 // prior subject, e.g. "How is it trained?" or "What are its limitations?".
+enum SourceChoice {
+    Selection,
+    Named(PaperId),
+    Previous(PaperId),
+    Clarify,
+}
+
+async fn resolve_source(
+    db: &Db,
+    topic: TopicId,
+    snapshot: &SourceSnapshot,
+    question: &str,
+    history: &[Message],
+) -> Result<SourceChoice, AppError> {
+    use SourceChoice::{Clarify, Named, Previous, Selection};
+    if snapshot.ready_titles().len() < 2 {
+        return Ok(Selection);
+    }
+    let words = |s: &str| {
+        format!(
+            " {} ",
+            s.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    let q = words(question);
+    let mentions = |terms: &[&str]| terms.iter().any(|term| q.contains(&format!(" {term} ")));
+    if mentions(&[
+        "papers",
+        "studies",
+        "documents",
+        "compare",
+        "versus",
+        "vs",
+        "across sources",
+        "related to",
+        "cited by",
+        "liên quan đến",
+        "so sánh",
+        "các bài",
+        "hai bài",
+        "từng bài",
+        "mỗi bài",
+        "các nghiên cứu",
+        "hai tài liệu",
+    ]) {
+        return Ok(Selection);
+    }
+    let mut named = snapshot.ready_titles().filter(|(_, title)| {
+        let name = words(title);
+        (name.trim().contains(' ')
+            || question
+                .to_lowercase()
+                .contains(&format!("\"{}\"", title.to_lowercase())))
+            && q.contains(&name)
+    });
+    if let Some((id, _)) = named.next() {
+        return Ok(if named.next().is_some() {
+            Clarify
+        } else {
+            Named(id)
+        });
+    }
+    if !is_follow_up(question)
+        && !mentions(&[
+            "they",
+            "their",
+            "the authors",
+            "this paper",
+            "the paper",
+            "this study",
+            "the study",
+            "the baseline",
+            "họ",
+            "các tác giả",
+            "nhóm tác giả",
+            "bài này",
+            "bài báo này",
+            "nghiên cứu này",
+            "tài liệu này",
+        ])
+    {
+        return Ok(Selection);
+    }
+    let Some(last) = history
+        .last()
+        .filter(|m| m.role == MessageRole::Assistant && m.outcome == Some(Outcome::Answered))
+    else {
+        return Ok(Clarify);
+    };
+    let Some(first) = last.citations.first() else {
+        return Ok(Clarify);
+    };
+    let mut matches = snapshot
+        .ready_titles()
+        .filter(|(_, title)| *title == first.source.snapshot_paper_title);
+    let Some((id, title)) = matches.next() else {
+        return Ok(Clarify);
+    };
+    if matches.next().is_some() {
+        return Ok(Clarify);
+    }
+    let repo = PassageRepo::new(db.clone());
+    for citation in &last.citations {
+        let source = &citation.source;
+        if source.snapshot_paper_title != title
+            || !repo
+                .current_citation(
+                    topic,
+                    &domain::dto::CitationView {
+                        marker: source.marker.clone(),
+                        paper_id: Some(id),
+                        passage_id: source.passage_id,
+                        paper_title: title.into(),
+                        page: source.snapshot_page.clone(),
+                        quote: source.snapshot_quote.clone(),
+                    },
+                )
+                .await?
+        {
+            return Ok(Clarify);
+        }
+    }
+    Ok(Previous(id))
+}
+
 fn is_follow_up(question: &str) -> bool {
     let mut words = question
         .split(|ch: char| !ch.is_alphanumeric())
@@ -807,7 +936,30 @@ impl AskService {
                 clarification.text = SPLIT_QUESTION.into();
                 return Ok(clarification);
             }
-            let query = retrieval_query(question, &history);
+            let choice = if interactive {
+                resolve_source(&self.db, topic, &snapshot, question, &history).await?
+            } else {
+                SourceChoice::Selection
+            };
+            let query = if matches!(choice, SourceChoice::Named(_)) {
+                Cow::Borrowed(question)
+            } else {
+                retrieval_query(question, &history)
+            };
+            let scope = match choice {
+                SourceChoice::Selection => scope.clone(),
+                SourceChoice::Named(id) | SourceChoice::Previous(id) => vec![id],
+                SourceChoice::Clarify => {
+                    local = true;
+                    let mut answer = ValidatedAnswer::not_found();
+                    answer.text = if ValidatedAnswer::vietnamese(question) {
+                        "Bạn muốn hỏi về bài nào? Hãy chọn một nguồn hoặc ghi tên đầy đủ của bài trong câu hỏi."
+                    } else {
+                        "Which paper do you mean? Please select one source or include its full title in your question."
+                    }.into();
+                    return Ok(answer);
+                }
+            };
             let single = snapshot.sole_ready_source();
             let local_scope = single
                 .as_ref()

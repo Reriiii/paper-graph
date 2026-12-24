@@ -108,6 +108,7 @@ pub struct SourceSnapshot {
 
 #[derive(PartialEq)]
 struct SourceIdentity {
+    title: String,
     created: String,
     updated: String,
     digest: Option<String>,
@@ -120,7 +121,7 @@ fn source_identities(
     scope: &[PaperId],
 ) -> Result<std::collections::HashMap<PaperId, SourceIdentity>, StoreError> {
     let mut statement = db.prepare(
-        "SELECT p.id,p.created_at,p.updated_at,p.content_hash,f.stored_name
+        "SELECT p.id,p.created_at,p.updated_at,p.content_hash,f.stored_name,p.title
          FROM topic_paper t JOIN paper p ON p.id=t.paper_id
          LEFT JOIN paper_file f ON f.paper_id=p.id
          WHERE t.topic_id=?1 AND p.status='ready'
@@ -134,6 +135,7 @@ fn source_identities(
                 updated: row.get(2)?,
                 digest: row.get(3)?,
                 stored: row.get(4)?,
+                title: row.get(5)?,
             },
         ))
     })?;
@@ -141,6 +143,13 @@ fn source_identities(
 }
 
 impl SourceSnapshot {
+    /// Ready papers inside this turn's authorized selection.
+    pub fn ready_titles(&self) -> impl ExactSizeIterator<Item = (PaperId, &str)> {
+        self.identities
+            .iter()
+            .map(|(&id, source)| (id, source.title.as_str()))
+    }
+
     /// Resolve All sources for this turn only. Never narrow a fixed selection.
     #[must_use]
     pub fn sole_ready_source(&self) -> Option<PaperId> {
