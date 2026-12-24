@@ -1941,6 +1941,57 @@ fn chunks(source: &str) -> Result<Vec<NewPassage>, std::num::TryFromIntError> {
         .collect::<Result<Vec<_>, std::num::TryFromIntError>>()
 }
 
+#[tokio::test]
+async fn maximum_gain_requires_every_aligned_row() -> Result<(), Box<dyn Error>> {
+    let source = "Table 8a: Trial (2 rows)\nRow: Lake | 2 runs: 0.901 | 4 runs: 0.922\n\nTable 8a: Trial (2 rows)\nRow: Hill | 2 runs: 0.799 | 4 runs: 0.853";
+    for (input, valid) in [
+        (source.to_owned(), true),
+        (source.replace("2 rows", "3 rows"), false),
+        (source.replace("Hill", "Lake"), false),
+        (source.replace("0.853", "?"), false),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &input).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let paper = corpus.paper_ids["origin.md"];
+        let mut data = chunks(&input)?;
+        for p in &mut data {
+            p.section = Some(domain::dto::TABLE_ROW_SECTION.into());
+        }
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(paper, data)
+            .await?;
+        let (tx, mut rx) = mpsc::channel(30);
+        service
+            .run(
+                corpus.topic,
+                None,
+                "What is the maximum gain from more runs across datasets?".into(),
+                vec![paper],
+                None,
+                &tx,
+            )
+            .await?;
+        let mut done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => assert_eq!(text, "0.054 [S1] [S2]"),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    assert_eq!(citations.len(), if valid { 2 } else { 0 });
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done && reader.requests().is_empty());
+    }
+    Ok(())
+}
+
 const METRICS: &str = include_str!("../../../../fixtures/grounding/agentic/sources/metrics.md");
 
 #[tokio::test]

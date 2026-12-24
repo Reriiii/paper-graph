@@ -1,5 +1,6 @@
 //! Opt-in, single-turn evidence search with model review.
 mod comparison;
+pub(crate) use comparison::maximum_difference;
 mod evidence;
 mod panels;
 mod table;
@@ -157,7 +158,9 @@ pub(crate) async fn pdf_comparison(
     let caption = evidence::caption_request(question);
     let group = comparison::group(&lower);
     let role = table::request(&lower);
+    let gain = table::gain_unit(&lower);
     if role.is_none()
+        && gain.is_none()
         && column.is_none()
         && rank.is_none()
         && panels.is_none()
@@ -171,6 +174,12 @@ pub(crate) async fn pdf_comparison(
         return Ok(None);
     };
     let mut excerpts = evidence::excerpts(&body);
+    if let Some(unit) = gain {
+        evidence::group_rows(&mut excerpts);
+        return Ok(Some(
+            table::maximum_gain(unit, &excerpts).unwrap_or_else(ValidatedAnswer::not_found),
+        ));
+    }
     if let Some(query) = column {
         evidence::group_rows(&mut excerpts);
         return Ok(Some(

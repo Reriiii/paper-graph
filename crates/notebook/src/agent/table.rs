@@ -188,6 +188,95 @@ pub(super) fn rank(query: &Column<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedA
     Some(propose(&step, &visible).ok()?.answer)
 }
 
+pub(super) fn gain_unit(question: &str) -> Option<&str> {
+    let (body, tail) = question.split_once('?').unwrap_or((question, ""));
+    if !tail.is_empty()
+        && (!tail.trim().starts_with("your answer should be ") || tail.contains('?'))
+    {
+        return None;
+    }
+    let request = body.strip_prefix("what is the ")?;
+    let request = request
+        .strip_prefix("maximum gain ")
+        .or_else(|| request.strip_prefix("largest improvement "))?;
+    let request = request.strip_prefix("obtained ").unwrap_or(request);
+    let unit = request
+        .strip_prefix("by adding more ")
+        .or_else(|| request.strip_prefix("from more "))?;
+    let (unit, scope) = unit.split_once(' ')?;
+    (unit.chars().all(char::is_alphabetic)
+        && matches!(
+            scope,
+            "in all the datasets tested"
+                | "across all datasets"
+                | "across datasets"
+                | "over all datasets"
+        ))
+    .then_some(unit)
+}
+
+// Only reconstructed panels carry a checked total. Require every row before taking a maximum.
+pub(super) fn maximum_gain(unit: &str, all: &[Excerpt<'_>]) -> Option<ValidatedAnswer> {
+    let count = |s: &str| {
+        let (n, word) = s.split_once(' ')?;
+        word.eq_ignore_ascii_case(unit)
+            .then_some(n.parse::<u32>().ok()?)
+    };
+    let mut key = None;
+    for e in all.iter().filter(|e| {
+        e.row.section.as_deref() == Some(domain::dto::TABLE_ROW_SECTION) && e.row_id == Some(e.id)
+    }) {
+        let Some((_, line)) = e.row.text.split_once('\n') else {
+            continue;
+        };
+        if !line
+            .split(" | ")
+            .skip(1)
+            .any(|field| field.split_once(": ").and_then(|(h, _)| count(h)).is_some())
+        {
+            continue;
+        }
+        let current = caption(&e.row.text)?;
+        if key.as_ref().is_some_and(|k| k != &current) {
+            return None;
+        }
+        key = Some(current);
+    }
+    let panel = rows(all, &key?)?;
+    let mut names = std::collections::HashSet::new();
+    let suffix = format!(" ({} rows)", panel.len());
+    let mut pairs = Vec::new();
+    for r in &panel {
+        let e = r.parts.first()?;
+        if r.axis != "Row"
+            || !names.insert(r.name.to_lowercase())
+            || e.row.section.as_deref() != Some(domain::dto::TABLE_ROW_SECTION)
+            || !e.row.text.lines().next()?.ends_with(&suffix)
+        {
+            return None;
+        }
+        let [(a, x), (b, y)] = r.scores.as_slice() else {
+            return None;
+        };
+        pairs.push(match count(a)?.cmp(&count(b)?) {
+            std::cmp::Ordering::Equal => return None,
+            std::cmp::Ordering::Greater => (*x, *y),
+            std::cmp::Ordering::Less => (*y, *x),
+        });
+    }
+    if pairs.len() < 2 {
+        return None;
+    }
+    let value = super::maximum_difference(pairs.into_iter())?;
+    let visible = panel.iter().flat_map(|r| r.parts).collect::<Vec<_>>();
+    let step = Decision {
+        action: "answer".into(),
+        value,
+        ids: visible.iter().map(|e| e.id).collect(),
+    };
+    Some(propose(&step, &visible).ok()?.answer)
+}
+
 fn numeric_fragment(text: &str) -> bool {
     text.split_whitespace()
         .filter(|w| decimal(w.trim_end_matches('%')).is_some())
