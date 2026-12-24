@@ -538,7 +538,11 @@ impl AskService {
         let mut states = HashSet::new();
         let mut feedback = json!("");
         let single_paper = interactive && !partial && selected.len() == 1;
-        let focused = single_paper && direct_fact(question);
+        let baseline = single_paper && evidence::baseline(question);
+        if baseline {
+            evidence::prefer_comparators(&all, &mut visible);
+        }
+        let focused = single_paper && direct_fact(question) && !baseline;
         let mut searches = Vec::new();
         let mut stalled = 0;
         let mut reads = 0;
@@ -583,6 +587,9 @@ impl AskService {
             };
             if interactive {
                 instructions.push_str("\nFor independent claims use separate lines, each ending in its own [S17] style evidence IDs. For the study's own methods or findings cite the authors' work, not background descriptions. For lists check all datasets or baselines used in the requested setting. Cite the link from labels to names. Missing information requires abstention.");
+                if baseline {
+                    instructions.push_str("\nDistinguish external comparison systems from internal training controls. Name any explicitly reported comparison system with its citation. If both apply, label each separately.");
+                }
                 if provenance {
                     instructions.push_str("\nCite the authors' own statement linking their data to the requested dataset. A prior work or a figure label alone is insufficient. Return only the dataset name.");
                 }
@@ -810,6 +817,9 @@ impl AskService {
             let mut audit = REVIEW.to_owned();
             if interactive {
                 audit.push_str("\nCheck each entry in claims only against its own cited_ids. Reject the whole answer if any assertion lacks support. Check who performed each action, and whether a negation refers to the exact property asked about. Require evidence mapping each named entity to its label. Check for omitted datasets and baselines in the requested setting.");
+            }
+            if baseline {
+                audit.push_str("\nCheck external comparison systems separately. A training condition alone is incomplete when the authors also name a baseline system.");
             }
             if search {
                 audit.push_str("\nUse verdict search for missing evidence, with only one literal of 1 to 80 characters in gap. Use revise only to correct the answer using visible evidence.");

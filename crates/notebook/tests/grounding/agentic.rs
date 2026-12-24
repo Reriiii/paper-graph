@@ -1395,6 +1395,27 @@ async fn completeness_repairs_missing_names_before_review() -> Result<(), Box<dy
 }
 
 #[tokio::test]
+async fn completeness_shows_external_comparators_alongside_internal_controls()
+-> Result<(), Box<dyn Error>> {
+    let source = "The Cedar evaluation baseline was trained on annotated data alone.\n\nFor comparison, we also report the performance of the Birch system on the same data.";
+    let reader=Arc::new(StubLanguageModel::new()
+        .with_json(json!({"action":"answer","value":"Birch and training on annotated data alone","ids":[1,2]}))
+        .with_json(json!({"verdict":"publish","gap":""})));
+    let (outcome, cites) = interactive(
+        reader.clone(),
+        source,
+        "What was the Cedar evaluation baseline?",
+    )
+    .await?;
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(cites.len(), 2);
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 2);
+    assert!(format!("{:?}", calls[0].request.input).contains("Birch"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn completeness_recovers_only_unseen_baselines() -> Result<(), Box<dyn Error>> {
     let lead =
         "The Cedar evaluation baseline and Cedar evaluation baseline protocol are discussed next.";

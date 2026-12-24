@@ -535,6 +535,50 @@ pub(super) fn attribution(text: &str, name: &str) -> bool {
     })
 }
 
+pub(super) fn baseline(question: &str) -> bool {
+    let q = question.to_lowercase();
+    q.contains("baseline") || q.contains("mô hình cơ sở")
+}
+
+// External systems may be introduced as comparisons without the word "baseline".
+pub(super) fn prefer_comparators<'a>(all: &'a [Excerpt<'a>], ranked: &mut Vec<&'a Excerpt<'a>>) {
+    let mut leads = vec![];
+    for e in all {
+        if e.row_id.is_some() {
+            continue;
+        }
+        let text = e.text.to_lowercase();
+        if [
+            "for comparison",
+            "we compare",
+            "compared against",
+            "để so sánh",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+        {
+            if leads
+                .last()
+                .is_none_or(|last: &&Excerpt<'_>| last.id != e.id)
+            {
+                leads.push(e);
+            }
+            if let Some(next) = all.get(e.id)
+                && next.row.passage_id == e.row.passage_id
+                && next.row_id.is_none()
+            {
+                leads.push(next);
+            }
+            if leads.len() >= 4 {
+                leads.truncate(4);
+                break;
+            }
+        }
+    }
+    ranked.retain(|e| !leads.iter().any(|lead| lead.id == e.id));
+    ranked.splice(..0, leads);
+}
+
 // Only an unseen mention in the same paper can justify reopening a list question.
 pub(super) fn list_leads<'a>(
     question: &str,
@@ -551,7 +595,7 @@ pub(super) fn list_leads<'a>(
     {
         return vec![];
     }
-    let terms: &[&str] = if q.contains("baseline") || q.contains("mô hình cơ sở") {
+    let terms: &[&str] = if baseline(question) {
         &["baseline", "for comparison", "mô hình cơ sở"]
     } else if ["dataset", "data set", "bộ dữ liệu", "corpus", "corpora"]
         .iter()
