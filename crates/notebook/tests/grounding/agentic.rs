@@ -1281,6 +1281,110 @@ async fn opening_visible_evidence_reads_the_adjacent_passage_once() -> Result<()
 }
 
 #[tokio::test]
+async fn reliability_resolves_only_this_turn_and_uses_live_citations() -> Result<(), Box<dyn Error>>
+{
+    let mut stub = StubLanguageModel::new();
+    for _ in 0..2 {
+        stub = stub
+            .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":""}));
+    }
+    let reader = Arc::new(stub);
+    let (mut service, corpus, _) =
+        setup_source(reader.clone(), "We trained Cedar using annotated samples.").await?;
+    Arc::make_mut(&mut service.settings).models.provider = domain::settings::ModelProvider::Nvidia;
+    let (tx, mut rx) = mpsc::channel(50);
+    let mut conversation = None;
+    for (question, clarify) in [
+        ("Do they evaluate only on English datasets?", true),
+        ("What did they train in Cedar Origin?", false),
+        ("What did they train?", false),
+        ("Họ đã huấn luyện gì?", true),
+    ] {
+        if question.starts_with("Họ") {
+            PassageRepo::new(corpus.db.clone())
+                .replace_for_paper(corpus.paper_ids["origin.md"], chunks("New material.")?)
+                .await?;
+        }
+        let before = reader.requests().len();
+        service
+            .run(
+                corpus.topic,
+                conversation,
+                question.into(),
+                vec![],
+                None,
+                &tx,
+            )
+            .await?;
+        let mut done = false;
+        let mut reply = String::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Started {
+                    conversation_id, ..
+                } => conversation = Some(conversation_id),
+                AnswerEvent::Delta { text } => reply.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(
+                        outcome,
+                        if clarify {
+                            Outcome::NotFound
+                        } else {
+                            Outcome::Answered
+                        }
+                    );
+                    assert_eq!(citations.is_empty(), clarify);
+                    assert!(
+                        citations
+                            .iter()
+                            .all(|c| c.paper_id == Some(corpus.paper_ids["origin.md"]))
+                    );
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done);
+        if clarify {
+            assert_eq!(reader.requests().len(), before);
+            assert!(reply.contains(if question.starts_with("Họ") {
+                "chọn"
+            } else {
+                "select"
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reliability_negative_requires_evidence_even_when_review_would_publish()
+-> Result<(), Box<dyn Error>> {
+    for (source, supported) in [
+        ("We set the training rate to 0.02.", false),
+        ("We did not use automatic tuning during training.", true),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"No","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, cites) = interactive(
+            reader,
+            source,
+            "Did they use automatic tuning during training?",
+        )
+        .await?;
+        assert_eq!(outcome == Outcome::Answered, supported);
+        assert_eq!(cites.is_empty(), !supported);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn ambiguous_split_requests_the_denominator_then_reuses_the_question()
 -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(

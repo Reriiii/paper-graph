@@ -556,10 +556,121 @@ pub(super) fn grep<'a>(
         .collect()
 }
 
+#[derive(serde::Serialize)]
+struct Claim {
+    text: String,
+    cited_ids: Vec<usize>,
+}
+
 pub(super) struct Proposal {
+    claims: Vec<Claim>,
     pub answer: ValidatedAnswer,
     pub claim: String,
     pub proof: Vec<usize>,
+}
+
+impl Proposal {
+    /// Check each claim after adding any split rows and adjacent excerpts.
+    pub(super) fn prepare_review(
+        &self,
+        question: &str,
+        all: &[Excerpt<'_>],
+        candidate: &mut Value,
+    ) -> bool {
+        let lower = question.to_lowercase();
+        let prior = |s: &str| {
+            [
+                "related work",
+                "prior work",
+                "previous work",
+                "previous studies",
+                "công trình liên quan",
+                "nghiên cứu trước",
+            ]
+            .iter()
+            .any(|phrase| s.contains(phrase))
+        };
+        let study = !prior(&lower)
+            && !lower.contains("background")
+            && ([
+                "they ",
+                "their ",
+                "authors",
+                "this paper",
+                "this study",
+                "họ ",
+                "tác giả",
+                "bài này",
+                "nghiên cứu này",
+            ]
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+                || lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+                    matches!(
+                        w,
+                        "used"
+                            | "obtained"
+                            | "evaluated"
+                            | "trained"
+                            | "reported"
+                            | "extracted"
+                            | "collected"
+                            | "annotated"
+                    )
+                }));
+        let supported = |claim: &str, ids: &[usize]| {
+            let negative = matches!(
+                claim
+                    .trim()
+                    .trim_end_matches(['.', '!'])
+                    .to_lowercase()
+                    .as_str(),
+                "no" | "không"
+            );
+            ids.iter().any(|&id| {
+                let Some(e) = id.checked_sub(1).and_then(|i| all.get(i)) else {
+                    return false;
+                };
+                if study && let Some(section) = &e.row.section {
+                    let section = section.to_lowercase();
+                    if prior(&section) || section.contains("background") {
+                        return false;
+                    }
+                }
+                // This is a necessary signal only. The reviewer must check its target.
+                !negative
+                    || e.text
+                        .to_lowercase()
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|w| {
+                            matches!(
+                                w,
+                                "no" | "not"
+                                    | "never"
+                                    | "without"
+                                    | "neither"
+                                    | "none"
+                                    | "cannot"
+                                    | "instead"
+                                    | "only"
+                                    | "except"
+                                    | "excluded"
+                                    | "manually"
+                                    | "không"
+                                    | "chưa"
+                                    | "chỉ"
+                            )
+                        })
+            })
+        };
+        if self.claims.is_empty() {
+            return self.claim.lines().count() == 1 && supported(&self.claim, &self.proof);
+        }
+        if self.claims.len() > 1 {
+            candidate["claims"] = json!(self.claims);
+        }
+        self.claims.iter().all(|c| supported(&c.text, &c.cited_ids))
+    }
 }
 
 pub(super) fn propose(
@@ -573,6 +684,7 @@ pub(super) fn propose(
                 answer: ValidatedAnswer::not_found(),
                 claim: String::new(),
                 proof: vec![],
+                claims: vec![],
             });
         }
         "calculate" => {
@@ -621,8 +733,9 @@ pub(super) fn propose(
         .citations
         .windows(2)
         .any(|pair| pair[0].paper_id != pair[1].paper_id);
+    let mut claims = Vec::new();
     if text.contains("[S") || (multiple_papers && (text.contains('[') || text.contains('\n'))) {
-        answer.text = inline_citations(&text, &proof)?;
+        answer.text = inline_citations(&text, &proof, &mut claims)?;
     } else {
         for citation in &answer.citations {
             answer.text.push_str(&format!(" [{}]", citation.marker));
@@ -631,12 +744,17 @@ pub(super) fn propose(
     Ok(Proposal {
         answer,
         claim: text,
+        claims,
         proof,
     })
 }
 
 // The reviewer sees excerpt IDs. The saved answer uses compact, answer-local IDs.
-fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str> {
+fn inline_citations(
+    text: &str,
+    proof: &[usize],
+    claims: &mut Vec<Claim>,
+) -> Result<String, &'static str> {
     const INVALID: &str = "Cite each line with [S17] style excerpt IDs matching ids.";
     let mut used = HashSet::new();
     let mut rendered = String::new();
@@ -649,6 +767,10 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
             return Err(INVALID);
         }
         rendered.push_str(claim);
+        claims.push(Claim {
+            text: claim.trim().into(),
+            cited_ids: vec![],
+        });
         for marker in markers.split('[') {
             let (group, rest) = marker.split_once(']').ok_or(INVALID)?;
             rendered.push('[');
@@ -658,6 +780,7 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
                 let id = num.parse::<usize>().map_err(|_| INVALID)?;
                 let index = proof.iter().position(|p| *p == id).ok_or(INVALID)?;
                 used.insert(id);
+                claims.last_mut().ok_or(INVALID)?.cited_ids.push(id);
                 if i > 0 {
                     rendered.push_str(", ");
                 }
@@ -665,6 +788,15 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
             }
             rendered.push(']');
             rendered.push_str(rest);
+            let next = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '.' | ',' | ';' | '!')
+            });
+            if !next.is_empty() {
+                claims.push(Claim {
+                    text: next.trim().into(),
+                    cited_ids: vec![],
+                });
+            }
         }
     }
     if used.len() != proof.len() {
@@ -810,11 +942,11 @@ mod tests {
             "First [S170, S232]. Second [S10].",
         ] {
             assert_eq!(
-                inline_citations(claim, &[170, 232, 10]).as_deref(),
+                inline_citations(claim, &[170, 232, 10], &mut vec![]).as_deref(),
                 Ok("First [S1, S2]. Second [S3].")
             );
         }
-        assert!(inline_citations("First [170, 999].", &[170, 232]).is_err());
+        assert!(inline_citations("First [170, 999].", &[170, 232], &mut vec![]).is_err());
     }
 
     #[test]
@@ -871,8 +1003,19 @@ mod tests {
         for row in &mut same_paper {
             row.paper_id = PaperId::new(8);
         }
+        same_paper[1].section = Some("2 Related Work".into());
         let all = excerpts(&same_paper);
         let visible = initial(&all, &[]);
+        let mut candidate=json!({});
+        step.value = "Cedar 106 [S1].\nMaple 163 [S2].".into();
+        let result = propose(&step,&visible)?;
+        assert!(!result.prepare_review("What did they report?", &all, &mut candidate));
+        assert!(result.prepare_review("What did prior work report?", &all, &mut candidate));
+        assert_eq!(candidate["claims"],json!([{"text":"Cedar 106","cited_ids":[1]},{"text":"Maple 163","cited_ids":[2]}]));
+        for invalid in ["Cedar [S1] [S2]. Uncited fact.", "Cedar\nMaple"] {
+            step.value=invalid.into();
+            assert!(!propose(&step,&visible)?.prepare_review("What was found?", &all, &mut candidate));
+        }
         for bad in ["[", "[ [S1] [S2]", "... [S1, S2]", "[S2] [S1]"] {
             step.value = bad.into();
             assert!(propose(&step, &visible).is_err(), "{bad}");
@@ -906,7 +1049,7 @@ mod tests {
             .collect();
         let ids = |rows: &[RetrievedPassage], limit| {
             let all = excerpts(rows);
-            first_window(&all, &initial(&all, rows), limit, "unrelated")
+            first_window(&all, &initial(&all, rows), limit, "cedar")
                 .iter()
                 .map(|s| s.id)
                 .collect::<Vec<_>>()
@@ -914,6 +1057,8 @@ mod tests {
         assert_eq!(ids(&rows, 10), (1..=10).collect::<Vec<_>>());
         rows[4].paper_id = PaperId::new(2);
         assert_eq!(ids(&rows, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
+        rows[4].text.replace_range(894..900," cedar");
+        assert_eq!(ids(&rows,12).last(),Some(&15));
     }
 
     #[test]

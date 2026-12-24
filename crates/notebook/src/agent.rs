@@ -581,6 +581,7 @@ impl AskService {
                 format!("{READ}\n{tools}\n{COMPARISONS}")
             };
             if interactive {
+                instructions.push_str("\nFor independent claims use separate lines, each ending in its own [S17] style evidence IDs. For the study's own methods or findings cite the authors' work, not background descriptions. Missing information requires abstention.");
                 if provenance {
                     instructions.push_str("\nCite the authors' own statement linking their data to the requested dataset. A prior work or a figure label alone is insufficient. Return only the dataset name.");
                 }
@@ -775,6 +776,12 @@ impl AskService {
             progress("review");
             let search = interactive && !last_read;
             let mut audit = REVIEW.to_owned();
+            if interactive {
+                if !proposal.prepare_review(question, &all, &mut data["candidate"]) {
+                    return Ok(ValidatedAnswer::not_found());
+                }
+                audit.push_str("\nCheck each entry in claims only against its own cited_ids. Reject the whole answer if any assertion lacks support. Check who performed each action, and whether a negation refers to the exact property asked about.");
+            }
             if search {
                 audit.push_str("\nUse verdict search for missing evidence, with only one literal of 1 to 80 characters in gap. Use revise only to correct the answer using visible evidence.");
             } else if last_read {
