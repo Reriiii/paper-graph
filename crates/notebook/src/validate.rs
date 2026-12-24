@@ -705,7 +705,7 @@ fn has_number(prose: &str) -> bool {
     })
 }
 
-fn chat_claims(mut line: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn chat_claims(mut line: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         line = line.trim_start();
         if line.is_empty() {

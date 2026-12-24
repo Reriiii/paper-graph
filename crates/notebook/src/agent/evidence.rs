@@ -569,6 +569,28 @@ pub(super) struct Proposal {
     pub proof: Vec<usize>,
 }
 
+// A negation in an unrelated sentence cannot justify "No". The reviewer checks meaning.
+fn negative_evidence(question: &str, quote: &str) -> bool {
+    const SIGNALS: &[&str] = &[
+        "no", "not", "never", "without", "neither", "none", "cannot", "instead", "only", "except",
+        "excluded", "manually", "không", "chưa", "chỉ",
+    ];
+    let terms: Vec<_> = search::hybrid::query_terms(question)
+        .filter(|word| {
+            !SIGNALS.contains(word)
+                && !["they", "their", "did", "do", "does", "có", "họ"].contains(word)
+        })
+        .collect();
+    quote
+        .to_lowercase()
+        .split(['.', '!', '?', ';', '\n'])
+        .any(|sentence| {
+            let mut words = sentence.split(|c: char| !c.is_alphanumeric());
+            words.clone().any(|word| SIGNALS.contains(&word))
+                && words.any(|word| terms.contains(&word))
+        })
+}
+
 impl Proposal {
     /// Check each claim after adding any split rows and adjacent excerpts.
     pub(super) fn prepare_review(
@@ -619,6 +641,13 @@ impl Proposal {
                     )
                 }));
         let supported = |claim: &str, ids: &[usize]| {
+            if crate::validate::chat_claims(claim)
+                .filter(|part| has_claim(part))
+                .count()
+                != 1
+            {
+                return false;
+            }
             let negative = matches!(
                 claim
                     .trim()
@@ -637,30 +666,7 @@ impl Proposal {
                         return false;
                     }
                 }
-                // This is a necessary signal only. The reviewer must check its target.
-                !negative
-                    || e.text
-                        .to_lowercase()
-                        .split(|c: char| !c.is_alphanumeric())
-                        .any(|w| {
-                            matches!(
-                                w,
-                                "no" | "not"
-                                    | "never"
-                                    | "without"
-                                    | "neither"
-                                    | "none"
-                                    | "cannot"
-                                    | "instead"
-                                    | "only"
-                                    | "except"
-                                    | "excluded"
-                                    | "manually"
-                                    | "không"
-                                    | "chưa"
-                                    | "chỉ"
-                            )
-                        })
+                !negative || negative_evidence(&lower, e.text)
             })
         };
         if self.claims.is_empty() {
@@ -1015,7 +1021,11 @@ mod tests {
             candidate["claims"],
             json!([{"text":"Cedar 106","cited_ids":[1]},{"text":"Maple 163","cited_ids":[2]}])
         );
-        for invalid in ["Cedar [S1] [S2]. Uncited fact.", "Cedar\nMaple"] {
+        for invalid in [
+            "Cedar [S1] [S2]. Uncited fact.",
+            "Cedar\nMaple",
+            "Cedar won. Maple failed [S1] [S2].",
+        ] {
             step.value = invalid.into();
             assert!(!propose(&step, &visible)?.prepare_review(
                 "What was found?",

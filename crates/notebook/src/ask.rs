@@ -226,9 +226,15 @@ async fn cite_visual(
 
 // A conjunction alone can introduce a new topic. Require a question about a
 // prior subject, e.g. "How is it trained?" or "What are its limitations?".
+const SOURCE_QUESTION: &str =
+    "Which paper do you mean? Please select one source or reply with its full title.";
+const SOURCE_QUESTION_VI: &str =
+    "Bạn muốn hỏi về bài nào? Hãy chọn một nguồn hoặc trả lời bằng tên đầy đủ của bài.";
+
 enum SourceChoice {
     Selection,
     Named(PaperId),
+    Resume(PaperId, String),
     Previous(PaperId),
     Clarify,
 }
@@ -241,9 +247,7 @@ async fn resolve_source(
     history: &[Message],
 ) -> Result<SourceChoice, AppError> {
     use SourceChoice::{Clarify, Named, Previous, Selection};
-    if snapshot.ready_titles().len() < 2 {
-        return Ok(Selection);
-    }
+
     let words = |s: &str| {
         format!(
             " {} ",
@@ -255,6 +259,31 @@ async fn resolve_source(
         )
     };
     let q = words(question);
+    // Only a reply to our immediately preceding clarification may replay a question.
+    if let [.., user, answer] = history
+        && user.role == MessageRole::User
+        && answer.role == MessageRole::Assistant
+        && answer.outcome == Some(Outcome::NotFound)
+        && matches!(
+            answer.content.as_str(),
+            SOURCE_QUESTION | SOURCE_QUESTION_VI
+        )
+        && !q.trim().is_empty()
+    {
+        let mut exact = snapshot
+            .ready_titles()
+            .filter(|(_, title)| words(title) == q);
+        if let Some((id, _)) = exact.next() {
+            return Ok(if exact.next().is_none() {
+                SourceChoice::Resume(id, user.content.clone())
+            } else {
+                Clarify
+            });
+        }
+    }
+    if snapshot.ready_titles().len() < 2 {
+        return Ok(Selection);
+    }
     let mentions = |terms: &[&str]| terms.iter().any(|term| q.contains(&format!(" {term} ")));
     if mentions(&[
         "papers",
@@ -292,10 +321,13 @@ async fn resolve_source(
             Named(id)
         });
     }
+    // In "Explain transformers and their variants" the pronoun has a local subject.
+    let subject = q.split_once(" and ").map_or(q.as_str(), |(first, _)| first);
     if !is_follow_up(question)
+        && !subject
+            .split_whitespace()
+            .any(|w| matches!(w, "they" | "their"))
         && !mentions(&[
-            "they",
-            "their",
             "the authors",
             "this paper",
             "the paper",
@@ -941,29 +973,28 @@ impl AskService {
             } else {
                 SourceChoice::Selection
             };
-            let query = if matches!(choice, SourceChoice::Named(_)) {
-                Cow::Borrowed(question)
-            } else {
-                retrieval_query(question, &history)
-            };
-            let scope = match choice {
-                SourceChoice::Selection => scope.clone(),
-                SourceChoice::Named(id) | SourceChoice::Previous(id) => vec![id],
+            let (turn_scope, query) = match choice {
+                SourceChoice::Selection => (None, retrieval_query(question, &history)),
+                SourceChoice::Previous(id) => (Some(id), retrieval_query(question, &history)),
+                SourceChoice::Named(id) => (Some(id), Cow::Borrowed(question)),
+                SourceChoice::Resume(id, original) => (Some(id), Cow::Owned(original)),
                 SourceChoice::Clarify => {
                     local = true;
                     let mut answer = ValidatedAnswer::not_found();
                     answer.text = if ValidatedAnswer::vietnamese(question) {
-                        "Bạn muốn hỏi về bài nào? Hãy chọn một nguồn hoặc ghi tên đầy đủ của bài trong câu hỏi."
+                        SOURCE_QUESTION_VI
                     } else {
-                        "Which paper do you mean? Please select one source or include its full title in your question."
-                    }.into();
+                        SOURCE_QUESTION
+                    }
+                    .into();
                     return Ok(answer);
                 }
             };
-            let single = snapshot.sole_ready_source();
-            let local_scope = single
+            let scope = turn_scope
                 .as_ref()
                 .map_or(scope.as_slice(), std::slice::from_ref);
+            let single = snapshot.sole_ready_source();
+            let local_scope = single.as_ref().map_or(scope, std::slice::from_ref);
             // Explicit agent evaluations exercise the requested policy alone.
             if (agent.is_none() || interactive)
                 && let Some(answer) = self
@@ -975,8 +1006,8 @@ impl AskService {
             }
             if let Some(select) = select {
                 output.progress(AnswerStage::CheckingModels);
-                resolved.settings = select(scope.clone(), self.settings.clone()).await?;
-                resolved.check_chat_index(topic, &scope).await?;
+                resolved.settings = select(scope.to_vec(), self.settings.clone()).await?;
+                resolved.check_chat_index(topic, scope).await?;
                 if self
                     .settings
                     .chat_retrieval()
@@ -993,19 +1024,19 @@ impl AskService {
             match agent {
                 Some(AgentPolicy::Experiment(options)) => {
                     resolved
-                        .investigate_experiment(topic, &scope, &query, &options)
+                        .investigate_experiment(topic, scope, &query, &options)
                         .await
                 }
                 Some(AgentPolicy::Standard(options)) => {
                     resolved
-                        .investigate(topic, &scope, &query, &options, interactive, |stage| {
+                        .investigate(topic, scope, &query, &options, interactive, |stage| {
                             output.progress(stage);
                         })
                         .await
                 }
                 None => {
                     resolved
-                        .answer(topic, &scope, question, history, purpose, &mut output)
+                        .answer(topic, scope, question, history, purpose, &mut output)
                         .await
                 }
             }

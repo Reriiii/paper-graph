@@ -1296,8 +1296,8 @@ async fn reliability_resolves_only_this_turn_and_uses_live_citations() -> Result
     let (tx, mut rx) = mpsc::channel(50);
     let mut conversation = None;
     for (question, clarify) in [
-        ("Do they evaluate only on English datasets?", true),
-        ("What did they train in Cedar Origin?", false),
+        ("What did they train?", true),
+        ("Cedar Origin", false),
         ("What did they train?", false),
         ("Họ đã huấn luyện gì?", true),
     ] {
@@ -1348,6 +1348,13 @@ async fn reliability_resolves_only_this_turn_and_uses_live_citations() -> Result
             }
         }
         assert!(done);
+        if question == "Cedar Origin" {
+            let requests = reader.requests();
+            let first = requests
+                .first()
+                .ok_or("missing reader after clarification")?;
+            assert!(format!("{:?}", first.request.input).contains("What did they train?"));
+        }
         if clarify {
             assert_eq!(reader.requests().len(), before);
             assert!(reply.contains(if question.starts_with("Họ") {
@@ -1365,6 +1372,10 @@ async fn reliability_negative_requires_evidence_even_when_review_would_publish()
 -> Result<(), Box<dyn Error>> {
     for (source, supported) in [
         ("We set the training rate to 0.02.", false),
+        (
+            "No tweets were discarded. We used automatic tuning during training.",
+            false,
+        ),
         ("We did not use automatic tuning during training.", true),
     ] {
         let reader = Arc::new(
