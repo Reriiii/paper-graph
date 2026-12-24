@@ -268,10 +268,22 @@ async fn auto_uses_first_healthy_reader_and_skips_unindexed_embeddings() -> Test
 }
 
 #[tokio::test]
+async fn auto_prefers_the_configured_ready_index_and_preserves_off() -> TestResult {
+    check_auto_index(true).await
+}
+
+#[tokio::test]
 async fn auto_uses_a_prepared_alternative_when_nvidia_is_missing() -> TestResult {
+    check_auto_index(false).await
+}
+
+async fn check_auto_index(prefer_bge: bool) -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
-        .settings(|s| s.models.provider = ModelProvider::Nvidia)
+        .settings(|s| {
+            s.models.provider = ModelProvider::Nvidia;
+            s.models.bge_cohere = prefer_bge;
+        })
         .stub_model(
             StubLanguageModel::new()
                 .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
@@ -280,6 +292,16 @@ async fn auto_uses_a_prepared_alternative_when_nvidia_is_missing() -> TestResult
         .build()?;
     let (topic, paper) = seed(&app).await?;
     let index = json!({"topic_id":topic,"paper_ids":[paper],"embedding":"bge","prepare":true});
+    if prefer_bge {
+        let other =
+            json!({"topic_id":topic,"paper_ids":[paper],"embedding":"nvidia","prepare":true});
+        assert_eq!(
+            app.post_json("/api/chat_index", &other)
+                .await?
+                .json::<usize>()?,
+            0
+        );
+    }
     assert_eq!(
         app.post_json("/api/chat_index", &index)
             .await?
@@ -309,6 +331,10 @@ async fn auto_uses_a_prepared_alternative_when_nvidia_is_missing() -> TestResult
     assert_eq!(
         choice.map(|c| c.embedding),
         Some(domain::settings::ChatEmbedding::Bge)
+    );
+    assert_eq!(
+        choice.map(|c| c.reranker),
+        Some(domain::settings::ChatReranker::Off)
     );
     Ok(())
 }

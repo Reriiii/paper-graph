@@ -329,7 +329,7 @@ pub(crate) mod probes {
         scope: &[domain::ids::PaperId],
     ) -> Result<ChatEmbedding, domain::error::AppError> {
         let repo = store::passages::PassageRepo::new(app.db.clone());
-        for candidate in ChatEmbedding::CHOICES {
+        for candidate in ChatEmbedding::priority(app.settings.models.uses_bge()) {
             if repo
                 .missing_model_count(topic, scope, candidate.id())
                 .await?
@@ -342,8 +342,8 @@ pub(crate) mod probes {
         Ok(ChatEmbedding::Keyword)
     }
 
-    pub(crate) async fn ranking(app: &AppState) -> ChatReranker {
-        for candidate in ChatReranker::CHOICES {
+    pub(crate) async fn ranking(app: &AppState, embedding: ChatEmbedding) -> ChatReranker {
+        for &candidate in ChatReranker::priority(app.settings.models.uses_bge(), embedding) {
             if let Some(id) = candidate.id()
                 && check(app, id).await.status == "Active"
             {

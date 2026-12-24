@@ -605,6 +605,13 @@ pub enum ChatEmbedding {
 
 impl ChatEmbedding {
     pub const CHOICES: [Self; 4] = [Self::Nvidia, Self::Bge, Self::Large, Self::Kaggle];
+    pub fn priority(bge_cohere: bool) -> [Self; 4] {
+        let mut models = Self::CHOICES;
+        if bge_cohere {
+            models.swap(0, 1);
+        }
+        models
+    }
     pub fn id(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -630,6 +637,15 @@ pub enum ChatReranker {
 
 impl ChatReranker {
     pub const CHOICES: [Self; 4] = [Self::Nvidia, Self::Bge, Self::Cohere, Self::Kaggle];
+    /// Keyword fallback may share candidates only with the opted-in workspace ranker.
+    pub fn priority(bge_cohere: bool, embedding: ChatEmbedding) -> &'static [Self] {
+        match (bge_cohere, embedding) {
+            (true, ChatEmbedding::Keyword) => &[Self::Cohere],
+            (false, ChatEmbedding::Keyword) => &[],
+            (true, _) => &[Self::Cohere, Self::Nvidia, Self::Bge, Self::Kaggle],
+            (false, _) => &Self::CHOICES,
+        }
+    }
     pub fn id(self) -> Option<&'static str> {
         match self {
             Self::Auto => Some("auto"),
@@ -781,6 +797,16 @@ mod tests {
         assert_eq!(from_value::<Settings>(contract)?, defaults);
         assert_eq!(defaults.validate(), Ok(()));
         Ok(())
+    }
+
+    #[test]
+    fn auto_ranking_limits_keyword_fallback_to_the_opted_in_workspace() {
+        use ChatEmbedding::{Bge, Keyword};
+        use ChatReranker::{Cohere, Nvidia};
+        assert_eq!(ChatReranker::priority(false, Keyword), &[]);
+        assert_eq!(ChatReranker::priority(true, Keyword), &[Cohere]);
+        assert_eq!(ChatReranker::priority(false, Bge).first(), Some(&Nvidia));
+        assert_eq!(ChatReranker::priority(true, Bge).first(), Some(&Cohere));
     }
 
     #[test]

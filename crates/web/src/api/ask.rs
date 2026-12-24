@@ -182,11 +182,7 @@ pub async fn ask(
                         choice.embedding = probes::embedding(&app, topic_id, &ids).await?;
                     }
                     if choice.reranker == ChatReranker::Auto {
-                        choice.reranker = if choice.embedding == ChatEmbedding::Keyword {
-                            ChatReranker::Off
-                        } else {
-                            probes::ranking(&app).await
-                        };
+                        choice.reranker = probes::ranking(&app, choice.embedding).await;
                     }
                 }
                 if auto_reader {

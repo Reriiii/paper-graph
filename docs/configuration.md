@@ -99,7 +99,7 @@ On the Search page, **Keyword only** can find indexed passages while metadata, v
 
 Keyword search first looks for all query terms. If an unquoted search has no hits, it tries accent folding and, for questions containing a question mark, matches individual keywords. The result banner identifies these broader matches. A quoted phrase keeps the original search rules. Source text and highlights always use the stored passage.
 
-A ready index must cover every selected source. Without one, Auto uses keyword search and skips automatic reranking. A pinned reranker can still score keyword results. Choosing an embedding manually shows the missing count in that menu. **Don’t show this again** hides the cost reminder in this browser across topics and sessions when local storage is available. Preparing still requires a click. Back up the workspace before upgrading. Schema 6 copies existing named vectors to support the additional index.
+A ready index must cover every selected source. Without one, Auto uses keyword search. Automatic reranking then stays off unless the workspace has enabled the Cloudflare and Cohere pair below. In that case, only a healthy Cohere ranker can receive keyword candidates automatically. A pinned reranker can still score keyword results. Off always skips reranking. Choosing an embedding manually shows the missing count in that menu. **Don’t show this again** hides the cost reminder in this browser across topics and sessions when local storage is available. Preparing still requires a click. Back up the workspace before upgrading. Schema 6 copies existing named vectors to support the additional index.
 
 Set `GROQ_API_KEY` or `OPENROUTER_API_KEY` on the server for GPT-OSS. Cloudflare uses a signed-in `cf` CLI. Cohere requires `COHERE_API_KEY`. Configure prices to reflect your plan. The default GPT-OSS estimate is $0.15 input and $0.60 output per million tokens. Unpriced calls can consume provider credits even when recorded cost is zero.
 
@@ -122,7 +122,7 @@ nvidia_model = "super"
 bge_cohere = true
 ```
 
-At startup and import, the app sends missing passage text to Cloudflare through the signed-in CLI. Workspace hybrid search sends the query to Cloudflare and the query with scoped candidates to Cohere. For this pair in chat, pin BGE-M3 and Cohere under Retrieval. Auto follows the priority order above. Workspace keyword search stays local. OpenAI and llama.cpp ignore this option.
+At startup and import, the app sends missing passage text to Cloudflare through the signed-in CLI. Workspace hybrid search sends the query to Cloudflare and the query with scoped candidates to Cohere. With this option enabled, chat Auto checks BGE-M3 and Cohere first, then the remaining models in their usual order. On automatic keyword fallback, Cohere may still receive the question and scoped passages and charge for reranking. Choose Off to prevent this. Pin a specific pair under Retrieval to avoid automatic selection. Activity shows the resolved models and time spent choosing them. Workspace keyword search stays local. OpenAI and llama.cpp ignore this option.
 
 Cloudflare supplies 1,024-dimensional vectors. The app combines semantic and keyword results before Cohere ranks the candidates with `rerank-v5.0-pro`. A failed query embedding leaves keyword matches available. A failed rerank preserves their fused order. Verify access with a hybrid search after indexing. The NVIDIA catalog check cannot verify the other two services.
 

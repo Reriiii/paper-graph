@@ -1328,7 +1328,7 @@ fn failed_question<'a>(history: &'a [MessageView], draft: &str) -> Option<&'a st
 
 fn stage_label(stage: AnswerStage) -> String {
     match stage {
-        AnswerStage::CheckingModels => "Checking available models",
+        AnswerStage::CheckingModels => "Auto · Checking models and indexes",
         AnswerStage::KeywordFallback => "Auto selected keyword search. Check embedding availability or prepare an index in Chat settings.",
         AnswerStage::Searching => "Finding passages",
         AnswerStage::Matched(0) => "No initial matches",
