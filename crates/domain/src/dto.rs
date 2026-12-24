@@ -313,6 +313,8 @@ pub enum AnswerStage {
     Opening,
     /// Evaluating supported arithmetic.
     Calculating,
+    /// Confirming labelled values on a specific original PDF page.
+    InspectingPage(u32),
     /// Revising a candidate after a check.
     Revising,
     /// Retrieval continued with fewer ranking signals.

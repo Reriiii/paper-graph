@@ -1992,6 +1992,61 @@ async fn maximum_gain_requires_every_aligned_row() -> Result<(), Box<dyn Error>>
     Ok(())
 }
 
+#[tokio::test]
+async fn chart_decrease_requires_one_verified_original_page() -> Result<(), Box<dyn Error>> {
+    let caption =
+        "Figure 2: The sum of MSE and MAE in\n\nLake’s first trial. We show all 3 rounds.";
+    for (enabled, duplicate) in [(true, false), (false, false), (true, true)] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), caption).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let paper = corpus.paper_ids["origin.md"];
+        let extra = if duplicate { caption } else { "" };
+        let mut data = chunks(
+            format!("{extra}\n\n{caption}\n\n{PAGE_SNAPSHOT_LABEL}\nfigure 2\nfigure 3")
+                .trim_start(),
+        )?;
+        data.last_mut().ok_or("no page")?.section = Some(domain::dto::IMAGE_REGION_SECTION.into());
+        PassageRepo::new(corpus.db.clone())
+            .replace_for_paper(paper, data)
+            .await?;
+        if enabled {
+            service.image_verifier = Some(Arc::new(FixtureImageVerifier(paper)));
+        }
+        let (tx, mut rx) = mpsc::channel(30);
+        let question = "In Lake's first trial, what is the maximum decrease of MSE+MAE between North and South across all rounds?";
+        service
+            .run(corpus.topic, None, question.into(), vec![paper], None, &tx)
+            .await?;
+        let valid = enabled && !duplicate;
+        let mut done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } if valid => assert_eq!(text, "0.43 [S1]"),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(outcome == Outcome::Answered, valid);
+                    if valid {
+                        let [c] = citations.as_slice() else {
+                            return Err("expected one page".into());
+                        };
+                        assert_eq!(c.paper_id, Some(paper));
+                        assert!(c.quote.starts_with(PAGE_SNAPSHOT_LABEL));
+                    } else {
+                        assert!(citations.is_empty());
+                    }
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done && reader.requests().is_empty());
+    }
+    Ok(())
+}
+
 const METRICS: &str = include_str!("../../../../fixtures/grounding/agentic/sources/metrics.md");
 
 #[tokio::test]

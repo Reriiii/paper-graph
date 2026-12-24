@@ -203,9 +203,17 @@ async fn verified_visual_answer(
     {
         return Ok(None);
     }
+    cite_visual(passage, &text, output).await
+}
+
+async fn cite_visual(
+    passage: RetrievedPassage,
+    text: &str,
+    output: &mut TurnOutput<'_>,
+) -> Result<Option<ValidatedAnswer>, AppError> {
     let passages = [passage];
     let sources = AnswerSources::new(&passages);
-    let answer = sources.validate(&text)?;
+    let answer = sources.validate(text)?;
     emit(
         output.tx,
         AnswerEvent::Sources {
@@ -999,6 +1007,57 @@ impl AskService {
             let mut answer = ValidatedAnswer::not_found();
             answer.text = "Select one paper so I can verify the complete set of entries.".into();
             return Ok(Some(answer));
+        }
+        if purpose.is_none()
+            && query == question
+            && let Some(chart) = crate::visual::Decrease::parse(question)
+        {
+            let mut refusal = ValidatedAnswer::not_found();
+            if scope.len() != 1 {
+                refusal.text = "Select one paper to verify the chart.".into();
+                return Ok(Some(refusal));
+            }
+            let Some((page, key, n)) = retriever
+                .ordered_body(topic, scope)
+                .await?
+                .and_then(|body| chart.target(&body))
+            else {
+                refusal.text =
+                    "I couldn't identify a unique chart and the full set of positions.".into();
+                return Ok(Some(refusal));
+            };
+            let Some(verifier) = &self.image_verifier else {
+                refusal.text = format!(
+                    "I found {key} on PDF page {page}. Visual verification is disabled, so I couldn't check the values."
+                );
+                return Ok(Some(refusal));
+            };
+            let Some(passage) = retriever
+                .page_snapshot(topic, scope, Some(page), Some(key.clone()))
+                .await
+                .map_err(|e| retrieval_error(SearchError::Store(e)))?
+            else {
+                return Ok(Some(refusal));
+            };
+            output.progress(AnswerStage::InspectingPage(page));
+            let observed = verifier
+                .inspect(
+                    topic,
+                    passage.paper_id,
+                    page,
+                    PdfVisual::Page,
+                    VisualProperty::Series,
+                    &chart.prompt(&key, n),
+                )
+                .await?;
+            let Some(value) = observed.and_then(|s| chart.calculate(&s, n)) else {
+                refusal.text = format!(
+                    "I couldn't verify all {n} pairs of values in {key} on PDF page {page}."
+                );
+                return Ok(Some(refusal));
+            };
+            output.progress(AnswerStage::Calculating);
+            return cite_visual(passage, &format!("{value} [S1]"), output).await;
         }
         // Prefer complete numeric evidence even when a local vision reader is available.
         if purpose.is_none()

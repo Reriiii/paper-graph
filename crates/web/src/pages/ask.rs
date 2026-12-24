@@ -1340,6 +1340,7 @@ fn stage_label(stage: AnswerStage) -> String {
         AnswerStage::Opening => "Opening related excerpts",
         AnswerStage::Degraded => "Continuing with limited retrieval",
         AnswerStage::Calculating => "Checking a calculation",
+        AnswerStage::InspectingPage(page) => return format!("Verifying chart on PDF page {page}"),
         AnswerStage::Revising => "Revising the answer",
         AnswerStage::Reviewing => "Verifying the answer against sources",
     }

@@ -89,6 +89,11 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
                 return None;
             }
             if visual == PdfVisual::Page {
+                if property == VisualProperty::Series {
+                    assert_eq!(page, 1);
+                    assert!(question.contains("figure 2") && question.contains("all 3"));
+                    return Some("North: 1.23 5.28 4.02\nSouth: 1.22 5.13 3.59".into());
+                }
                 if page == 2 && property == VisualProperty::Count && question.contains("Table 3") {
                     return Some("7".into());
                 }
@@ -104,7 +109,7 @@ impl notebook::visual::ImageVerifier for FixtureImageVerifier {
                 VisualProperty::Count => Some("2".into()),
                 VisualProperty::Color => Some("yellow".into()),
                 VisualProperty::Label => question.contains("orange").then(|| "Start search".into()),
-                VisualProperty::Fact => None,
+                VisualProperty::Fact | VisualProperty::Series => None,
             }
         })
     }
