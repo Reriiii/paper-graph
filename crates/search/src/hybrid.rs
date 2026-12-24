@@ -546,10 +546,23 @@ impl Retriever {
                 .iter()
                 .any(|word| COMPARISON_DETAIL.contains(&word.as_str()));
         let scope = scope.to_vec();
-        let (mut ranked, assisted, comparison_papers) = self.db.call(move |conn| {
+        let (mut ranked, assisted, comparison_papers, blend) = self.db.call(move |conn| {
             let tx = conn.transaction()?;
             let vector = vector.as_deref();
+            let limit = config.top_n;
+            let adaptive = !use_graph && !detailed_comparison && vector.is_some() && scope.len() != 1;
+            if adaptive {
+                config.top_n = config.fts_k.saturating_add(config.vector_k);
+            }
             let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
+            config.top_n = limit;
+            let blend = adaptive && ranked.passages.first().is_some_and(|first|
+                ranked.passages.iter().any(|p|p.paper_id != first.paper_id));
+            if blend && rerank.is_some() {
+                protect_papers(&mut ranked.passages, limit, config.refusal_threshold);
+            } else if adaptive && !blend {
+                ranked.passages.truncate(limit);
+            }
             let focused = detailed_comparison && focus_comparison(&tx, topic, &scope, (&query, &words), vector, &config, &mut ranked)?;
             let mut assisted = false;
             let mut comparison_papers = if use_graph && focused {
@@ -570,7 +583,7 @@ impl Retriever {
                 }
             }
             tx.commit()?;
-            Ok((ranked, assisted, comparison_papers))
+            Ok((ranked, assisted, comparison_papers, blend))
         }).await?;
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
         let _ = OBSERVER.try_with(|sink| sink(original_query, "hybrid", &ranked.passages));
@@ -588,7 +601,14 @@ impl Retriever {
             )
             .await;
         }
-        if rerank.is_some() {
+        if blend && relevant && !degraded {
+            blend_semantic(
+                &mut ranked.passages,
+                self.config.top_n,
+                self.config.refusal_threshold,
+            );
+        }
+        if rerank.is_some() || blend {
             ranked.passages.truncate(self.config.top_n);
         }
         let _ = OBSERVER.try_with(|sink| {
@@ -628,6 +648,59 @@ impl Retriever {
             detailed_comparison,
         })
     }
+}
+
+// Reserve the leading vector hits and each strongly matching paper's best passage
+// before the remote cutoff. Keep the original fusion order for ties and failures.
+fn protect_papers(passages: &mut Vec<RetrievedPassage>, limit: usize, threshold: f64) {
+    if passages.len() <= limit {
+        return;
+    }
+    let mut semantic: Vec<_> = passages
+        .iter()
+        .filter(|p| {
+            p.vector_rank.is_some_and(|r| r <= 10)
+                && p.cosine.is_some_and(|c| f64::from(c) >= threshold)
+        })
+        .collect();
+    semantic.sort_by_key(|p| p.vector_rank);
+    let mut papers = HashSet::new();
+    let keep: HashSet<_> = semantic
+        .into_iter()
+        .filter(|p| papers.insert(p.paper_id) || p.vector_rank <= Some(5))
+        .take(limit / 2)
+        .map(|p| p.passage_id)
+        .collect();
+    let mut remaining = limit - keep.len();
+    passages.retain(|p| {
+        if keep.contains(&p.passage_id) {
+            return true;
+        }
+        if remaining == 0 {
+            return false;
+        }
+        remaining -= 1;
+        true
+    });
+}
+
+// Alternate the two orders, keeping the first occurrence of each passage.
+fn blend_semantic(passages: &mut [RetrievedPassage], depth: usize, threshold: f64) {
+    let order: HashMap<_, _> = passages
+        .iter()
+        .enumerate()
+        .map(|(index, p)| {
+            let primary = (index, false);
+            let slot = p
+                .vector_rank
+                .filter(|&rank| {
+                    rank <= depth && p.cosine.is_some_and(|c| f64::from(c) >= threshold)
+                })
+                .map_or(primary, |rank| primary.min((rank.saturating_sub(1), true)));
+            (p.passage_id, slot)
+        })
+        .collect();
+    passages.sort_by_key(|p| order.get(&p.passage_id).copied());
 }
 
 /// Reorder the already authorized candidates without changing their original
@@ -2083,6 +2156,74 @@ mod tests {
                 Ok(())
             })
             .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn semantic_anchor_survives_lexical_crowding_and_rerank() -> TestResult {
+        struct Lexical;
+        impl Embedder for Lexical {
+            fn embed<'a>(
+                &'a self,
+                r: &'a EmbeddingRequest,
+            ) -> BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                HashEmbedder.embed(r)
+            }
+            fn rerank<'a>(
+                &'a self,
+                ctx: &'a CallContext,
+                _: &'a str,
+                text: &'a [&'a str],
+            ) -> BoxFuture<'a, Result<llm::traits::Rankings, ModelError>> {
+                assert_eq!(text.len(), 24);
+                assert!(text.contains(&"heliospheric plasma"));
+                Box::pin(async move {
+                    Ok(llm::traits::Rankings {
+                        scores: text
+                            .iter()
+                            .map(|s| if s.contains("flare") { 1.0 } else { 0.0 })
+                            .collect(),
+                        usage: llm::traits::Usage {
+                            model: ctx.model.clone(),
+                            input_tokens: 1,
+                            output_tokens: 0,
+                        },
+                    })
+                })
+            }
+        }
+        let mut search = fixture().await?;
+        search.db.call(|db|{
+            db.execute("UPDATE passage SET text='heliospheric plasma',char_end=20 WHERE id=1",[])?;
+            for n in 10..35 {
+                db.execute("INSERT INTO passage(id,paper_id,ordinal,page_start,page_end,char_start,char_end,text,embedding,in_references)
+                  SELECT ?1,paper_id,?1,2,2,0,11,text,embedding,0 FROM passage WHERE id=2",[n])?;
+            }
+            Ok(())
+        }).await?;
+        search.config.top_n = 5;
+        search.config.rerank_model = Some(domain::settings::COHERE_RERANK);
+        search.embedder = Arc::new(Lexical);
+        let Retrieval::Hits { passages, degraded } =
+            search.retrieve(TOPIC, &[], "solar wind").await?
+        else {
+            return Err("no matches".into());
+        };
+        assert!(!degraded);
+        assert_eq!(passages.len(), 5);
+        assert_eq!(
+            passages.get(1).map(|p| p.passage_id),
+            Some(PassageId::new(1))
+        );
+        assert_eq!(
+            passages
+                .iter()
+                .map(|p| p.passage_id)
+                .collect::<HashSet<_>>()
+                .len(),
+            5
+        );
+        assert!(passages.iter().all(|p| matches!(p.paper_id.get(), 1 | 2)));
         Ok(())
     }
 
