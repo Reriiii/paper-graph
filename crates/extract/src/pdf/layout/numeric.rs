@@ -27,6 +27,16 @@ pub(super) fn rows(spans: &[TextSpan], caption: &str) -> Vec<TextBlock> {
         })
         .collect();
     spans.sort_by(|a, b| b.bbox.y.total_cmp(&a.bbox.y));
+    if spans
+        .first()
+        .is_some_and(|s| anchor.bbox.y - s.bbox.y <= 38.)
+        && spans
+            .iter()
+            .take(8)
+            .any(|s| s.text.trim().starts_with("(a) "))
+    {
+        return panels(&mut spans, caption).unwrap_or_default();
+    }
     let mut remaining = spans.as_mut_slice();
     let mut header: Vec<(f32, f32, String)> = Vec::new();
     let mut result = Vec::new();
@@ -130,10 +140,151 @@ pub(super) fn rows(spans: &[TextSpan], caption: &str) -> Vec<TextBlock> {
     result
 }
 
+// Two panels with the same row keys and two independently centred scores each.
+fn panels(mut spans: &mut [&TextSpan], caption: &str) -> Option<Vec<TextBlock>> {
+    let (title, description) = caption.split_once(':')?;
+    let mut lines = Vec::new();
+    let mut previous = spans.first()?.bbox.y;
+    while let Some(top) = spans.first() {
+        let y = top.bbox.y;
+        if previous - y > 27. {
+            break;
+        }
+        if lines.len() >= MAX_ROWS / 2 + 5 {
+            return None;
+        }
+        let n = spans.partition_point(|s| y - s.bbox.y <= 1.6);
+        let (line, rest) = spans.split_at_mut(n);
+        line.sort_by(|a, b| a.bbox.x.total_cmp(&b.bbox.x));
+        if line
+            .windows(2)
+            .any(|pair| pair[0].bbox.x + pair[0].bbox.width > pair[1].bbox.x + 1.)
+        {
+            return None;
+        }
+        lines.push(&*line);
+        spans = rest;
+        previous = y;
+    }
+    let markers = lines.first()?;
+    let left = markers.first()?.bbox.x;
+    if !markers.first()?.text.trim().starts_with("(a) ") {
+        return None;
+    }
+    let mut right = markers.iter().filter(|s| s.text.trim().starts_with("(b) "));
+    let split = right.next()?.bbox.x;
+    if right.next().is_some() {
+        return None;
+    }
+    let start = lines.iter().position(|line| {
+        matches!(line, [a,b,c,d] if
+        a.bbox.x>left && b.bbox.x+b.bbox.width < split && c.bbox.x>split && d.bbox.x>split)
+    })?;
+    let [h1, h2, h3, h4] = *lines.get(start)? else {
+        return None;
+    };
+    let header = [h1, h2, h3, h4];
+    if start > 4
+        || header
+            .iter()
+            .any(|s| s.text.contains(['|', '\n', ':']) || !s.text.contains(char::is_alphabetic))
+    {
+        return None;
+    }
+    let body = lines.get(start + 1..)?;
+    if !(2..=MAX_ROWS / 2).contains(&body.len()) {
+        return None;
+    }
+    let mut result = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    for &line in body {
+        let [name, a, b, repeat, c, d] = line else {
+            return None;
+        };
+        let label = name.text.trim();
+        if label != repeat.text.trim()
+            || !label.contains(char::is_alphabetic)
+            || label.contains(['|', ':', '\n'])
+            || !names.insert(label.to_lowercase())
+            || (name.bbox.x - left).abs() > 18.
+            || (repeat.bbox.x - split).abs() > 18.
+        {
+            return None;
+        }
+        for (cell, h) in [a, b, c, d].into_iter().zip(header) {
+            let center = |s: &TextSpan| s.bbox.x + s.bbox.width / 2.;
+            if (center(cell) - center(h)).abs() > 4.
+                || !cell.text.trim().parse::<f64>().is_ok_and(f64::is_finite)
+            {
+                return None;
+            }
+        }
+        for (panel, x, y, v, w) in [('a', h1, h2, a, b), ('b', h3, h4, c, d)] {
+            let text = format!(
+                "{title}{panel}:{description} ({} rows)\nRow: {label} | {}: {} | {}: {}",
+                body.len(),
+                x.text.trim(),
+                v.text.trim(),
+                y.text.trim(),
+                w.text.trim()
+            );
+            if text.len() > MAX_ROW_CHARS {
+                return None;
+            }
+            result.push(TextBlock {
+                kind: BlockKind::PairedRow,
+                text,
+            });
+        }
+    }
+    Some(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pdf_oxide::geometry::Rect;
+    #[test]
+    fn parallel_panels_keep_their_own_columns_or_reject_the_entire_grid() {
+        let span = |text: &str, x, y| TextSpan {
+            text: text.into(),
+            bbox: Rect::new(x, y, 20., 7.),
+            ..Default::default()
+        };
+        let title = "Table 2: Score";
+        let mut data = vec![
+            span(title, 80., 120.),
+            span("(a) Runs", 5., 104.),
+            span("(b) Sizes", 125., 104.),
+            span("2 runs", 40., 80.),
+            span("4 runs", 80., 80.),
+            span("Small", 160., 80.),
+            span("Large", 200., 80.),
+        ];
+        for (y, name) in [(63., "North"), (49., "South")] {
+            for (x, text) in [
+                (5., name),
+                (40., "0.75"),
+                (80., "0.82"),
+                (125., name),
+                (160., "0.69"),
+                (200., "0.98"),
+            ] {
+                data.push(span(text, x, y));
+            }
+        }
+        let panels = rows(&data, title);
+        assert_eq!(panels.len(), 4);
+        assert!(panels.iter().any(|b| b.text.starts_with("Table 2a:")
+            && b.text.contains("North | 2 runs: 0.75 | 4 runs: 0.82")));
+        assert!(panels.iter().any(|b| b.text.starts_with("Table 2b:")
+            && b.text.contains("South | Small: 0.69 | Large: 0.98")));
+        let Some(cell) = data.last_mut() else { return };
+        cell.bbox.x -= 19.;
+        assert!(rows(&data, title).is_empty());
+        data.pop();
+        assert!(rows(&data, title).is_empty());
+    }
     #[test]
     fn positions_preserve_suffixes_and_refuse_displaced_cells() {
         let span = |text: &str, x, y, width| TextSpan {
