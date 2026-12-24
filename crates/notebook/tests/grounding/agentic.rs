@@ -1368,6 +1368,77 @@ async fn reliability_resolves_only_this_turn_and_uses_live_citations() -> Result
 }
 
 #[tokio::test]
+async fn completeness_repairs_missing_names_before_review() -> Result<(), Box<dyn Error>> {
+    let text = "We annotated each tweet about the two clubs as Favor or Against for Target-1 and Target-2.\n\nOur targets were Galatasaray (Target-1) and Fenerbahçe (Target-2).";
+    for fixed in [false, true] {
+        let answer = "Favor or Against for Galatasaray and Fenerbahçe";
+        let reader = Arc::new(StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":answer,"ids":[1]}))
+            .with_json(json!({"action":"answer","value":answer,"ids":if fixed {vec![1,2]}else{vec![1]}}))
+            .with_json(json!({"verdict":"publish","gap":""})));
+        let (outcome, cites) = interactive(
+            reader.clone(),
+            text,
+            "How was each tweet about the two clubs annotated?",
+        )
+        .await?;
+        assert_eq!(outcome == Outcome::Answered, fixed);
+        assert_eq!(cites.len(), if fixed { 2 } else { 0 });
+        let calls = reader.requests();
+        assert_eq!(calls.len(), if fixed { 3 } else { 2 });
+        assert!(format!("{:?}", calls[1].request.input).contains("Our targets were"));
+        if fixed {
+            assert!(cites[1].quote.contains("Fenerbahçe (Target-2)"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn completeness_recovers_only_unseen_baselines() -> Result<(), Box<dyn Error>> {
+    let lead =
+        "The Cedar evaluation baseline and Cedar evaluation baseline protocol are discussed next.";
+    for (question, extra, recover) in [
+        (
+            "What was the Cedar evaluation baseline?",
+            "The baseline was a linear SVM.",
+            true,
+        ),
+        (
+            "What was the Cedar evaluation baseline?",
+            "No other data.",
+            false,
+        ),
+        (
+            "Did the Cedar evaluation baseline fail?",
+            "The baseline was a linear SVM.",
+            false,
+        ),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                .with_json(json!({"action":"answer","value":"linear SVM","ids":[2]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, cites) =
+            interactive(reader.clone(), &format!("{lead}\n\n{extra}"), question).await?;
+        let calls = reader.requests();
+        assert!(!format!("{:?}", calls[0].request.input).contains(extra));
+        if recover {
+            assert_eq!(outcome, Outcome::Answered);
+            assert_eq!(calls.len(), 3);
+            assert_eq!(cites[0].quote, extra);
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert_eq!(calls.len(), 1);
+            assert!(cites.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reliability_negative_requires_evidence_even_when_review_would_publish()
 -> Result<(), Box<dyn Error>> {
     for (source, supported) in [

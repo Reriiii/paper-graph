@@ -535,6 +535,45 @@ pub(super) fn attribution(text: &str, name: &str) -> bool {
     })
 }
 
+// Only an unseen mention in the same paper can justify reopening a list question.
+pub(super) fn list_leads<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    seen: &HashSet<usize>,
+) -> Vec<&'a Excerpt<'a>> {
+    let q = question.to_lowercase();
+    if !["what ", "which ", "list ", "identify ", "name "]
+        .iter()
+        .any(|prefix| q.starts_with(prefix))
+        && ![" nào", "liệt kê", " là gì"]
+            .iter()
+            .any(|phrase| q.contains(phrase))
+    {
+        return vec![];
+    }
+    let terms: &[&str] = if q.contains("baseline") || q.contains("mô hình cơ sở") {
+        &["baseline", "for comparison", "mô hình cơ sở"]
+    } else if ["dataset", "data set", "bộ dữ liệu", "corpus", "corpora"]
+        .iter()
+        .any(|term| q.contains(term))
+    {
+        &["dataset", "data set", "corpus", "corpora", "bộ dữ liệu"]
+    } else {
+        return vec![];
+    };
+    let leads: Vec<_> = all
+        .iter()
+        .filter(|e| {
+            !seen.contains(&e.id) && {
+                let text = e.text.to_lowercase();
+                terms.iter().any(|t| text.contains(t))
+            }
+        })
+        .take(8)
+        .collect();
+    window(all, &leads, 12)
+}
+
 pub(super) fn grep<'a>(
     all: &'a [Excerpt<'a>],
     seen: &HashSet<usize>,
@@ -592,6 +631,79 @@ fn negative_evidence(question: &str, quote: &str) -> bool {
 }
 
 impl Proposal {
+    // A name elsewhere in the paper is a lead for the reader, never an automatic citation.
+    pub(super) fn missing_names<'a>(
+        &self,
+        question: &str,
+        all: &'a [Excerpt<'a>],
+    ) -> Vec<&'a Excerpt<'a>> {
+        let mut missing = HashSet::new();
+        let mut check = |text: &str, ids: &[usize]| {
+            for word in text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| {
+                    w.starts_with(char::is_uppercase)
+                        && !matches!(
+                            *w,
+                            "This"
+                                | "These"
+                                | "That"
+                                | "They"
+                                | "Their"
+                                | "Both"
+                                | "Each"
+                                | "Không"
+                                | "Trong"
+                        )
+                        && (w.chars().count() >= 4
+                            || w.chars().filter(|c| c.is_uppercase()).count() >= 2)
+                })
+                .take(16)
+            {
+                let mentioned = |s: &str| {
+                    s.split(|c: char| !c.is_alphanumeric())
+                        .any(|w| w.eq_ignore_ascii_case(word))
+                };
+                if missing.len() >= 16 {
+                    break;
+                }
+                if !mentioned(question)
+                    && !ids.iter().any(|&id| {
+                        id.checked_sub(1)
+                            .and_then(|i| all.get(i))
+                            .is_some_and(|e| mentioned(e.text))
+                    })
+                {
+                    missing.insert(word.to_owned());
+                }
+            }
+        };
+        if self.claims.is_empty() {
+            check(&self.claim, &self.proof);
+        } else {
+            for claim in &self.claims {
+                check(&claim.text, &claim.cited_ids);
+            }
+        }
+        if missing.is_empty() {
+            return vec![];
+        }
+        let mut leads = vec![];
+        for e in all {
+            let mut found = false;
+            for word in e.text.split(|c: char| !c.is_alphanumeric()) {
+                found |= missing.remove(word);
+            }
+            if found {
+                leads.push(e);
+            }
+            if missing.is_empty() || leads.len() == 8 {
+                break;
+            }
+        }
+        leads
+    }
+
     /// Check each claim after adding any split rows and adjacent excerpts.
     pub(super) fn prepare_review(
         &self,

@@ -537,7 +537,8 @@ impl AskService {
         let mut seen = HashSet::new();
         let mut states = HashSet::new();
         let mut feedback = json!("");
-        let focused = interactive && !partial && selected.len() == 1 && direct_fact(question);
+        let single_paper = interactive && !partial && selected.len() == 1;
+        let focused = single_paper && direct_fact(question);
         let mut searches = Vec::new();
         let mut stalled = 0;
         let mut reads = 0;
@@ -581,7 +582,7 @@ impl AskService {
                 format!("{READ}\n{tools}\n{COMPARISONS}")
             };
             if interactive {
-                instructions.push_str("\nFor independent claims use separate lines, each ending in its own [S17] style evidence IDs. For the study's own methods or findings cite the authors' work, not background descriptions. Missing information requires abstention.");
+                instructions.push_str("\nFor independent claims use separate lines, each ending in its own [S17] style evidence IDs. For the study's own methods or findings cite the authors' work, not background descriptions. For lists check all datasets or baselines used in the requested setting. Cite the link from labels to names. Missing information requires abstention.");
                 if provenance {
                     instructions.push_str("\nCite the authors' own statement linking their data to the requested dataset. A prior work or a figure label alone is insufficient. Return only the dataset name.");
                 }
@@ -637,6 +638,17 @@ impl AskService {
                 return Ok(ValidatedAnswer::not_found());
             }
             if interactive && step.action == "abstain" {
+                if single_paper && !last_read && step.value.trim().is_empty() && step.ids.is_empty()
+                {
+                    let mut leads = evidence::list_leads(question, &all, &seen);
+                    if !leads.is_empty() {
+                        progress("grep");
+                        leads.extend(visible);
+                        visible = leads;
+                        feedback = json!({"gap":"Check newly located candidates. Include only items used in this study and distinguish training from evaluation."});
+                        continue;
+                    }
+                }
                 progress("abstained");
                 return Ok(ValidatedAnswer::not_found());
             }
@@ -776,12 +788,28 @@ impl AskService {
                 progress("abstained");
                 return Ok(ValidatedAnswer::not_found());
             }
+            if single_paper && step.action == "answer" {
+                let mut leads = proposal.missing_names(question, &all);
+                if !leads.is_empty() {
+                    if last_read {
+                        progress("abstained");
+                        return Ok(ValidatedAnswer::not_found());
+                    }
+                    progress("repair");
+                    visible.retain(|e| !leads.iter().any(|lead| lead.id == e.id));
+                    visible.sort_by_key(|e| !proposal.proof.contains(&e.id));
+                    leads.extend(visible);
+                    visible = leads;
+                    feedback = json!({"gap":"Cite the evidence linking names to their labels as well as the fact. Remove unsupported details or abstain."});
+                    continue;
+                }
+            }
             self.check_budget().await?;
             progress("review");
             let search = interactive && !last_read;
             let mut audit = REVIEW.to_owned();
             if interactive {
-                audit.push_str("\nCheck each entry in claims only against its own cited_ids. Reject the whole answer if any assertion lacks support. Check who performed each action, and whether a negation refers to the exact property asked about.");
+                audit.push_str("\nCheck each entry in claims only against its own cited_ids. Reject the whole answer if any assertion lacks support. Check who performed each action, and whether a negation refers to the exact property asked about. Require evidence mapping each named entity to its label. Check for omitted datasets and baselines in the requested setting.");
             }
             if search {
                 audit.push_str("\nUse verdict search for missing evidence, with only one literal of 1 to 80 characters in gap. Use revise only to correct the answer using visible evidence.");
