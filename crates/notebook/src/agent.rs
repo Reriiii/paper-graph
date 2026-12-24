@@ -511,6 +511,16 @@ impl AskService {
             return Err(failed("No searchable text available for agent review."));
         }
         let mut visible = evidence::initial(&all, &hits);
+        let provenance = interactive && selected.len() == 1 && evidence::dataset_question(question);
+        if provenance {
+            let direct: Vec<_> = all
+                .iter()
+                .filter(|e| e.row_id.is_none() && evidence::attribution(e.text, ""))
+                .take(6)
+                .collect();
+            visible.retain(|e| !direct.iter().any(|d| d.id == e.id));
+            visible.splice(..0, direct);
+        }
         if interactive && !partial && selected.len() == 1 {
             evidence::prefer_equation(question, &all, &mut visible);
         }
@@ -559,6 +569,9 @@ impl AskService {
                 format!("{READ}\n{tools}\n{COMPARISONS}")
             };
             if interactive {
+                if provenance {
+                    instructions.push_str("\nCite the authors' own statement linking their data to the requested dataset. A prior work or a figure label alone is insufficient. Return only the dataset name.");
+                }
                 instructions.push_str("\nRead excerpts sharing a row_id as one table row or chart panel and cite every part. Chart points are estimates in left-to-right order. The mean weights all points equally. Caption labels alone identify printed text only.");
             }
             let (req, mut data) = loop {
@@ -696,6 +709,26 @@ impl AskService {
                 found.extend(visible);
                 visible = found;
                 continue;
+            }
+            let mut step = step;
+            if provenance && step.action == "answer" {
+                let name = step.value.trim().trim_end_matches('.');
+                let direct = visible
+                    .iter()
+                    .find(|e| e.row_id.is_none() && evidence::attribution(e.text, name));
+                let Some(direct) = direct else {
+                    return Ok(ValidatedAnswer::not_found());
+                };
+                if name.is_empty()
+                    || step.ids.is_empty()
+                    || step
+                        .ids
+                        .iter()
+                        .any(|id| !visible.iter().any(|e| e.id == *id))
+                {
+                    return Ok(ValidatedAnswer::not_found());
+                }
+                step.ids = vec![direct.id];
             }
             let proposal = match evidence::propose(&step, &visible) {
                 Ok(value) => value,

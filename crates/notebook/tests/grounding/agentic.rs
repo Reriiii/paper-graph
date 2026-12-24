@@ -88,6 +88,42 @@ async fn interactive(
 }
 
 #[tokio::test]
+async fn dataset_provenance_requires_the_studys_own_evidence() -> Result<(), Box<dyn Error>> {
+    let prior = "Prior work proposed a benchmark derived from the Cedar4D dataset.";
+    let direct = "We used Cedar4D dataset to construct our benchmark.";
+    let question = "Which dataset is the proposed benchmark derived from?";
+    for (source, expected) in [
+        (format!("{prior}\n\n{direct}"), Outcome::Answered),
+        (prior.to_owned(), Outcome::NotFound),
+        (
+            format!("{prior}\n\nWe used Cedar4DPlus dataset instead."),
+            Outcome::NotFound,
+        ),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Cedar4D","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, proof) = interactive(reader.clone(), &source, question).await?;
+        assert_eq!(outcome, expected);
+        if expected == Outcome::Answered {
+            assert!(matches!(proof.as_slice(),[c] if c.quote == direct));
+            let calls = reader.requests();
+            assert!(format!("{:?}", calls[0].request.input).contains(direct));
+            let [InputMessage::User(input)] = calls[1].request.input.as_slice() else {
+                return Err("missing review".into());
+            };
+            let data: serde_json::Value = serde_json::from_str(input)?;
+            assert_eq!(data["candidate"]["cited_ids"], json!([2]));
+        } else {
+            assert!(proof.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn review_keeps_split_evidence_within_the_cited_passage() -> Result<(), Box<dyn Error>> {
     let binary = format!(
         "{}The baseline failed. In contrast, Cedar completed all the trials without a single error or timeout.\n\nUnrelated findings.",

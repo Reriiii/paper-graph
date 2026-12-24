@@ -384,6 +384,65 @@ pub(super) fn prefer_caption<'a>(
     explicit.map(|_| index)
 }
 
+pub(super) fn dataset_question(question: &str) -> bool {
+    let lower = question.to_lowercase();
+    let q = lower.split('?').next().unwrap_or_default();
+    q.contains("dataset")
+        && ["which ", "what "].iter().any(|w| q.contains(w))
+        && [
+            "derived from",
+            "based on",
+            "did the authors use",
+            "does this paper use",
+            "did this study use",
+        ]
+        .iter()
+        .any(|w| q.contains(w))
+        && !["prior work", "previous work", "baseline", "other studies"]
+            .iter()
+            .any(|w| q.contains(w))
+}
+
+// Use the same sentence for the attribution and the name, even in mixed related-work paragraphs.
+pub(super) fn attribution(text: &str, name: &str) -> bool {
+    let lower = text.to_lowercase();
+    let name = name.to_lowercase();
+    lower.split(['.', '!', '?', '\n', ';']).any(|sentence| {
+        let sentence = sentence.trim();
+        if !sentence.contains("dataset")
+            || [
+                "prior work",
+                "previous work",
+                " not ",
+                " instead of ",
+                " rather than ",
+            ]
+            .iter()
+            .any(|w| sentence.contains(w))
+        {
+            return false;
+        }
+        let direct = [
+            "we used ",
+            "we use ",
+            "we built ",
+            "we construct",
+            "we prepared ",
+            "our dataset ",
+            "our benchmark ",
+        ]
+        .iter()
+        .any(|prefix| sentence.starts_with(prefix));
+        direct
+            && (name.is_empty()
+                || sentence.match_indices(&name).any(|(i, _)| {
+                    let boundary = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '+');
+                    !sentence[..i].ends_with(boundary)
+                        && !sentence[i + name.len()..].starts_with(boundary)
+                }))
+    })
+}
+
 pub(super) fn grep<'a>(
     all: &'a [Excerpt<'a>],
     seen: &HashSet<usize>,
