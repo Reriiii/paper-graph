@@ -601,7 +601,13 @@ impl Retriever {
             )
             .await;
         }
-        if blend && relevant && !degraded {
+        if blend && relevant && !degraded && rerank.is_some() {
+            protect_missing_source(
+                &mut ranked.passages,
+                self.config.top_n,
+                self.config.refusal_threshold,
+            );
+        } else if blend && relevant && !degraded {
             blend_semantic(
                 &mut ranked.passages,
                 self.config.top_n,
@@ -682,6 +688,21 @@ fn protect_papers(passages: &mut Vec<RetrievedPassage>, limit: usize, threshold:
         remaining -= 1;
         true
     });
+}
+
+// Keep the reranker's order unless it drops the strongest semantic source entirely.
+fn protect_missing_source(passages: &mut [RetrievedPassage], depth: usize, threshold: f64) {
+    if depth > 1
+        && let Some(index) = passages.iter().position(|p| {
+            p.vector_rank == Some(1) && p.cosine.is_some_and(|score| f64::from(score) >= threshold)
+        })
+        && index >= depth
+        && !passages[..depth]
+            .iter()
+            .any(|p| p.paper_id == passages[index].paper_id)
+    {
+        passages[1..=index].rotate_right(1);
+    }
 }
 
 // Alternate the two orders, keeping the first occurrence of each passage.
@@ -2229,6 +2250,16 @@ mod tests {
             5
         );
         assert!(passages.iter().all(|p| matches!(p.paper_id.get(), 1 | 2)));
+        let mut ranked = passages;
+        ranked.swap(1, 4);
+        let order =
+            |rows: &[RetrievedPassage]| rows.iter().map(|p| p.passage_id).collect::<Vec<_>>();
+        let original = order(&ranked);
+        protect_missing_source(&mut ranked, 5, 0.);
+        assert_eq!(order(&ranked), original);
+        ranked[2].paper_id = ranked[4].paper_id;
+        protect_missing_source(&mut ranked, 3, 0.);
+        assert_eq!(order(&ranked), original);
         Ok(())
     }
 
