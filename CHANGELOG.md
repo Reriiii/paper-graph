@@ -1,5 +1,26 @@
 # Paper Graph releases
 
+## v0.5.0 — 2026-12-24
+
+Paper Graph v0.5.0 adds a Windows x64 portable build, improves comparisons across selected papers and shows which models handled a question.
+
+### What changed
+
+- Search indexed text while embeddings are pending. Retry a paused index manually. Chat Activity records model choices and elapsed time.
+- Compare aligned table panels and check chart series on a single page. Dataset answers use evidence from the current study. Two-paper comparisons require evidence from both papers.
+- Multi-paper retrieval protects strong semantic matches through reranking and shares the first prompt across passages. Chat keeps labelled rows together.
+- With `bge_cohere = true`, Auto prefers Cloudflare BGE-M3 and Cohere. Cohere may receive passages even during keyword fallback. Select **Off** to disable reranking.
+
+### What we measured
+
+In a [36-paper QASPER dev diagnostic](specs/048-adaptive-retrieval/results.vi.md), 84 of 103 six-paper searches found matching evidence in the top ten. The first prompt retained evidence for 79. Keeping Cohere’s order also reached 79. Manual review accepted 11 of 18 replies with one paper selected and 8 of 18 across six papers. Seven of 44 live attempts reached the 140-second client limit. These internal results use QASPER text and do not measure OCR or general answer accuracy. See the [measurements](specs/048-adaptive-retrieval/metrics.csv) and [selected PDF checks](specs/047-evidence-accuracy/quickstart.md).
+
+### Installation and upgrade
+
+Extract the full Windows ZIP and run `paper-graph.exe`, or follow the [source build guide](README.md#run-locally). The Windows package includes ONNX Runtime. Supply OCR weights and provider credentials separately.
+
+Stop the server and back up the workspace before upgrading. Reprocess older PDFs to recover adjacent table panels. Review [provider settings and costs](docs/configuration.md#retrieval-in-chat) before enabling hosted indexing. See the [system diagram](docs/paper-graph-core.svg) and [chat flow](docs/qa-architecture.md#interactive-chat-in-v050).
+
 ## v0.4.0 — 2026-12-23
 
 Paper Graph can now answer supported comparisons directly from the selected paper. Open a citation to check the row, caption or surrounding passage that supports the result.
