@@ -233,14 +233,45 @@ pub(super) fn initial<'a>(
     rows
 }
 
-// Only shift the clipped prose passage. Preserve higher-ranked evidence, stable
-// IDs, and the complete-row policy of window().
+// Keep the leading passages intact. Share remaining space across papers without
+// changing excerpt IDs or splitting grouped rows.
 pub(super) fn first_window<'a>(
     all: &'a [Excerpt<'a>],
     ranked: &[&'a Excerpt<'a>],
     limit: usize,
     question: &str,
 ) -> Vec<&'a Excerpt<'a>> {
+    if ranked.len() > limit
+        && ranked.iter().all(|s| {
+            s.row_id.is_none() && s.row.section.as_deref() != Some(domain::dto::EQUATION_SECTION)
+        })
+        && ranked
+            .iter()
+            .any(|s| s.row.paper_id != ranked[0].row.paper_id)
+    {
+        let groups: Vec<_> = ranked
+            .chunk_by(|a, b| a.row.passage_id == b.row.passage_id)
+            .collect();
+        let head = groups.iter().take(3).map(|g| g.len()).sum::<usize>();
+        if head < limit {
+            let tail = &groups[3..];
+            let mut counts = vec![0; tail.len()];
+            let mut left = limit - head;
+            while left > 0 {
+                for (parts, count) in tail.iter().zip(&mut counts) {
+                    if left > 0 && *count < parts.len() {
+                        *count += 1;
+                        left -= 1;
+                    }
+                }
+            }
+            let mut visible = ranked[..head].to_vec();
+            for (parts, count) in tail.iter().zip(counts) {
+                visible.extend_from_slice(&parts[..count]);
+            }
+            return visible;
+        }
+    }
     let mut visible = window(all, ranked, limit);
     let Some(last) = visible.last().copied() else {
         return visible;
@@ -289,10 +320,6 @@ pub(super) fn first_window<'a>(
             high = score;
             best = i + 1;
         }
-    }
-    // The start of a chunk can repeat the end of its neighbor.
-    if high == 0 && start > 0 {
-        best = (parts.len() - count) / 2;
     }
     visible[start..].copy_from_slice(&parts[best..best + count]);
     visible
@@ -855,6 +882,38 @@ mod tests {
             assert_eq!(propose(&step, &visible)?.claim, good);
         }
         Ok(())
+    }
+
+    #[test]
+    fn first_read_preserves_leaders_and_reaches_the_last_paper() {
+        let mut rows: Vec<_> = (1..=5)
+            .map(|id| RetrievedPassage {
+                passage_id: PassageId::new(id),
+                paper_id: PaperId::new(1),
+                paper_title: "Evidence".into(),
+                year: None,
+                page_start: 1,
+                page_end: 1,
+                section: None,
+                text: "x".repeat(900),
+                char_start: 0,
+                char_end: 900,
+                score: 1.,
+                fts_rank: None,
+                vector_rank: None,
+                cosine: None,
+            })
+            .collect();
+        let ids = |rows: &[RetrievedPassage], limit| {
+            let all = excerpts(rows);
+            first_window(&all, &initial(&all, rows), limit, "unrelated")
+                .iter()
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&rows, 10), (1..=10).collect::<Vec<_>>());
+        rows[4].paper_id = PaperId::new(2);
+        assert_eq!(ids(&rows, 12), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13]);
     }
 
     #[test]
