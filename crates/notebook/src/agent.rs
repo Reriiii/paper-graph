@@ -74,7 +74,7 @@ struct Verdict {
     gap: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Review {
     Publish,
@@ -444,6 +444,10 @@ impl AskService {
         interactive: bool,
         mut on_stage: impl FnMut(AnswerStage) + Send,
     ) -> Result<ValidatedAnswer, AppError> {
+        let decline = |reason: &'static str| {
+            diagnostics::replay(|| json!({"stop":reason}));
+            ValidatedAnswer::not_found()
+        };
         (options.progress)("retrieve");
         let retriever = Retriever::new(
             self.db.clone(),
@@ -477,6 +481,7 @@ impl AskService {
         };
         on_stage(AnswerStage::Matched(hits.len()));
         let mut progress = |name| {
+            diagnostics::replay(|| json!({"progress":name}));
             (options.progress)(name);
             on_stage(match name {
                 "read" => AnswerStage::Reading,
@@ -502,7 +507,7 @@ impl AskService {
             }
         }
         if selected.is_empty() {
-            return Ok(ValidatedAnswer::not_found());
+            return Ok(decline("no_scope"));
         }
         for paper in &selected {
             if let Some(body) = retriever.ordered_body(topic, &[*paper]).await? {
@@ -556,7 +561,7 @@ impl AskService {
             // One recovery for the whole interactive turn, even when each
             // search finds more text. Explicit evaluation retains its policy.
             if interactive && reads >= 2 {
-                return Ok(ValidatedAnswer::not_found());
+                return Ok(decline("read_limit"));
             }
             self.check_budget().await?;
             // The window limits one prompt. Further matches remain searchable.
@@ -597,7 +602,7 @@ impl AskService {
             }
             let (req, mut data) = loop {
                 if visible.is_empty() {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("empty_window"));
                 }
                 let data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),
                     "feedback":feedback,"recent_searches":searches,"unseen_count":all.iter().filter(|e| !seen.contains(&e.id) && !visible.iter().any(|v| v.id==e.id)).count(),
@@ -631,6 +636,9 @@ impl AskService {
                     .resolve_stall(topic, question, &visible, options, progress)
                     .await;
             }
+            diagnostics::replay(
+                || json!({"stage":"window","rows":visible.iter().map(|e|e.location()).collect::<Vec<_>>()}),
+            );
             progress("read");
             reads += 1;
             let mode = if last_read {
@@ -641,8 +649,11 @@ impl AskService {
             let step = generate_typed::<Decision>(reader, req, schema(mode))
                 .await?
                 .value;
+            diagnostics::replay(
+                || json!({"stage":"decision","action":step.action.chars().take(32).collect::<String>(),"ids":step.ids.iter().take(32).collect::<Vec<_>>() }),
+            );
             if last_read && matches!(step.action.as_str(), "open" | "grep") {
-                return Ok(ValidatedAnswer::not_found());
+                return Ok(decline("last_read_search"));
             }
             if interactive && step.action == "abstain" {
                 if single_paper && !last_read && step.value.trim().is_empty() && step.ids.is_empty()
@@ -657,7 +668,7 @@ impl AskService {
                     }
                 }
                 progress("abstained");
-                return Ok(ValidatedAnswer::not_found());
+                return Ok(decline("reader_abstain"));
             }
             let state = (
                 visible.iter().map(|s| s.id).collect::<Vec<_>>(),
@@ -672,7 +683,7 @@ impl AskService {
                 || !states.insert(state)
             {
                 if interactive {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("invalid_or_repeated"));
                 }
                 return self
                     .resolve_stall(topic, question, &visible, options, progress)
@@ -712,7 +723,7 @@ impl AskService {
                 }
                 feedback = format!("Opened {} requested excerpts.", selected.len()).into();
                 if interactive && !selected.iter().any(|s| !seen.contains(&s.id)) {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("open_no_new_evidence"));
                 }
                 visible.retain(|row| !selected.iter().any(|s| s.id == row.id));
                 selected.extend(visible);
@@ -724,7 +735,7 @@ impl AskService {
                 stalled += 1;
                 let mut found = evidence::grep(&all, &seen, &step.value);
                 if interactive && found.is_empty() {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("grep_no_match"));
                 }
                 feedback = format!(
                     "{} new matches for {:?}. Use new evidence or change the search.",
@@ -749,7 +760,7 @@ impl AskService {
                     .iter()
                     .find(|e| e.row_id.is_none() && evidence::attribution(e.text, name));
                 let Some(direct) = direct else {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("missing_attribution"));
                 };
                 if name.is_empty()
                     || step.ids.is_empty()
@@ -758,7 +769,7 @@ impl AskService {
                         .iter()
                         .any(|id| !visible.iter().any(|e| e.id == *id))
                 {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("invalid_attribution"));
                 }
                 step.ids = vec![direct.id];
             }
@@ -769,6 +780,7 @@ impl AskService {
                         "Invalid {} {:?}, ids {:?}. {issue} Use answer for a description, grep for missing evidence or abstain if unsupported.",
                         step.action, step.value, step.ids
                     ).into();
+                    diagnostics::replay(|| json!({"repair":"invalid_proposal"}));
                     progress("repair");
                     stalled += 1;
                     continue;
@@ -777,7 +789,7 @@ impl AskService {
             let proposal = if interactive {
                 let Some(complete) = table::complete(question, proposal, &all, partial, &mut data)
                 else {
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("incomplete_table"));
                 };
                 complete
             } else {
@@ -793,15 +805,16 @@ impl AskService {
                 "cited_ids":proposal.proof,"program":if step.action=="calculate"{step.value.as_str()}else{""}});
             if interactive && !proposal.prepare_review(question, &all, &mut data["candidate"]) {
                 progress("abstained");
-                return Ok(ValidatedAnswer::not_found());
+                return Ok(decline("unsupported_claim"));
             }
             if single_paper && step.action == "answer" {
                 let mut leads = proposal.missing_names(question, &all);
                 if !leads.is_empty() {
                     if last_read {
                         progress("abstained");
-                        return Ok(ValidatedAnswer::not_found());
+                        return Ok(decline("missing_name"));
                     }
+                    diagnostics::replay(|| json!({"repair":"missing_name"}));
                     progress("repair");
                     visible.retain(|e| !leads.iter().any(|lead| lead.id == e.id));
                     visible.sort_by_key(|e| !proposal.proof.contains(&e.id));
@@ -855,6 +868,9 @@ impl AskService {
                 generate_typed::<Verdict>(reviewer, review, schema(Step::Review { search }))
                     .await?
                     .value;
+            diagnostics::replay(
+                || json!({"stage":"review","verdict":verdict.verdict,"cited_ids":proposal.proof}),
+            );
             match verdict.verdict {
                 Review::Publish
                     if !proposal.proof.is_empty()
@@ -865,7 +881,7 @@ impl AskService {
                 }
                 Review::Abstain => {
                     progress("reviewer abstained");
-                    return Ok(ValidatedAnswer::not_found());
+                    return Ok(decline("reviewer_abstain"));
                 }
                 Review::Search => {
                     let term = verdict.gap.trim();
@@ -874,12 +890,12 @@ impl AskService {
                         || term.chars().count() > 80
                         || term.contains(char::is_control)
                     {
-                        return Ok(ValidatedAnswer::not_found());
+                        return Ok(decline("invalid_review_search"));
                     }
                     progress("grep");
                     let mut found = evidence::window(&all, &evidence::grep(&all, &seen, term), 16);
                     if found.is_empty() {
-                        return Ok(ValidatedAnswer::not_found());
+                        return Ok(decline("review_no_match"));
                     }
                     visible.sort_by_key(|s| !proposal.proof.contains(&s.id));
                     found.extend(visible);
@@ -889,7 +905,7 @@ impl AskService {
                 }
                 _ => {
                     if interactive && (reads >= 2 || verdict.gap.trim().is_empty()) {
-                        return Ok(ValidatedAnswer::not_found());
+                        return Ok(decline("review_rejected"));
                     }
                     progress("revise");
                     stalled += 1;

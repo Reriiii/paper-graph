@@ -1,4 +1,6 @@
-//! Bounded QASPER dev diagnostics through the normal single-paper chat policy.
+#[path = "audit.rs"]
+mod audit;
+// Bounded QASPER dev diagnostics through the normal single-paper chat policy.
 use super::{Article, Paragraph, RunError, document, identity, metrics};
 use domain::{
     dto::{AnswerEvent, CitationView},
@@ -12,7 +14,7 @@ use ingest::{
     embed::{EmbedConfig, embed_paper_local},
 };
 use llm::{bge::BgeCohere, nvidia::Nvidia};
-use notebook::ask::AskService;
+use notebook::{agent::diagnostics, ask::AskService};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -74,6 +76,8 @@ struct Stats {
     timeouts: usize,
     errors: usize,
     mapping_errors: usize,
+    raw_evidence: f64,
+    categories: BTreeMap<String, usize>,
     answer: f64,
     evidence: f64,
 }
@@ -106,7 +110,7 @@ impl Stats {
 
     fn summary(&self, total: usize) -> Value {
         let valid = self.answered + self.refused;
-        json!({"planned":total,"processed":self.done,"scored":valid,"answered":self.answered,
+        json!({"planned":total,"processed":self.done,"categories":self.categories,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
             "refused":self.refused,"timeouts":self.timeouts,"errors":self.errors,"mapping_errors":self.mapping_errors,
             "completed_only":self.scores(valid),"full_slice":self.scores(total)})
     }
@@ -298,11 +302,11 @@ async fn ask(
         logged?;
         Ok::<_, RunError>(result)
     };
-    let (result, timing) = llm::timing::capture(tokio::time::timeout(
-        Duration::from_secs(timeout),
-        Box::pin(turn),
-    ))
-    .await;
+    let ((result, timing), decisions) =
+        diagnostics::capture(diagnostics::with_replay(llm::timing::capture(
+            tokio::time::timeout(Duration::from_secs(timeout), Box::pin(turn)),
+        )))
+        .await;
     match result {
         Err(_) => out = json!({"outcome":"timeout"}),
         Ok(res) => {
@@ -316,6 +320,7 @@ async fn ask(
             }
         }
     }
+    out["decisions"] = Value::Array(decisions);
     out["timing"] = json!(timing);
     out["first_visible_ms"] = json!(first_visible_ms);
     out["elapsed_ms"] = json!(started.elapsed().as_millis());
@@ -461,7 +466,7 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     let arm = if live.is_some() { "chat" } else { "replay" };
     let run = json!({"arm":arm,"dataset":DEV,"split":"dev","executable":identity::fingerprint(&std::env::current_exe()?)?});
     let manifest = json!({"run":run,"offset":o.offset,"limit":o.limit,"timeout_s":o.timeout,
-        "reader":"Nemotron Super","embedding":BGE_M3,"rerank":"Cohere","passages":10,
+        "schema":2,"projection":"trimmed","reader":"Nemotron Super","embedding":BGE_M3,"rerank":"Cohere","passages":10,
         "questions":cases.iter().map(|(paper,n)|json!({"paper":paper,"question_id":docs[*paper]["qas"][*n]["question_id"]})).collect::<Vec<_>>()});
     fs::write(dir.join("run.json"), serde_json::to_vec_pretty(&manifest)?)?;
     eprintln!(
@@ -528,6 +533,7 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                                     | "timing"
                                     | "kind"
                                     | "first_visible_ms"
+                                    | "decisions"
                             )
                         });
                     }
@@ -562,10 +568,19 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                 let evidence =
                     project(&citations, target, &article.title, &body, &paragraphs).await;
                 let mapped = evidence.is_ok();
-                let pred = json!({"question_id":id,"outcome":row["outcome"],"raw_answer":row["raw_answer"],
-                    "predicted_answer":answer,"predicted_evidence":evidence.unwrap_or_default(),
+                let raw = evidence.unwrap_or_default();
+                let mut pred = json!({"question_id":id,"outcome":row["outcome"],"raw_answer":row["raw_answer"],
+                    "predicted_answer":answer,"predicted_evidence":raw,
                     "trace":{"question":question.question,"citations":citations,"arm":arm,"run":run,
                         "timing":row["timing"],"elapsed_ms":row["elapsed_ms"],"stages":row["stages"]}});
+                let exact = if mapped {
+                    metrics::score(&pred, gold)[1] * 100.
+                } else {
+                    0.
+                };
+                monitor.stats.raw_evidence += exact;
+                row["raw_evidence_f1"] = json!(exact);
+                pred["predicted_evidence"] = json!(audit::trimmed(&raw));
                 scores = metrics::score(&pred, gold);
                 if !mapped {
                     scores[1] = 0.;
@@ -583,6 +598,18 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
             monitor.stats.record(&status, scores);
             row["answer_f1"] = json!(scores[0] * 100.);
             row["evidence_f1"] = json!(scores[1] * 100.);
+            let diagnosis = audit::diagnose(&row, gold, &paragraphs)?;
+            *monitor
+                .stats
+                .categories
+                .entry(
+                    diagnosis["category"]
+                        .as_str()
+                        .unwrap_or("unknown")
+                        .to_owned(),
+                )
+                .or_default() += 1;
+            row["diagnosis"] = diagnosis;
             row["gold"] = json!(gold);
             writeln!(results, "{row}")?;
             results.flush()?;
@@ -660,8 +687,8 @@ mod tests {
             .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
             .with_json(json!({"verdict":"publish","gap":""}));
         let (svc, topic) = service(Arc::new(model), Arc::new(HashEmbedder)).await?;
-        let text = "Cedar was trained using annotated samples.";
-        let (doc, paras) = document(text.into(), vec![], &[])?;
+        let text = "Cedar was trained using annotated samples in Hà Nội.";
+        let (doc, paras) = document(format!("  {text} "), vec![], &[])?;
         let id = index(&svc, topic, "Test", &doc).await?;
         let q = super::super::Question {
             question_id: "case".into(),
@@ -683,10 +710,25 @@ mod tests {
         fs::remove_file(temp)?;
         assert_eq!(row["outcome"], "answered", "{row}");
         assert!(events.contains("case"));
+        let trace = row["decisions"].as_array().ok_or("missing fitted trace")?;
+        for stage in ["hybrid", "selected", "window", "decision", "review"] {
+            assert!(
+                trace.iter().any(|e| e["stage"] == stage),
+                "{stage}: {trace:?}"
+            );
+        }
+        let span = &trace
+            .iter()
+            .find(|e| e["stage"] == "window")
+            .ok_or("window")?["rows"][0];
+        assert_eq!(span["start"], 0);
+        assert_eq!(span["end"], 10 + text.chars().count());
         let citations: Vec<CitationView> = serde_json::from_value(row["citations"].clone())?;
         for target in [Some((&svc, id)), None] {
             assert_eq!(
-                project(&citations, target, "Test", &full_text(&doc), &paras).await?,
+                audit::trimmed(
+                    &project(&citations, target, "Test", &full_text(&doc), &paras).await?
+                ),
                 [text]
             );
         }

@@ -16,11 +16,18 @@ pub(super) struct Excerpt<'a> {
     pub id: usize,
     pub(super) row: &'a RetrievedPassage,
     pub(super) text: &'a str,
+    prefix_bytes: usize,
     // First excerpt ID of a labelled row, never a database identifier.
     pub(super) row_id: Option<usize>,
 }
 
 impl Excerpt<'_> {
+    pub(super) fn location(&self) -> Value {
+        let start = self.row.char_start + self.row.text[..self.prefix_bytes].chars().count() as i64;
+        json!({"id":self.id,"paper":self.row.paper_id.get(),"passage":self.row.passage_id.get(),
+            "page":self.row.page_start,"start":start,"end":start+self.text.chars().count() as i64,"row_id":self.row_id})
+    }
+
     pub fn typed_data(&self) -> Value {
         let mut data = self.data();
         let key = if self.row.section.as_deref() == Some(domain::dto::EQUATION_SECTION) {
@@ -75,7 +82,8 @@ impl Excerpt<'_> {
 pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
     let mut all = Vec::new();
     for row in rows {
-        let mut rest = row.text.trim();
+        let trimmed = row.text.trim_end();
+        let mut rest = trimmed.trim_start();
         while !rest.is_empty() {
             let end = rest.char_indices().nth(300).map_or(rest.len(), |(i, _)| i);
             let Some(prefix) = rest.get(..end) else { break };
@@ -94,6 +102,7 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
             };
             all.push(Excerpt {
                 id: all.len() + 1,
+                prefix_bytes: trimmed.len() - rest.len(),
                 row,
                 text,
                 row_id: None,

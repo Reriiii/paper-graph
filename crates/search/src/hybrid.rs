@@ -592,7 +592,7 @@ impl Retriever {
         if let Some(model) = rerank
             && relevant
         {
-            degraded |= !rerank_passages(
+            let ranked_ok = rerank_passages(
                 self.embedder.as_ref(),
                 model,
                 topic,
@@ -600,6 +600,18 @@ impl Retriever {
                 &mut ranked.passages,
             )
             .await;
+            degraded |= !ranked_ok;
+            let _ = OBSERVER.try_with(|sink| {
+                sink(
+                    original_query,
+                    if ranked_ok {
+                        "reranked"
+                    } else {
+                        "rerank_failed"
+                    },
+                    &ranked.passages,
+                )
+            });
         }
         if blend && relevant && !degraded && rerank.is_some() {
             protect_missing_source(

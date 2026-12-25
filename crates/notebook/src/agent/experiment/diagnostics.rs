@@ -51,7 +51,7 @@ fn ranks(query: &str, stage: &'static str, rows: &[search::hybrid::RetrievedPass
     })
 }
 
-pub(super) fn replay(make: impl FnOnce() -> Value) {
+pub(in crate::agent) fn replay(make: impl FnOnce() -> Value) {
     let _ = REPLAY.try_with(|()| record(make));
 }
 
