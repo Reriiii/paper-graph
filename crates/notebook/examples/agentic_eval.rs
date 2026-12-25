@@ -1,8 +1,12 @@
 //! Public QASPER diagnostic. Only explicit NVIDIA modes send inputs off machine.
+#[path = "agentic_eval/chat.rs"]
+mod chat;
 #[path = "agentic_eval/identity.rs"]
 mod identity;
 #[path = "agentic_eval/images.rs"]
 mod images;
+#[path = "agentic_score/metrics.rs"]
+mod metrics;
 #[path = "agentic_eval/projection.rs"]
 mod projection;
 #[path = "agentic_eval/reader.rs"]
@@ -182,6 +186,56 @@ fn strip_markers(mut text: &str) -> String {
     clean
 }
 
+type Paragraph = (i64, i64, String);
+
+fn document(
+    summary: String,
+    sections: Vec<Section>,
+    figures: &[Figure],
+) -> Result<(ExtractedDocument, Vec<Paragraph>), RunError> {
+    let mut blocks = Vec::new();
+    let mut index = Vec::new();
+    let mut offset = 0;
+    let sections = std::iter::once(Section {
+        section_name: Some("Abstract".into()),
+        paragraphs: vec![summary],
+    })
+    .chain(sections);
+    for section in sections {
+        let heading = section.section_name.as_deref().unwrap_or_default().trim();
+        if !heading.is_empty() {
+            blocks.push(TextBlock {
+                text: heading.into(),
+                kind: BlockKind::Heading { level: 1 },
+            });
+            offset += i64::try_from(heading.chars().count())? + 2;
+        }
+        for paragraph in section.paragraphs {
+            let text = paragraph.trim();
+            if !text.is_empty() {
+                blocks.push(TextBlock {
+                    text: text.into(),
+                    kind: BlockKind::Body,
+                });
+                let end = offset + i64::try_from(text.chars().count())?;
+                let label = figures
+                    .iter()
+                    .find(|fig| fig.caption == heading && text.starts_with(&format!("{heading}\n")))
+                    .map_or(paragraph, |fig| format!("FLOAT SELECTED: {}", fig.caption));
+                index.push((offset, end, label));
+                offset = end + 2;
+            }
+        }
+    }
+    let doc = ExtractedDocument {
+        info: Default::default(),
+        page_count: 1,
+        pages: vec![ExtractedPage { number: 1, blocks }],
+        reference_start: None,
+    };
+    Ok((doc, index))
+}
+
 async fn run_paper(
     mut service: AskService,
     visual_key: Option<&str>,
@@ -203,47 +257,11 @@ async fn run_paper(
     TopicRepo::new(service.db.clone())
         .add_paper(topic, id)
         .await?;
-    let mut blocks = Vec::new();
-    let mut index = Vec::new();
-    let mut offset = 0;
-    let sections = std::iter::once(Section {
-        section_name: Some("Abstract".into()),
-        paragraphs: vec![article.summary],
-    })
-    .chain(article.full_text);
-    for section in sections {
-        let heading = section.section_name.as_deref().unwrap_or_default().trim();
-        if !heading.is_empty() {
-            blocks.push(TextBlock {
-                text: heading.into(),
-                kind: BlockKind::Heading { level: 1 },
-            });
-            offset += i64::try_from(heading.chars().count())? + 2;
-        }
-        for paragraph in section.paragraphs {
-            let text = paragraph.trim();
-            if !text.is_empty() {
-                blocks.push(TextBlock {
-                    text: text.into(),
-                    kind: BlockKind::Body,
-                });
-                let end = offset + i64::try_from(text.chars().count())?;
-                let label = article
-                    .figures_and_tables
-                    .iter()
-                    .find(|fig| fig.caption == heading && text.starts_with(&format!("{heading}\n")))
-                    .map_or(paragraph, |fig| format!("FLOAT SELECTED: {}", fig.caption));
-                index.push((offset, end, label));
-                offset = end + 2;
-            }
-        }
-    }
-    let mut doc = ExtractedDocument {
-        info: Default::default(),
-        page_count: 1,
-        pages: vec![ExtractedPage { number: 1, blocks }],
-        reference_start: None,
-    };
+    let (mut doc, index) = document(
+        article.summary,
+        article.full_text,
+        &article.figures_and_tables,
+    )?;
     let labels = if let Some(key) = visual_key {
         images::Figures::attach(
             &mut service,
@@ -525,7 +543,10 @@ async fn run_paper(
 #[tokio::main]
 async fn main() -> Result<(), RunError> {
     let root = PathBuf::from("data/benchmarks/qasper");
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "--chat").is_some() {
+        return Box::pin(chat::run(args)).await;
+    }
     let offset: usize = args.next().ok_or("missing paper offset")?.parse()?;
     let limit: usize = args.next().ok_or("missing paper count")?.parse()?;
     let seconds: u64 = args
