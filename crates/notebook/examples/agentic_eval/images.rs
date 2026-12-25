@@ -92,6 +92,20 @@ impl Figures {
     }
 }
 
+pub(super) fn read_png(path: &std::path::Path) -> Option<(String, Vec<u8>)> {
+    use std::io::Read;
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some((extract::visual::inline_png(&bytes)?, bytes))
+}
+
 impl ImageVerifier for Figures {
     fn inspect<'a>(
         &'a self,
@@ -110,22 +124,10 @@ impl ImageVerifier for Figures {
             let invalid = || AppError::ModelUnavailable {
                 reason: "Invalid benchmark PNG.".into(),
             };
-            let (image, bytes) = tokio::task::spawn_blocking(move || {
-                use std::io::Read;
-                if !fs::symlink_metadata(&path).ok()?.is_file() {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                fs::File::open(path)
-                    .ok()?
-                    .take(4 * 1024 * 1024 + 1)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                Some((extract::visual::inline_png(&bytes)?, bytes))
-            })
-            .await
-            .map_err(|_| invalid())?
-            .ok_or_else(invalid)?;
+            let (image, bytes) = tokio::task::spawn_blocking(move || read_png(&path))
+                .await
+                .map_err(|_| invalid())?
+                .ok_or_else(invalid)?;
             let hint = if let Some(parser) = &self.parser {
                 eprintln!("  parse authorized benchmark page");
                 match parser.parse_png(bytes).await {

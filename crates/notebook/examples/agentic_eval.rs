@@ -11,6 +11,8 @@ mod metrics;
 mod projection;
 #[path = "agentic_eval/reader.rs"]
 mod reader;
+#[path = "agentic_eval/visuals.rs"]
+mod visuals;
 use domain::settings::Settings;
 use domain::{
     dto::AnswerEvent,
@@ -220,7 +222,9 @@ fn document(
                 let end = offset + i64::try_from(text.chars().count())?;
                 let label = figures
                     .iter()
-                    .find(|fig| fig.caption == heading && text.starts_with(&format!("{heading}\n")))
+                    .find(|fig| {
+                        fig.caption.trim() == heading && text.starts_with(&format!("{heading}\n"))
+                    })
                     .map_or(paragraph, |fig| format!("FLOAT SELECTED: {}", fig.caption));
                 index.push((offset, end, label));
                 offset = end + 2;

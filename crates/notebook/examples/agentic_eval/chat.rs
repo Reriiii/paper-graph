@@ -1,7 +1,7 @@
 #[path = "audit.rs"]
 mod audit;
 // Bounded QASPER dev diagnostics through the normal single-paper chat policy.
-use super::{Article, Paragraph, RunError, document, identity, metrics};
+use super::{Article, Paragraph, RunError, document, identity, metrics, visuals};
 use domain::{
     dto::{AnswerEvent, CitationView},
     enums::{MetadataSource, PaperStatus},
@@ -33,14 +33,14 @@ use store::{
 use tokio::sync::mpsc;
 
 const DEV: &str = "2ae7ee62a65b1c4225791c70de80c2aad4e8998cf1fd4f09a53103db4f21af93";
-const USAGE: &str =
-    "agentic_eval --chat --limit 1..50 [--offset 0] [--timeout 140] [--replay FILE.jsonl]";
+const USAGE: &str = "agentic_eval --chat --limit 1..50 [--offset 0] [--timeout 140] [--visuals | --replay FILE.jsonl]";
 
 struct Options {
     limit: usize,
     offset: usize,
     timeout: u64,
     replay: Option<PathBuf>,
+    visuals: bool,
 }
 
 impl Options {
@@ -50,8 +50,13 @@ impl Options {
             offset: 0,
             timeout: 140,
             replay: None,
+            visuals: false,
         };
         while let Some(flag) = args.next() {
+            if flag == "--visuals" {
+                o.visuals = true;
+                continue;
+            }
             let value = args.next().ok_or(USAGE)?;
             match flag.as_str() {
                 "--limit" => o.limit = value.parse()?,
@@ -61,7 +66,10 @@ impl Options {
                 _ => return Err(USAGE.into()),
             }
         }
-        if !(1..=50).contains(&o.limit) || !(1..=300).contains(&o.timeout) {
+        if (o.visuals && o.replay.is_some())
+            || !(1..=50).contains(&o.limit)
+            || !(1..=300).contains(&o.timeout)
+        {
             return Err(USAGE.into());
         }
         Ok(o)
@@ -410,6 +418,21 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     if cases.len() != o.limit {
         return Err("Requested slice extends past QASPER dev".into());
     }
+    let mut image_count = 0;
+    if o.visuals {
+        for paper in cases.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>() {
+            let article: Article = serde_json::from_value(docs[paper].clone())?;
+            image_count += visuals::check(
+                std::path::Path::new(visuals::ROOT),
+                paper,
+                &article.figures_and_tables,
+            )?;
+        }
+        eprintln!(
+            "{image_count} dev images. Up to {} extra NVIDIA requests.",
+            image_count * 2
+        );
+    }
     let replay = if let Some(path) = &o.replay {
         let rows = fs::read_to_string(path)?
             .lines()
@@ -418,7 +441,8 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
             .collect::<Result<Vec<Value>, _>>()?;
         if rows.len() != cases.len()
             || rows.iter().zip(&cases).any(|(r, (p, n))| {
-                r["paper"] != **p
+                r["visuals"] == true
+                    || r["paper"] != **p
                     || r["question_id"] != docs[*p]["qas"][*n]["question_id"]
                     || !matches!(
                         r["outcome"].as_str(),
@@ -466,7 +490,7 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     let arm = if live.is_some() { "chat" } else { "replay" };
     let run = json!({"arm":arm,"dataset":DEV,"split":"dev","executable":identity::fingerprint(&std::env::current_exe()?)?});
     let manifest = json!({"run":run,"offset":o.offset,"limit":o.limit,"timeout_s":o.timeout,
-        "schema":2,"projection":"trimmed","reader":"Nemotron Super","embedding":BGE_M3,"rerank":"Cohere","passages":10,
+        "visuals":o.visuals,"images":image_count,"schema":2,"projection":"trimmed","reader":"Nemotron Super","embedding":BGE_M3,"rerank":"Cohere","passages":10,
         "questions":cases.iter().map(|(paper,n)|json!({"paper":paper,"question_id":docs[*paper]["qas"][*n]["question_id"]})).collect::<Vec<_>>()});
     fs::write(dir.join("run.json"), serde_json::to_vec_pretty(&manifest)?)?;
     eprintln!(
@@ -479,12 +503,51 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
         let Some(&(paper, _)) = group.first() else {
             continue;
         };
-        let article: Article = serde_json::from_value(docs[paper].clone())?;
-        let (doc, paragraphs) = document(article.summary, article.full_text, &[])?;
+        let mut article: Article = serde_json::from_value(docs[paper].clone())?;
+        let mut visual_failure = None;
+        let mut verified = Vec::new();
+        if o.visuals
+            && let Some((svc, topic)) = &live
+        {
+            let start = Instant::now();
+            let n = article.figures_and_tables.len();
+            monitor.event(paper, "Index visuals", start, json!({"images":n}))?;
+            let (out, timing) = llm::timing::capture(tokio::time::timeout(
+                Duration::from_secs(o.timeout),
+                visuals::attach(
+                    svc.model.as_ref(),
+                    *topic,
+                    paper,
+                    &mut article,
+                    &mut verified,
+                ),
+            ))
+            .await;
+            visual_failure = match out {
+                Ok(Ok(())) => None,
+                Ok(Err(_)) => Some("index_error"),
+                Err(_) => Some("index_timeout"),
+            };
+            monitor.event(
+                paper,
+                "Index visual results",
+                start,
+                json!({"images":n,"verified":verified,"error":visual_failure,"timing":timing}),
+            )?;
+            eprintln!("\nVerified {}/{n} images", verified.len());
+        }
+        let figures = if o.visuals {
+            article.figures_and_tables.as_slice()
+        } else {
+            &[]
+        };
+        let (doc, paragraphs) = document(article.summary, article.full_text, figures)?;
         let body = full_text(&doc);
         let mut target = None;
-        let mut index_status = "index_error";
-        if let Some((service, topic)) = &live {
+        let mut index_status = visual_failure.unwrap_or("index_error");
+        if visual_failure.is_none()
+            && let Some((service, topic)) = &live
+        {
             let start = Instant::now();
             monitor.event(paper, "Indexing", start, Value::Null)?;
             let (res, timing) = llm::timing::capture(tokio::time::timeout(
@@ -545,6 +608,10 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                 _ => json!({"outcome":index_status,"elapsed_ms":0}),
             };
             row["paper"] = json!(paper);
+            row["visuals"] = json!(o.visuals);
+            if o.visuals {
+                row["verified_images"] = json!(verified);
+            }
             row["question_id"] = json!(id);
             row["question"] = json!(question.question);
             let gold = docs[paper]["qas"][n]["answers"]
@@ -649,6 +716,7 @@ mod tests {
         for args in [
             "",
             "--limit 0",
+            "--limit 2 --replay input --visuals",
             "--limit 51",
             "--limit 2 --timeout 0",
             "--limit 2 --timeout 301",
