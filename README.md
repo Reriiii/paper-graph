@@ -141,6 +141,8 @@ This diagram captures revision `9aa7e02`. Download the [interactive report](docs
 
 ## Evaluation
 
+For bounded QASPER dev runs, see the [diagnostic CLI guide](specs/052-evidence-diagnostics/quickstart.md). It covers live progress, optional figure and table verification, evidence traces and offline comparisons with earlier runs.
+
 The [v0.5.0 evaluation](specs/048-adaptive-retrieval/results.vi.md) used 36 new QASPER dev papers in six libraries. With BGE-M3 and Cohere, 84 of 103 questions had a matching passage in the top ten. The first reader prompt retained evidence for 79. Keeping Cohere’s order also reached 79. See the [per-run measurements](specs/048-adaptive-retrieval/metrics.csv).
 
 For 18 answerable questions asked twice, manual review accepted 11/18 replies with the target paper selected and 8/18 across six papers. Seven of 44 live attempts, including eight abstention checks, reached the 140-second client limit. These are internal diagnostics. The sample used text from QASPER and did not test PDF extraction or OCR.

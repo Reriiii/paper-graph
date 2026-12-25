@@ -1,3 +1,13 @@
-agentic_eval --chat --offset N --limit 1..50 [--timeout 1..300] [--visuals | --replay FILE]
-agentic_eval --compare CONTROL_DIR CANDIDATE_DIR
-Comparison reads run.json and results.jsonl without inference and emits JSON. Invalid pairs fail. No new model call by default.
+# QASPER diagnostic contract
+
+- `agentic_eval --chat --limit N [--offset N] [--timeout S] [--visuals | --replay FILE]` runs standard scoped chat or replays matching text records locally. Do not mix replay and images. Visual runs can be compared directly without regenerating transcripts.
+- `agentic_eval --compare CONTROL_DIR CANDIDATE_DIR` reads run.json and results.jsonl from two local chat runs only. Each file is capped at 32 MiB. Reject duplicate IDs, foreign splits, different deadlines, different labels and incomplete files. Input rows may be reordered. No keys, documents or corpus file needed. Trust only your own local logs.
+
+## Records
+- run.json identifies the dev split and dataset digest, binary digest, question plan, mode, image count and turn deadline. 051 lacks the visuals field and is text only.
+- events.jsonl includes index and visual preparation timing, requested files, verified files and progress. Timings can overlap. The turn timer excludes indexing.
+- results.jsonl preserves all outcomes. decisions contains ordered hybrid, reranked or rerank_failed and selected rows, fitted windows, reader action, repairs, reviewer verdicts and stop reasons where available. Ordered spans use half-open character offsets in the synthetic document. The diagnostic is task-local and includes no hidden reasoning. The captured evidence may contain public source text.
+- diagnosis.category describes the outcome relative to the annotations. stop and last_stage indicate termination when observed. Each locations entry represents one distinct nonempty reference label across annotators, with spans and per-window overlap. A row can be cited, visible_uncited, outside_window, outside_top_k, outside_candidates, not_in_indexed_text or unknown. A reference can be an alternative to another reference. Location counts are not question counts or correctness judgments.
+- predictions.jsonl exports completed, successfully projected predictions. Only predicted paragraph boundaries are trimmed and then deduplicated. Raw labels and raw_evidence_f1 remain in results.jsonl. Answer F1 is unchanged. Empty evidence on both sides still scores 100, including when the yes/no prediction differs.
+- summary.json contains category and location counts. Full-slice averages use all planned questions, including timeout/error zeros. completed_only includes refusals. A projection failure zeros evidence, retains the answer score and increments mapping_errors.
+- Comparison JSON reports candidate minus control. Both full_slice and completed_pairs show Answer F1, raw and common normalized Evidence F1, and mean turn milliseconds. Completed pairs require answered or not_found on both sides. A zero denominator yields null. Review per-question deltas and mode differences before attributing changes to code.
