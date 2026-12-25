@@ -59,13 +59,17 @@ pub(super) async fn attach(
     paper: &str,
     article: &mut Article,
     verified: &mut Vec<String>,
+    mut progress: impl FnMut(usize, &str) -> Result<(), RunError>,
 ) -> Result<(), RunError> {
-    for fig in &article.figures_and_tables {
+    for (i, fig) in article.figures_and_tables.iter().enumerate() {
+        progress(i + 1, &fig.file)?;
         let image = png(Path::new(ROOT), paper, &fig.file)?;
         let prompt = "Read all visible table rows or figure labels. Use one line per row, repeating the column headings with each value, separated by |. Preserve units and group names. Omit interpretations.";
         if let Some(text) = notebook::visual::inspect_nvidia(model, topic, &image, prompt).await? {
             let source = section(fig, &text);
-            if source.paragraphs.len() > 256 {
+            if source.paragraphs.len() > 256
+                || source.paragraphs.iter().map(String::len).sum::<usize>() > 128 * 1024
+            {
                 return Err("too many visual rows".into());
             }
             article.full_text.push(source);

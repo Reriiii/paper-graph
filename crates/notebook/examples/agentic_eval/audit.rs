@@ -97,16 +97,17 @@ pub(super) fn diagnose(
                 .map(|(lo, hi, _)| (*lo, *hi))
                 .collect();
             let mut loc = location(events, &spans, cited.iter().any(|s| s == *label));
+            loc["label"] = json!(label);
             loc["visual"] = json!(label.starts_with("FLOAT SELECTED:"));
             loc["spans"] = json!(spans);
             loc
         })
         .collect();
     let status = match row["outcome"].as_str() {
+        Some("answered") if row["mapping_error"] == true => "mapping_error",
         Some("not_found") if agreed == 0 => "refused_on_answerable",
         Some("answered") if agreed == gold.len() => "answered_on_unanswerable",
         Some("answered" | "not_found") if agreed != 0 && agreed != gold.len() => "mixed_labels",
-        Some("answered") if row["mapping_error"] == true => "mapping_error",
         Some("answered") if row["evidence_f1"] == 0.0 => "no_reference_overlap",
         Some("answered") if row["answer_f1"] == 0.0 => "no_token_overlap",
         Some(s) => s,

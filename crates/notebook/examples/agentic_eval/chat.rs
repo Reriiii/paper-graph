@@ -88,6 +88,7 @@ struct Stats {
     mapping_errors: usize,
     raw_evidence: f64,
     categories: BTreeMap<String, usize>,
+    locations: BTreeMap<String, usize>,
     answer: f64,
     evidence: f64,
 }
@@ -120,7 +121,7 @@ impl Stats {
 
     fn summary(&self, total: usize) -> Value {
         let valid = self.answered + self.refused;
-        json!({"planned":total,"processed":self.done,"categories":self.categories,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
+        json!({"planned":total,"processed":self.done,"categories":self.categories,"reference_locations":self.locations,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
             "refused":self.refused,"timeouts":self.timeouts,"errors":self.errors,"mapping_errors":self.mapping_errors,
             "completed_only":self.scores(valid),"full_slice":self.scores(total)})
     }
@@ -522,6 +523,14 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                     paper,
                     &mut article,
                     &mut verified,
+                    |i, file| {
+                        monitor.event(
+                            paper,
+                            &format!("Index visual {i}/{n}"),
+                            start,
+                            json!({"file":file}),
+                        )
+                    },
                 ),
             ))
             .await;
@@ -543,7 +552,17 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
         } else {
             &[]
         };
-        let (doc, paragraphs) = document(article.summary, article.full_text, figures)?;
+        let (mut doc, paragraphs) = document(article.summary, article.full_text, figures)?;
+        if o.visuals {
+            // Keep each verified row isolated like the normal PDF table adapter.
+            for block in doc.pages.iter_mut().flat_map(|page| &mut page.blocks) {
+                if let Some((caption, _)) = block.text.split_once('\n')
+                    && figures.iter().any(|f| f.caption.trim() == caption)
+                {
+                    block.kind = extract::pdf::BlockKind::TableRow;
+                }
+            }
+        }
         let body = full_text(&doc);
         let mut target = None;
         let mut index_status = visual_failure.unwrap_or("index_error");
@@ -679,6 +698,14 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                         .to_owned(),
                 )
                 .or_default() += 1;
+            for state in diagnosis["locations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|loc| loc["state"].as_str())
+            {
+                *monitor.stats.locations.entry(state.to_owned()).or_default() += 1;
+            }
             row["diagnosis"] = diagnosis;
             row["gold"] = json!(gold);
             writeln!(results, "{row}")?;
@@ -756,7 +783,8 @@ mod tests {
     async fn grounded_chat_replays_same_evidence() -> Result<(), RunError> {
         let model = StubLanguageModel::new()
             .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
-            .with_json(json!({"verdict":"publish","gap":""}));
+            .with_json(json!({"verdict":"publish","gap":""}))
+            .with_json(json!({"action":"abstain","value":"","ids":[]}));
         let (svc, topic) = service(Arc::new(model), Arc::new(HashEmbedder)).await?;
         let text = "Cedar was trained using annotated samples in Hà Nội.";
         let (doc, paras) = document(format!("  {text} "), vec![], &[])?;
@@ -776,11 +804,17 @@ mod tests {
             total: 1,
         };
         let row = Box::pin(ask(&svc, topic, id, &q, &mut monitor, 10)).await?;
+        let declined = Box::pin(ask(&svc, topic, id, &q, &mut monitor, 10)).await?;
         drop(monitor);
         let events = fs::read_to_string(&temp)?;
         fs::remove_file(temp)?;
         assert_eq!(row["outcome"], "answered", "{row}");
         assert!(events.contains("case"));
+        let diagnostic =
+            audit::diagnose(&declined, &[json!({"answer":{"evidence":[text]}})], &paras)?;
+        assert_eq!(diagnostic["category"], "refused_on_answerable");
+        assert_eq!(diagnostic["stop"], "reader_abstain");
+        assert_eq!(diagnostic["locations"][0]["state"], "visible_uncited");
         let trace = row["decisions"].as_array().ok_or("missing fitted trace")?;
         for stage in ["hybrid", "selected", "window", "decision", "review"] {
             assert!(
