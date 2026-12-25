@@ -548,6 +548,9 @@ async fn run_paper(
 async fn main() -> Result<(), RunError> {
     let root = PathBuf::from("data/benchmarks/qasper");
     let mut args = std::env::args().skip(1).peekable();
+    if args.next_if(|arg| arg == "--compare").is_some() {
+        return chat::compare::run(args);
+    }
     if args.next_if(|arg| arg == "--chat").is_some() {
         return Box::pin(chat::run(args)).await;
     }

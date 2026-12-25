@@ -1,5 +1,7 @@
 #[path = "audit.rs"]
 mod audit;
+#[path = "compare.rs"]
+pub(super) mod compare;
 // Bounded QASPER dev diagnostics through the normal single-paper chat policy.
 use super::{Article, Paragraph, RunError, document, identity, metrics, visuals};
 use domain::{
@@ -647,6 +649,7 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                 };
                 monitor.stats.raw_evidence += exact;
                 row["raw_evidence_f1"] = json!(exact);
+                row["raw_predicted_evidence"] = json!(raw);
                 pred["predicted_evidence"] = json!(audit::trimmed(&raw));
                 scores = metrics::score(&pred, gold);
                 if !mapped {
