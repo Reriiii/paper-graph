@@ -15,5 +15,7 @@
 ## US3 follow-up
 - [X] T010 [US3] Exercise NVIDIA-only dev evaluation in agentic_eval, verify the 200-question command offline and document restarting from the next offset.
 
+- [X] T011 [US3] Reproduce the failed embedding request, test explicit keyword evaluation and early index failure, then validate with a small public sample.
+
 ## Dependencies
 Foundation first. Server restrictions precede enabling providers. Verify the complete flow last.

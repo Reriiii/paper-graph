@@ -8,12 +8,16 @@ use domain::{
     dto::{AnswerEvent, CitationView},
     enums::{MetadataSource, PaperStatus},
     ids::{PaperId, TopicId},
-    settings::{BGE_M3, ModelProvider, NVIDIA_EMBED, NVIDIA_RERANK, NvidiaModel, Settings},
+    settings::{
+        BGE_M3, ChatEmbedding, ChatReranker, ChatRetrieval, ModelProvider, NVIDIA_EMBED,
+        NVIDIA_RERANK, NvidiaModel, Settings,
+    },
     values::TopicName,
 };
 use ingest::{
     chunk::{ChunkConfig, chunk, full_text},
     embed::{EmbedConfig, embed_paper_local},
+    pipeline::StageError,
 };
 use llm::{bge::BgeCohere, nvidia::Nvidia};
 use notebook::{agent::diagnostics, ask::AskService};
@@ -35,7 +39,7 @@ use store::{
 use tokio::sync::mpsc;
 
 const DEV: &str = "2ae7ee62a65b1c4225791c70de80c2aad4e8998cf1fd4f09a53103db4f21af93";
-const USAGE: &str = "agentic_eval --chat [--offset 0] [--timeout 140] (--free-nvidia --limit 1..200 | --limit 1..50 [--visuals | --replay FILE.jsonl])";
+const USAGE: &str = "agentic_eval --chat [--offset 0] [--timeout 140] (--free-nvidia [--keyword] --limit 1..200 | --limit 1..50 [--visuals | --replay FILE.jsonl])";
 
 fn chat_limit(free_nvidia: bool) -> usize {
     if free_nvidia { 200 } else { 50 }
@@ -48,6 +52,7 @@ struct Options {
     replay: Option<PathBuf>,
     visuals: bool,
     free_nvidia: bool,
+    keyword: bool,
 }
 
 impl Options {
@@ -59,8 +64,13 @@ impl Options {
             replay: None,
             visuals: false,
             free_nvidia: false,
+            keyword: false,
         };
         while let Some(flag) = args.next() {
+            if flag == "--keyword" {
+                o.keyword = true;
+                continue;
+            }
             if flag == "--free-nvidia" {
                 o.free_nvidia = true;
                 continue;
@@ -79,6 +89,7 @@ impl Options {
             }
         }
         if (o.visuals && o.replay.is_some())
+            || (o.keyword && !o.free_nvidia)
             || (o.free_nvidia && (o.visuals || o.replay.is_some()))
             || !(1..=chat_limit(o.free_nvidia)).contains(&o.limit)
             || !(1..=300).contains(&o.timeout)
@@ -97,6 +108,7 @@ struct Stats {
     timeouts: usize,
     errors: usize,
     mapping_errors: usize,
+    keyword_questions: usize,
     raw_evidence: f64,
     categories: BTreeMap<String, usize>,
     locations: BTreeMap<String, usize>,
@@ -132,7 +144,7 @@ impl Stats {
 
     fn summary(&self, total: usize) -> Value {
         let valid = self.answered + self.refused;
-        json!({"planned":total,"processed":self.done,"categories":self.categories,"reference_locations":self.locations,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
+        json!({"planned":total,"processed":self.done,"keyword_questions":self.keyword_questions,"categories":self.categories,"reference_locations":self.locations,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
             "refused":self.refused,"timeouts":self.timeouts,"errors":self.errors,"mapping_errors":self.mapping_errors,
             "completed_only":self.scores(valid),"full_slice":self.scores(total)})
     }
@@ -230,11 +242,28 @@ async fn service(
     ))
 }
 
+fn use_keywords(service: &mut AskService) {
+    let settings = Arc::make_mut(&mut service.settings);
+    settings.retrieval.chat = Some(ChatRetrieval {
+        embedding: ChatEmbedding::Keyword,
+        reranker: ChatReranker::Off,
+        ..ChatRetrieval::automatic(settings.retrieval.passages_per_answer)
+    });
+}
+
+fn keyword_only(service: &AskService) -> bool {
+    service
+        .settings
+        .chat_retrieval()
+        .is_some_and(|c| c.embedding == ChatEmbedding::Keyword)
+}
+
 async fn index(
-    service: &AskService,
+    service: &mut AskService,
     topic: TopicId,
     title: &str,
     doc: &extract::pdf::ExtractedDocument,
+    timeout: Duration,
 ) -> Result<PaperId, RunError> {
     let papers = PaperRepo::new(service.db.clone());
     let passages = PassageRepo::new(service.db.clone());
@@ -251,20 +280,38 @@ async fn index(
     passages
         .replace_for_paper(paper, chunk(doc, &ChunkConfig::default())?)
         .await?;
-    embed_paper_local(
-        service.embedder.as_ref(),
-        &passages,
-        paper,
-        &EmbedConfig {
-            model: service
-                .settings
-                .models
-                .local_vector_model()
-                .ok_or("missing embedding model")?
-                .into(),
-        },
-    )
-    .await?;
+    if !keyword_only(service) {
+        let policy = service
+            .settings
+            .chat_retrieval()
+            .ok_or("missing chat retrieval")?;
+        let model = policy.embedding.id();
+        let config = EmbedConfig {
+            model: model.into(),
+        };
+        let result = tokio::time::timeout(
+            timeout,
+            embed_paper_local(service.embedder.as_ref(), &passages, paper, &config),
+        )
+        .await;
+        let free = service.settings.models.free_only;
+        match result {
+            Ok(Ok(_))
+                if passages
+                    .missing_model_embeddings(paper, Some(model))
+                    .await?
+                    .is_empty() => {}
+            Ok(Ok(_) | Err(StageError::EmbeddingUnavailable | StageError::InvalidEmbeddings))
+            | Err(_)
+                if free =>
+            {
+                use_keywords(service)
+            }
+            Ok(Ok(_)) => return Err("incomplete vector index".into()),
+            Ok(Err(error)) => return Err(error.into()),
+            Err(error) => return Err(error.into()),
+        }
+    }
     papers.set_status(paper, PaperStatus::Ready, None).await?;
     Ok(paper)
 }
@@ -485,7 +532,7 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     } else {
         None
     };
-    let live = if replay.is_some() {
+    let mut live = if replay.is_some() {
         None
     } else {
         let mut client = Nvidia::new(Some(&key("NVIDIA_API_KEY")?))?;
@@ -498,7 +545,11 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
         } else {
             Arc::new(BgeCohere::new(Some(&key("COHERE_API_KEY")?))?)
         };
-        Some(service(client, embedder, o.free_nvidia).await?)
+        let (mut svc, topic) = service(client, embedder, o.free_nvidia).await?;
+        if o.keyword {
+            use_keywords(&mut svc);
+        }
+        Some((svc, topic))
     };
     let stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos();
     let dir = corpus.parent().ok_or("bad corpus path")?.join("runs");
@@ -514,7 +565,9 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     let mut predictions = fs::File::create(dir.join("predictions.jsonl"))?;
     let arm = if live.is_some() { "chat" } else { "replay" };
     let run = json!({"arm":arm,"dataset":DEV,"split":"dev","executable":identity::fingerprint(&std::env::current_exe()?)?});
-    let (embedding, rerank) = if o.free_nvidia {
+    let (embedding, rerank) = if o.keyword {
+        ("keyword", "off")
+    } else if o.free_nvidia {
         (NVIDIA_EMBED, NVIDIA_RERANK)
     } else {
         (BGE_M3, "Cohere")
@@ -591,32 +644,52 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
             }
         }
         let body = full_text(&doc);
-        let mut target = None;
+        let mut indexed = None;
         let mut index_status = visual_failure.unwrap_or("index_error");
         if visual_failure.is_none()
-            && let Some((service, topic)) = &live
+            && let Some((service, topic)) = &mut live
         {
             let start = Instant::now();
             monitor.event(paper, "Indexing", start, Value::Null)?;
-            let (res, timing) = llm::timing::capture(tokio::time::timeout(
+            let previous = keyword_only(service);
+            let (res, timing) = llm::timing::capture(index(
+                service,
+                *topic,
+                &article.title,
+                &doc,
                 Duration::from_secs(o.timeout),
-                index(service, *topic, &article.title, &doc),
             ))
             .await;
             let phase = match res {
-                Ok(Ok(id)) => {
-                    target = Some((service, id));
-                    "Indexed"
+                Ok(id) => {
+                    indexed = Some(id);
+                    if !previous && keyword_only(service) {
+                        eprintln!(
+                            "Embedding unavailable. Switching to local keyword search without reranking for the remaining run."
+                        );
+                        "Index keyword fallback"
+                    } else {
+                        "Indexed"
+                    }
                 }
-                Err(_) => {
+                Err(_) if o.free_nvidia => {
+                    monitor.event(paper, "Index failed", start, json!(timing))?;
+                    return Err(format!(
+                        "Index failed for {paper}. Stopped before --offset {}. See events.jsonl.",
+                        o.offset + monitor.stats.done
+                    )
+                    .into());
+                }
+                Err(e) if e.is::<tokio::time::error::Elapsed>() => {
                     index_status = "index_timeout";
                     "Index timeout"
                 }
-                Ok(Err(_)) => "Index failed",
+                Err(_) => "Index failed",
             };
             monitor.event(paper, phase, start, json!(timing))?;
             eprintln!();
         }
+        let target = live.as_ref().zip(indexed).map(|((svc, _), id)| (svc, id));
         for &(_, n) in group {
             let question = article.qas.get(n).ok_or("missing question")?;
             let id = &question.question_id;
@@ -656,6 +729,11 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
                 _ => json!({"outcome":index_status,"elapsed_ms":0}),
             };
             row["paper"] = json!(paper);
+            if let Some((svc, _)) = target {
+                let keyword = keyword_only(svc);
+                row["keyword_only"] = json!(keyword);
+                monitor.stats.keyword_questions += usize::from(keyword);
+            }
             row["visuals"] = json!(o.visuals);
             if o.visuals {
                 row["verified_images"] = json!(verified);
@@ -775,6 +853,8 @@ mod tests {
             "--limit 0",
             "--limit 2 --replay input --visuals",
             "--limit 51",
+            "--keyword --limit 1",
+            "--keyword --free-nvidia --limit 1 --visuals",
             "--free-nvidia --limit 201",
             "--free-nvidia --limit 1 --visuals",
             "--free-nvidia --limit 1 --replay file",
@@ -785,6 +865,7 @@ mod tests {
             assert!(parse(args).is_err());
         }
         let free = parse("--free-nvidia --limit 200 --offset 600 --timeout 180")?;
+        assert!(parse("--free-nvidia --keyword --limit 200 --offset 600 --timeout 180")?.keyword);
         assert_eq!((free.limit, free.offset, free.timeout), (200, 600, 180));
         let options = parse("--limit 2 --offset 190")?;
         assert_eq!(
@@ -812,19 +893,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn embedding_outage_keeps_text_and_skips_next_vector_call() -> Result<(), RunError> {
+        use llm::traits::{EmbeddingRequest, EmbeddingResponse, ModelError};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Down(AtomicUsize);
+        impl super::super::Embedder for Down {
+            fn embed<'a>(
+                &'a self,
+                _: &'a EmbeddingRequest,
+            ) -> futures::future::BoxFuture<'a, Result<EmbeddingResponse, ModelError>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {
+                    Err(ModelError::Unavailable {
+                        reason: "deployment unavailable".into(),
+                    })
+                })
+            }
+        }
+        let down = Arc::new(Down(AtomicUsize::new(0)));
+        let (mut svc, topic) =
+            service(Arc::new(StubLanguageModel::new()), down.clone(), true).await?;
+        let (doc, _) = document("Test paper with searchable text.".into(), vec![], &[])?;
+        let deadline = Duration::from_secs(2);
+        assert!(
+            index(&mut svc, TopicId::new(999), "Bad topic", &doc, deadline)
+                .await
+                .is_err()
+        );
+        assert!(!keyword_only(&svc));
+        for title in ["First", "Second"] {
+            let id = index(&mut svc, topic, title, &doc, deadline).await?;
+            assert!(keyword_only(&svc));
+            assert!(
+                PassageRepo::new(svc.db.clone())
+                    .missing_model_count(topic, &[id], NVIDIA_EMBED)
+                    .await?
+                    > 0
+            );
+        }
+        assert_eq!(down.0.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn grounded_chat_replays_same_evidence() -> Result<(), RunError> {
-        for free in [false, true] {
-            exercise_chat(free).await?;
+        for (free, outage) in [(false, false), (true, false), (true, true)] {
+            exercise_chat(free, outage).await?;
         }
         Ok(())
     }
 
-    async fn exercise_chat(free: bool) -> Result<(), RunError> {
+    async fn exercise_chat(free: bool, outage: bool) -> Result<(), RunError> {
         let model = StubLanguageModel::new()
             .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
             .with_json(json!({"verdict":"publish","gap":""}))
             .with_json(json!({"action":"abstain","value":"","ids":[]}));
-        let (svc, topic) = service(Arc::new(model), Arc::new(HashEmbedder), free).await?;
+        let (mut svc, topic) = service(Arc::new(model), Arc::new(HashEmbedder), free).await?;
         let policy = svc.settings.chat_retrieval().ok_or("no chat policy")?;
         assert_eq!(svc.settings.models.free_only, free);
         assert_eq!(
@@ -841,7 +965,15 @@ mod tests {
         );
         let text = "Cedar was trained using annotated samples in Hà Nội.";
         let (doc, paras) = document(format!("  {text} "), vec![], &[])?;
-        let id = index(&svc, topic, "Test", &doc).await?;
+        if outage {
+            svc.embedder = Arc::new(Nvidia::new(None)?);
+        }
+        let id = index(&mut svc, topic, "Test", &doc, Duration::from_secs(10)).await?;
+        assert_eq!(keyword_only(&svc), outage);
+        if outage {
+            let policy = svc.settings.chat_retrieval().ok_or("missing fallback")?;
+            assert_eq!(policy.reranker, ChatReranker::Off);
+        }
         let q = super::super::Question {
             question_id: "case".into(),
             question: "What was trained using annotated samples?".into(),

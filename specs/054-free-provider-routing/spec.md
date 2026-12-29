@@ -20,6 +20,8 @@ Stale paid model selection, invalid settings, missing key, billed plan with the 
 - FR6 Allow the operator to run the existing QASPER chat diagnostic unattended on up to 200 public dev questions using NVIDIA alone. Reuse case-by-case progress, saved results and timeouts. Never start a network benchmark during setup or access private sources.
 
 ## Success criteria
+If hosted embedding is unavailable, free NVIDIA diagnostics should continue on local keyword retrieval with reranking off. Stop on local indexing failures before counting unasked questions. Record the retrieval policy per question. Allow an explicit keyword diagnostic. Keep different retrieval policies separate.
+
 No blocked route reaches a transport in regression tests. Test role selection, quota boundaries, invalid responses, supported and unsupported citations. Report observed calls separately from simulated tests and explain remaining risk.
 
 ## Assumptions

@@ -144,6 +144,9 @@ fn report(a: &Run, b: &Run) -> Result<Value, RunError> {
     let mut outcomes: [BTreeMap<String, usize>; 2] = Default::default();
     for (id, left) in &a.rows {
         let right = b.rows.get(id).ok_or("missing question")?;
+        if (left["keyword_only"] == true) != (right["keyword_only"] == true) {
+            return Err("different retrieval modes for the same question".into());
+        }
         if ["question", "paper", "gold"]
             .iter()
             .any(|k| left[*k] != right[*k])
@@ -216,6 +219,9 @@ mod tests {
         assert_eq!(r["full_slice"]["raw_evidence_f1"]["control"], 0.);
         assert_eq!(r["full_slice"]["answer_f1"]["delta"], -50.);
         assert_eq!(r["full_slice"]["evidence_f1"]["delta"], -50.);
+        first["keyword_only"] = json!(true);
+        assert!(report(&old, &parse(&second, &first)?).is_err());
+        first["keyword_only"] = json!(false);
         new.manifest["free_nvidia"] = json!(true);
         assert!(report(&old, &new).is_err());
         second["question"] = json!("Other?");

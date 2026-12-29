@@ -37,6 +37,19 @@ Gemini có lặp ca. Bốn lần chạy lần lượt hoàn tất 2, 3, 0 và 3 
 - Chạy lại ca tự sinh bằng NVIDIA và Groq trên bản cuối đạt sau 4,36 giây. Không chạy lại toàn bộ ma trận nhà cung cấp sau khi thêm bộ lọc. Ca chặn tại máy không được tính là thành tích của model.
 - `cargo leptos build` đạt. Dùng server hỗ trợ OCR với bản sao cấu hình, đổi cổng, cơ sở dữ liệu trống. Trang Settings trả HTTP 200, HTML hiển thị Free only, API xác nhận NVIDIA và chặn tuyến OpenRouter GPT-OSS. Đã tắt server thử. Không mở dữ liệu riêng và chưa thao tác trình duyệt trên workspace thật.
 
+## Sự cố QASPER dev ngày 29/12/2026
+
+Lượt `dev-600-200-1798553370968644600` không chấm được câu nào. Trong 55 bài, 54 bài nhận HTTP 400 ngay lần gọi tạo vector đầu, một bài hết thời gian. Lỗi tương ứng ảnh hưởng 197 và 3 câu. Không có dự đoán để đánh giá. Thử riêng với 1 và 16 đoạn tổng hợp, dịch vụ embedding NVIDIA cùng báo `DEGRADED`. Log cũ chỉ ghi mã HTTP nên không thể xác nhận nội dung của từng phản hồi trước đó.
+
+Benchmark gọi trực tiếp bước lập chỉ mục, bỏ qua lựa chọn Auto của Chat. Bản sửa giữ văn bản trong SQLite và chuyển sang tìm từ khóa trên phạm vi bài đã chọn khi không tạo được vector do dịch vụ không hoạt động. Tắt rerank cho phần còn lại của lượt. Trình đọc và kiểm tra vẫn cần NVIDIA Super. Xem [cách chạy và phân biệt các chế độ](quickstart.md).
+
+| Kiểm tra sau sửa | Kết quả |
+| --- | --- |
+| Offset 600, 2 câu, cấu hình cũ | Bước tạo vector nhận HTTP 400, sau đó tự chuyển sang từ khóa. Đã chấm 2/2, trả lời 1 và từ chối 1, không timeout hoặc lỗi ánh xạ |
+| Offset 602, 1 câu, thêm `--keyword` | Không gọi embedding hay rerank. Đọc và kiểm tra đều trả HTTP 200. Chấm được 1/1, cả hai F1 bằng 0, nhãn chẩn đoán `no_reference_overlap` |
+
+Ba câu trên cùng một bài chỉ xác nhận đường dự phòng hoạt động. Chưa chạy lại 200 câu. F1 bằng 0 khi không trùng đáp án tham chiếu cần được tách khỏi lượt chưa chấm được câu nào.
+
 ## Ưu tiên tiếp theo
 
 1. Thu thập bộ kiểm tra độc lập gồm câu hỏi đa nguồn, bảng biểu, ngoại lệ, phủ định, số liệu, câu Việt–Anh và cách diễn đạt tương đương. Chấm cả tỷ lệ duyệt nhầm và từ chối nhầm theo từng loại.
