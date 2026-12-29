@@ -1,0 +1,2 @@
+# Decisions
+048 found wrong-paper answers in multi-source chat and unsupported negatives. A hard source constraint can prevent these errors before retrieval. Reuse existing verified citation links for continuity. Preserve the single verdict and bounded recovery while giving the reviewer an explicit mapping for each claim. Cohere alone had better full evidence coverage on 048. Check paired losses before retaining any semantic protection.

@@ -2,6 +2,7 @@
 pub mod decision;
 mod parse;
 mod queries;
+mod quota;
 use crate::timing::Timer;
 use crate::traits::{
     CallContext, Embedder, EmbeddingRequest, EmbeddingResponse, GenerationRequest, InputMessage,
@@ -58,6 +59,7 @@ pub struct Nvidia {
     routes: std::collections::HashMap<&'static str, (String, reqwest::header::HeaderValue)>,
     mode: SuperMode,
     queries: queries::Queries,
+    quota: Option<quota::Quotas>,
 }
 
 /// Explicit experiment. A normal client keeps the provider's reasoning defaults.
@@ -155,13 +157,30 @@ impl Nvidia {
             routes: Default::default(),
             mode: SuperMode::Standard,
             queries: queries::Queries::default(),
+            quota: None,
         })
+    }
+
+    /// Restrict additional routes to account-confirmed free chat services.
+    pub fn enable_free_only(&mut self) {
+        self.routes.retain(|id, _| domain::settings::free_route(id));
+        self.quota = Some(quota::Quotas::default());
     }
 
     /// Only server configuration can supply a Kaggle endpoint. A dedicated
     /// inference token never doubles as a provider or Kaggle CLI credential.
     pub fn configure_chat(&mut self, env: &std::collections::BTreeMap<String, String>) {
         for (id, url, key) in [
+            (
+                ChatModel::Gemini.id(),
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "GOOGLE_API_KEY",
+            ),
+            (
+                ChatModel::GlmFree.id(),
+                "https://openrouter.ai/api/v1/chat/completions",
+                "OPENROUTER_API_KEY",
+            ),
             (
                 ChatModel::Groq.id(),
                 "https://api.groq.com/openai/v1/chat/completions",
@@ -244,8 +263,15 @@ impl Nvidia {
 
     async fn routed(&self, model: &str, body: &Value) -> Result<Vec<u8>, ModelError> {
         let (url, key) = self.routes.get(model).ok_or(ModelError::MissingApiKey)?;
+        if let Some(quota) = &self.quota {
+            quota.reserve(model, body)?;
+        }
         let mut timer = Timer::start("hosted");
         let result = self.send(url, key, Some(body), false, &mut timer).await;
+        if let (Some(quota), Err(ModelError::RateLimited { retry_after })) = (&self.quota, &result)
+        {
+            quota.pause(model, *retry_after);
+        }
         timer.finish(if result.is_ok() { "ok" } else { "error" });
         result
     }
@@ -425,15 +451,9 @@ impl Nvidia {
                 })
                 .await;
         }
-        let (_, remote) = model.split_once('/').ok_or_else(invalid)?;
-        body["model"] = json!(remote);
-        if model == ChatModel::Kaggle.id() {
-            body["chat_template_kwargs"] = json!({"enable_thinking":false});
-        } else {
-            body["reasoning_effort"] = json!("low");
-            if model == ChatModel::Groq.id() {
-                body["include_reasoning"] = json!(false);
-            }
+        routed_body(&model, &mut body)?;
+        if self.quota.is_some() && model == ChatModel::Groq.id() {
+            body["max_tokens"] = json!(quota::GROQ_OUTPUT);
         }
         let bytes = self.routed(&model, &body).await?;
         decode_chat(&bytes, &model)
@@ -554,6 +574,25 @@ fn chat_body(model: &str, operation: UsageOperation, messages: Vec<Value>) -> Va
     body
 }
 
+fn routed_body(model: &str, body: &mut Value) -> Result<(), ModelError> {
+    let (_, remote) = model.split_once('/').ok_or_else(invalid)?;
+    body["model"] = json!(remote);
+    match ChatModel::from_id(model) {
+        Some(ChatModel::Kaggle) => body["chat_template_kwargs"] = json!({"enable_thinking":false}),
+        Some(ChatModel::GlmFree) => {
+            body["provider"] = json!({"require_parameters":true, "max_price":{"prompt":0,"completion":0,"request":0}});
+        }
+        Some(ChatModel::Groq | ChatModel::OpenRouter | ChatModel::Gemini) => {
+            body["reasoning_effort"] = json!("low");
+            if model == ChatModel::Groq.id() {
+                body["include_reasoning"] = json!(false);
+            }
+        }
+        _ => return Err(invalid()),
+    }
+    Ok(())
+}
+
 fn decode_chat(bytes: &[u8], model: &str) -> Result<(String, Usage), ModelError> {
     let mut response: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
     let usage = response
@@ -608,6 +647,17 @@ fn vision_body(image: &str, question: &str, verify: Option<&str>) -> Result<Valu
 }
 
 impl LanguageModel for Nvidia {
+    fn fits_prompt<'a>(&'a self, request: &'a GenerationRequest) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let cap = if self.quota.is_some() && request.context.model == ChatModel::Groq.id() {
+                8_000
+            } else {
+                96 * 1024
+            };
+            request.input_bytes() <= cap
+        })
+    }
+
     fn inspect_image<'a>(
         &'a self,
         context: CallContext,
@@ -769,6 +819,47 @@ mod tests {
         }
     }
     use super::*;
+    #[test]
+    fn free_routes_are_fixed_and_isolate_credentials() -> Result<(), ModelError> {
+        let mut client = Nvidia::new(None)?;
+        client.configure_chat(&std::collections::BTreeMap::from([
+            ("GOOGLE_API_KEY".into(), "google-test".into()),
+            ("OPENROUTER_API_KEY".into(), "router-test".into()),
+        ]));
+        client.enable_free_only();
+        assert!(!client.routes.contains_key(ChatModel::OpenRouter.id()));
+        for (choice, host, token) in [
+            (
+                ChatModel::Gemini,
+                "https://generativelanguage.googleapis.com/",
+                "Bearer google-test",
+            ),
+            (
+                ChatModel::GlmFree,
+                "https://openrouter.ai/",
+                "Bearer router-test",
+            ),
+        ] {
+            let (url, key) = client
+                .routes
+                .get(choice.id())
+                .ok_or(ModelError::MissingApiKey)?;
+            assert!(url.starts_with(host) && key.is_sensitive() && key == token);
+            let mut body = json!({});
+            routed_body(choice.id(), &mut body)?;
+            if choice == ChatModel::GlmFree {
+                assert_eq!(body["model"], "z-ai/glm-5.3:free");
+                assert_eq!(
+                    body["provider"]["max_price"],
+                    json!({"prompt":0,"completion":0,"request":0})
+                );
+            } else {
+                assert_eq!(body["model"], "gemini-3.5-flash-lite");
+                assert!(body.get("provider").is_none());
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn interactive_backoff_is_short_and_respects_retry_after() {
         assert_eq!(retry_delay(CHAT, 0, None), Some(Duration::from_secs(2)));

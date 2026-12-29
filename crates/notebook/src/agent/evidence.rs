@@ -16,11 +16,18 @@ pub(super) struct Excerpt<'a> {
     pub id: usize,
     pub(super) row: &'a RetrievedPassage,
     pub(super) text: &'a str,
+    prefix_bytes: usize,
     // First excerpt ID of a labelled row, never a database identifier.
     pub(super) row_id: Option<usize>,
 }
 
 impl Excerpt<'_> {
+    pub(super) fn location(&self) -> Value {
+        let start = self.row.char_start + self.row.text[..self.prefix_bytes].chars().count() as i64;
+        json!({"id":self.id,"paper":self.row.paper_id.get(),"passage":self.row.passage_id.get(),
+            "page":self.row.page_start,"start":start,"end":start+self.text.chars().count() as i64,"row_id":self.row_id})
+    }
+
     pub fn typed_data(&self) -> Value {
         let mut data = self.data();
         let key = if self.row.section.as_deref() == Some(domain::dto::EQUATION_SECTION) {
@@ -75,7 +82,8 @@ impl Excerpt<'_> {
 pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
     let mut all = Vec::new();
     for row in rows {
-        let mut rest = row.text.trim();
+        let trimmed = row.text.trim_end();
+        let mut rest = trimmed.trim_start();
         while !rest.is_empty() {
             let end = rest.char_indices().nth(300).map_or(rest.len(), |(i, _)| i);
             let Some(prefix) = rest.get(..end) else { break };
@@ -94,6 +102,7 @@ pub(super) fn excerpts(rows: &[RetrievedPassage]) -> Vec<Excerpt<'_>> {
             };
             all.push(Excerpt {
                 id: all.len() + 1,
+                prefix_bytes: trimmed.len() - rest.len(),
                 row,
                 text,
                 row_id: None,
@@ -535,6 +544,89 @@ pub(super) fn attribution(text: &str, name: &str) -> bool {
     })
 }
 
+pub(super) fn baseline(question: &str) -> bool {
+    let q = question.to_lowercase();
+    q.contains("baseline") || q.contains("mô hình cơ sở")
+}
+
+// External systems may be introduced as comparisons without the word "baseline".
+pub(super) fn prefer_comparators<'a>(all: &'a [Excerpt<'a>], ranked: &mut Vec<&'a Excerpt<'a>>) {
+    let mut leads = vec![];
+    for e in all {
+        if e.row_id.is_some() {
+            continue;
+        }
+        let text = e.text.to_lowercase();
+        if [
+            "for comparison",
+            "we compare",
+            "compared against",
+            "để so sánh",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+        {
+            if leads
+                .last()
+                .is_none_or(|last: &&Excerpt<'_>| last.id != e.id)
+            {
+                leads.push(e);
+            }
+            if let Some(next) = all.get(e.id)
+                && next.row.passage_id == e.row.passage_id
+                && next.row_id.is_none()
+            {
+                leads.push(next);
+            }
+            if leads.len() >= 4 {
+                leads.truncate(4);
+                break;
+            }
+        }
+    }
+    ranked.retain(|e| !leads.iter().any(|lead| lead.id == e.id));
+    ranked.splice(..0, leads);
+}
+
+// Only an unseen mention in the same paper can justify reopening a list question.
+pub(super) fn list_leads<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    seen: &HashSet<usize>,
+) -> Vec<&'a Excerpt<'a>> {
+    let q = question.to_lowercase();
+    if !["what ", "which ", "list ", "identify ", "name "]
+        .iter()
+        .any(|prefix| q.starts_with(prefix))
+        && ![" nào", "liệt kê", " là gì"]
+            .iter()
+            .any(|phrase| q.contains(phrase))
+    {
+        return vec![];
+    }
+    let terms: &[&str] = if baseline(question) {
+        &["baseline", "for comparison", "mô hình cơ sở"]
+    } else if ["dataset", "data set", "bộ dữ liệu", "corpus", "corpora"]
+        .iter()
+        .any(|term| q.contains(term))
+    {
+        &["dataset", "data set", "corpus", "corpora", "bộ dữ liệu"]
+    } else {
+        return vec![];
+    };
+    let leads: Vec<_> = all
+        .iter()
+        .filter(|e| {
+            !seen.contains(&e.id) && {
+                let text = e.text.to_lowercase();
+                terms.iter().any(|t| text.contains(t))
+            }
+        })
+        .take(8)
+        .collect();
+    window(all, &leads, 12)
+}
+
 pub(super) fn grep<'a>(
     all: &'a [Excerpt<'a>],
     seen: &HashSet<usize>,
@@ -556,10 +648,233 @@ pub(super) fn grep<'a>(
         .collect()
 }
 
+#[derive(serde::Serialize)]
+struct Claim {
+    text: String,
+    cited_ids: Vec<usize>,
+}
+
 pub(super) struct Proposal {
+    claims: Vec<Claim>,
     pub answer: ValidatedAnswer,
     pub claim: String,
     pub proof: Vec<usize>,
+}
+
+// A near-copy can introduce a new property between two otherwise exact phrases.
+// Leave reworded answers and multi-source synthesis to the semantic reviewer.
+fn unsupported_insertion(claim: &str, quote: &str) -> bool {
+    fn words(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !matches!(*w, "a" | "an" | "the"))
+            .collect()
+    }
+    let claim = claim.to_lowercase();
+    let mut draft = words(&claim);
+    if draft.len() < 5 {
+        return false;
+    }
+    let quote = quote.to_lowercase();
+    let source = words(&quote);
+    let known: HashSet<_> = source.iter().copied().collect();
+    let Some(start) = draft.iter().position(|w| !known.contains(w)) else {
+        return false;
+    };
+    let added = draft[start..]
+        .iter()
+        .take_while(|w| !known.contains(**w))
+        .count();
+    if start < 2 || added > 3 || draft.len() - start - added < 2 {
+        return false;
+    }
+    draft.drain(start..start + added);
+    source.windows(draft.len()).any(|window| window == draft)
+}
+
+// A negation in an unrelated sentence cannot justify "No". The reviewer checks meaning.
+pub(crate) fn negative_evidence(question: &str, quote: &str) -> bool {
+    const SIGNALS: &[&str] = &[
+        "no", "not", "never", "without", "neither", "none", "cannot", "instead", "only", "except",
+        "excluded", "manually", "không", "chưa", "chỉ",
+    ];
+    let terms: Vec<_> = search::hybrid::query_terms(question)
+        .filter(|word| {
+            !SIGNALS.contains(word)
+                && !["they", "their", "did", "do", "does", "có", "họ"].contains(word)
+        })
+        .collect();
+    quote
+        .to_lowercase()
+        .split(['.', '!', '?', ';', '\n'])
+        .any(|sentence| {
+            let mut words = sentence.split(|c: char| !c.is_alphanumeric());
+            words.clone().any(|word| SIGNALS.contains(&word))
+                && words.any(|word| terms.contains(&word))
+        })
+}
+
+impl Proposal {
+    // A name elsewhere in the paper is a lead for the reader, never an automatic citation.
+    pub(super) fn missing_names<'a>(
+        &self,
+        question: &str,
+        all: &'a [Excerpt<'a>],
+    ) -> Vec<&'a Excerpt<'a>> {
+        let mut missing = HashSet::new();
+        let mut check = |text: &str, ids: &[usize]| {
+            for word in text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| {
+                    w.starts_with(char::is_uppercase)
+                        && !matches!(
+                            *w,
+                            "This"
+                                | "These"
+                                | "That"
+                                | "They"
+                                | "Their"
+                                | "Both"
+                                | "Each"
+                                | "Không"
+                                | "Trong"
+                        )
+                        && (w.chars().count() >= 4
+                            || w.chars().filter(|c| c.is_uppercase()).count() >= 2)
+                })
+                .take(16)
+            {
+                let mentioned = |s: &str| {
+                    s.split(|c: char| !c.is_alphanumeric())
+                        .any(|w| w.eq_ignore_ascii_case(word))
+                };
+                if missing.len() >= 16 {
+                    break;
+                }
+                if !mentioned(question)
+                    && !ids.iter().any(|&id| {
+                        id.checked_sub(1)
+                            .and_then(|i| all.get(i))
+                            .is_some_and(|e| mentioned(e.text))
+                    })
+                {
+                    missing.insert(word.to_owned());
+                }
+            }
+        };
+        if self.claims.is_empty() {
+            check(&self.claim, &self.proof);
+        } else {
+            for claim in &self.claims {
+                check(&claim.text, &claim.cited_ids);
+            }
+        }
+        if missing.is_empty() {
+            return vec![];
+        }
+        let mut leads = vec![];
+        for e in all {
+            let mut found = false;
+            for word in e.text.split(|c: char| !c.is_alphanumeric()) {
+                found |= missing.remove(word);
+            }
+            if found {
+                leads.push(e);
+            }
+            if missing.is_empty() || leads.len() == 8 {
+                break;
+            }
+        }
+        leads
+    }
+
+    /// Check each claim after adding any split rows and adjacent excerpts.
+    pub(super) fn prepare_review(
+        &self,
+        question: &str,
+        all: &[Excerpt<'_>],
+        candidate: &mut Value,
+    ) -> bool {
+        let lower = question.to_lowercase();
+        let prior = |s: &str| {
+            [
+                "related work",
+                "prior work",
+                "previous work",
+                "previous studies",
+                "công trình liên quan",
+                "nghiên cứu trước",
+            ]
+            .iter()
+            .any(|phrase| s.contains(phrase))
+        };
+        let study = !prior(&lower)
+            && !lower.contains("background")
+            && ([
+                "they ",
+                "their ",
+                "authors",
+                "this paper",
+                "this study",
+                "họ ",
+                "tác giả",
+                "bài này",
+                "nghiên cứu này",
+            ]
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+                || lower.split(|c: char| !c.is_alphanumeric()).any(|w| {
+                    matches!(
+                        w,
+                        "used"
+                            | "obtained"
+                            | "evaluated"
+                            | "trained"
+                            | "reported"
+                            | "extracted"
+                            | "collected"
+                            | "annotated"
+                    )
+                }));
+        let supported = |claim: &str, ids: &[usize]| {
+            if crate::validate::chat_claims(claim)
+                .filter(|part| has_claim(part))
+                .count()
+                != 1
+            {
+                return false;
+            }
+            let negative = matches!(
+                claim
+                    .trim()
+                    .trim_end_matches(['.', '!'])
+                    .to_lowercase()
+                    .as_str(),
+                "no" | "không"
+            );
+            ids.iter().any(|&id| {
+                let Some(e) = id.checked_sub(1).and_then(|i| all.get(i)) else {
+                    return false;
+                };
+                if ids.len() == 1 && unsupported_insertion(claim, e.text) {
+                    return false;
+                }
+                if study && let Some(section) = &e.row.section {
+                    let section = section.to_lowercase();
+                    if prior(&section) || section.contains("background") {
+                        return false;
+                    }
+                }
+                !negative || negative_evidence(&lower, e.text)
+            })
+        };
+        if self.claims.is_empty() {
+            return self.claim.lines().count() == 1 && supported(&self.claim, &self.proof);
+        }
+        if self.claims.len() > 1 {
+            candidate["claims"] = json!(self.claims);
+        }
+        self.claims.iter().all(|c| supported(&c.text, &c.cited_ids))
+    }
 }
 
 pub(super) fn propose(
@@ -573,6 +888,7 @@ pub(super) fn propose(
                 answer: ValidatedAnswer::not_found(),
                 claim: String::new(),
                 proof: vec![],
+                claims: vec![],
             });
         }
         "calculate" => {
@@ -621,8 +937,9 @@ pub(super) fn propose(
         .citations
         .windows(2)
         .any(|pair| pair[0].paper_id != pair[1].paper_id);
+    let mut claims = Vec::new();
     if text.contains("[S") || (multiple_papers && (text.contains('[') || text.contains('\n'))) {
-        answer.text = inline_citations(&text, &proof)?;
+        answer.text = inline_citations(&text, &proof, &mut claims)?;
     } else {
         for citation in &answer.citations {
             answer.text.push_str(&format!(" [{}]", citation.marker));
@@ -631,12 +948,17 @@ pub(super) fn propose(
     Ok(Proposal {
         answer,
         claim: text,
+        claims,
         proof,
     })
 }
 
 // The reviewer sees excerpt IDs. The saved answer uses compact, answer-local IDs.
-fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str> {
+fn inline_citations(
+    text: &str,
+    proof: &[usize],
+    claims: &mut Vec<Claim>,
+) -> Result<String, &'static str> {
     const INVALID: &str = "Cite each line with [S17] style excerpt IDs matching ids.";
     let mut used = HashSet::new();
     let mut rendered = String::new();
@@ -649,6 +971,10 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
             return Err(INVALID);
         }
         rendered.push_str(claim);
+        claims.push(Claim {
+            text: claim.trim().into(),
+            cited_ids: vec![],
+        });
         for marker in markers.split('[') {
             let (group, rest) = marker.split_once(']').ok_or(INVALID)?;
             rendered.push('[');
@@ -658,6 +984,7 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
                 let id = num.parse::<usize>().map_err(|_| INVALID)?;
                 let index = proof.iter().position(|p| *p == id).ok_or(INVALID)?;
                 used.insert(id);
+                claims.last_mut().ok_or(INVALID)?.cited_ids.push(id);
                 if i > 0 {
                     rendered.push_str(", ");
                 }
@@ -665,6 +992,15 @@ fn inline_citations(text: &str, proof: &[usize]) -> Result<String, &'static str>
             }
             rendered.push(']');
             rendered.push_str(rest);
+            let next = rest.trim_start_matches(|c: char| {
+                c.is_whitespace() || matches!(c, '.' | ',' | ';' | '!')
+            });
+            if !next.is_empty() {
+                claims.push(Claim {
+                    text: next.trim().into(),
+                    cited_ids: vec![],
+                });
+            }
         }
     }
     if used.len() != proof.len() {
@@ -735,6 +1071,26 @@ fn calculate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_copy_must_not_insert_new_properties() {
+        let source = "Participants completed online questionnaires.";
+        let draft = "Participants completed anonymous online questionnaires.";
+        assert!(unsupported_insertion(draft, source));
+        assert!(unsupported_insertion(
+            "Họ điền phiếu ẩn danh trực tuyến.",
+            "Họ điền phiếu trực tuyến."
+        ));
+        assert!(!unsupported_insertion(draft, draft));
+        assert!(!unsupported_insertion(
+            "Participants completed the online questionnaires.",
+            source
+        ));
+        assert!(!unsupported_insertion(
+            "Participants filled in a survey online.",
+            source
+        ));
+    }
     use domain::ids::{PaperId, PassageId};
 
     #[test]
@@ -810,11 +1166,11 @@ mod tests {
             "First [S170, S232]. Second [S10].",
         ] {
             assert_eq!(
-                inline_citations(claim, &[170, 232, 10]).as_deref(),
+                inline_citations(claim, &[170, 232, 10], &mut vec![]).as_deref(),
                 Ok("First [S1, S2]. Second [S3].")
             );
         }
-        assert!(inline_citations("First [170, 999].", &[170, 232]).is_err());
+        assert!(inline_citations("First [170, 999].", &[170, 232], &mut vec![]).is_err());
     }
 
     #[test]
@@ -871,8 +1227,30 @@ mod tests {
         for row in &mut same_paper {
             row.paper_id = PaperId::new(8);
         }
+        same_paper[1].section = Some("2 Related Work".into());
         let all = excerpts(&same_paper);
         let visible = initial(&all, &[]);
+        let mut candidate = json!({});
+        step.value = "Cedar 106 [S1].\nMaple 163 [S2].".into();
+        let result = propose(&step, &visible)?;
+        assert!(!result.prepare_review("What did they report?", &all, &mut candidate));
+        assert!(result.prepare_review("What did prior work report?", &all, &mut candidate));
+        assert_eq!(
+            candidate["claims"],
+            json!([{"text":"Cedar 106","cited_ids":[1]},{"text":"Maple 163","cited_ids":[2]}])
+        );
+        for invalid in [
+            "Cedar [S1] [S2]. Uncited fact.",
+            "Cedar\nMaple",
+            "Cedar won. Maple failed [S1] [S2].",
+        ] {
+            step.value = invalid.into();
+            assert!(!propose(&step, &visible)?.prepare_review(
+                "What was found?",
+                &all,
+                &mut candidate
+            ));
+        }
         for bad in ["[", "[ [S1] [S2]", "... [S1, S2]", "[S2] [S1]"] {
             step.value = bad.into();
             assert!(propose(&step, &visible).is_err(), "{bad}");

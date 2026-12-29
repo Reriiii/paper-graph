@@ -112,6 +112,7 @@ fn SettingsForm(initial: SettingsView, saved: Callback<()>) -> impl IntoView {
                     " file in the folder where you start Paper Graph, then restart the app."
                 </p>
             })}
+            {initial.models.free_only.then(||view!{<p>"Free only · Keep NVIDIA, Groq and Google on free plans. Account billing cannot be checked here."</p>})}
             {if bge {
                 view!{<p>"Reader and reviewer · "{initial.models.nvidia_model.id()}</p>
                 <p>"Cloudflare BGE-M3 (1024 dimensions) · Cohere Rerank v5.0 Pro"</p>

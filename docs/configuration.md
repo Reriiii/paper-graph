@@ -19,7 +19,9 @@ The server reads credentials from the process environment and the `.env` file in
 | Setting | Effect |
 | --- | --- |
 | `NVIDIA_API_KEY` | Enables NVIDIA indexing, semantic retrieval, reranking, and chat. Without a key, you can still read PDFs, search by keyword, and explore the graph. |
-| `GROQ_API_KEY`, `OPENROUTER_API_KEY` | Enable their respective GPT-OSS readers in hosted chat. |
+| `GROQ_API_KEY` | Enables Groq GPT-OSS 120B. |
+| `GOOGLE_API_KEY` | Enables manually selected Google Gemini 3.5 Flash-Lite. |
+| `OPENROUTER_API_KEY` | Enables manually selected GLM 5.3 Free and, outside free-only mode, GPT-OSS 120B. |
 | `COHERE_API_KEY` | Enables Cohere reranking for hosted chat and the optional BGE-M3 workspace configuration. |
 | `KAGGLE_INFERENCE_KEY` | Authenticates the trusted HTTPS inference routes you supply in `KAGGLE_CHAT_URL`, `KAGGLE_EMBED_URL` and `KAGGLE_RERANK_URL`. |
 | `OPENAI_API_KEY` | Enables paid model calls only when the selected provider is OpenAI. |
@@ -34,11 +36,40 @@ The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"
 
 ### Choosing a model in Chat
 
+For ordinary OpenAI and llama.cpp chat, paper summaries and topic overviews, each generated draft that passes citation checks needs one extra review call to the same model. This can increase latency and billed usage. The review receives the question, cleaned draft and only the passages it cites. The server checks the returned statements, marker order and literal quotes. A rejection withholds the draft. A failed review reports an error. If an optional follow-up fails, an already reviewed partial answer can remain.
+
+Direct source lookups and the dedicated NVIDIA chat workflow keep their existing checks. Earlier answers are unchanged. Verify important claims in the original passages. The model can misread even an exact quote.
+
 Use the model menu below the message field before sending. Chat remembers your choice in the current topic and browser tab. You can change it for a follow-up. NVIDIA offers Nemotron 3.5 Super and Nemotron 3 Ultra for both reading and review. OpenAI offers the workspace default and the supported Chat models. A local workspace shows its configured model. Changing the choice leaves the workspace defaults and retrieval providers intact.
 
 While a reply is in progress, expand or collapse the current step to follow the work. Open **Activity** above a saved answer to see the selected model, time from the beginning of the turn to each step, total time and outcome. Steps depend on the provider and the work performed. The activity record excludes prompts, private reasoning, source text and drafts. Earlier messages remain readable without an activity record.
 
 The database upgrade adds an optional activity field. Back up the workspace before upgrading if you need to reopen it with an older server.
+
+### Free-only mode
+
+Edit the existing `[models]` section, then restart the updated server.
+
+```toml
+[models]
+provider = "nvidia"
+free_only = true
+bge_cohere = false
+```
+
+**Confirm that NVIDIA, Google and Groq accounts have no paid billing before enabling their keys.** The server cannot inspect account plans. A monthly limit of zero disables the spending cap. It does not enable free-only mode. Free-only mode defaults to off and records allowed inference at zero estimated cost. It blocks OpenAI, paid OpenRouter models, Kaggle, Cloudflare and Cohere for inference. Local llama.cpp is also allowed. Scholarly downloads and metadata lookups are separate.
+
+In this mode Auto keeps hosted inference on NVIDIA. With no usable index, Auto can use keywords. With no ready reader, choose a model explicitly. Use **Reset chat to Auto** if a saved selection is blocked. Opening a menu skips provider checks.
+
+To cross-check an answer, choose **Reader → NVIDIA Super**, then **Retrieval → Reviewer → Google · Gemini 3.5 Flash-Lite** or **Groq · GPT-OSS 120B**. Only choose a service allowed to receive your content. In interactive chat a different reviewer first receives the question and evidence without the draft. The second call compares its reading with the proposed answer and original evidence. Each draft can use two reviewer requests. Invalid or unavailable readings withhold the draft. Auto review uses the reader and skips this extra call. Direct lookups, summaries and earlier answers are unchanged.
+
+| Additional service | Local requests per rolling minute / 24 hours |
+| --- | --- |
+| Google Gemini | 5 / 50 |
+| Groq | 10 / 100 |
+| OpenRouter `z-ai/glm-5.3:free` with zero price caps | 20 / 50 |
+
+These are local safeguards per server process. Restarting clears them. Provider limits and other apps sharing a key can reduce availability. Groq also reserves an estimated 8,000 tokens per minute and 200,000 per day, with at most 1,024 output tokens per call. Upstream throttling pauses the affected route. NVIDIA keeps its existing retry rules.
 
 ### NVIDIA
 
@@ -76,7 +107,7 @@ In an NVIDIA workspace the **Reader** button starts on **Auto**. Open **Retrieva
 
 Select a model or OCR mode to preview it. **Confirm** applies the highlighted choice. **Cancel**, the back arrow, closing the dialog or pressing Escape keeps the saved choice. For an unindexed embedding, review the passage count before confirming. Only the separate **Prepare** button sends passages for indexing.
 
-**Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. For ordinary chat, Auto checks providers after local document checks when retrieval is still needed. Graph pairs use a separate preflight. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto does not replay failed answers on another service.
+**Outside free-only mode, Auto can send your question and evidence to another configured provider.** Pin individual roles before sending to limit which providers receive content. For ordinary chat, Auto checks providers after local document checks when retrieval is still needed. Graph pairs use a separate preflight. The workspace default Nemotron is checked first, followed by the other NVIDIA reader. A selection stays pinned until you change it. Auto does not replay failed answers on another service.
 
 The NVIDIA client keeps up to 32 numeric query vectors or reranking results in memory for five minutes. Reuse requires the same topic, model, query and, for reranking, the same ordered excerpts. A new single-source conversation can also reuse one matching positive review for 60 seconds. That in-memory entry includes the request text and is removed on replacement, a later expiry check or shutdown.
 
@@ -89,7 +120,7 @@ The NVIDIA client keeps up to 32 numeric query vectors or reranking results in m
 
 With one ready paper, Chat checks stored evidence before Auto probes providers. This also works in **All sources** while only one paper is ready. A printed caption or a simple author count can be answered locally. For a count, the full author list must match a byline on page one in publication order. Check the cited line if extraction mixed names with affiliations. Ordinary interactive NVIDIA chat uses up to two reads and two reviews. The last read can only propose an answer, calculate or abstain.
 
-Opening a role checks its models with fixed sample text. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
+Outside free-only mode, opening a role checks its models with fixed sample text, except Gemini and GLM Free. Results are reused for 60 seconds, with a 12-second deadline per check. Checks may use credits. **Active** means the sample succeeded. **Degraded** indicates a deployment problem.
 
 Automatic NVIDIA indexing waits up to 15 seconds per batch. After a timeout or an unavailable deployment, background indexing skips that model for 60 seconds. Explicit index preparation can retry immediately. Auto can use another complete, responsive index. If it falls back to keywords, **Activity** shows how to recover. To build a different index, select the papers, open **Retrieval → Embedding**, choose a provider and review the passage count before confirming. Preparing the index sends those passages to that provider.
 

@@ -83,16 +83,20 @@ impl ValidatedAnswer {
     }
     const NOT_FOUND: &str = "I couldn't find this in the papers in this topic.";
 
+    pub(crate) fn vietnamese(question: &str) -> bool {
+        // Detect Vietnamese-specific letters without treating every accent as Vietnamese.
+        question
+            .chars()
+            .any(|c| matches!(c, 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | 'ă' | 'Ă' | 'Ạ'..='ỹ'))
+            || question.to_lowercase().contains("là gì")
+    }
+
     // Keep specific guidance (e.g. an image-only PDF) intact.
     pub(crate) fn scope_refusal(&mut self, question: &str, papers: usize) {
         if self.outcome != Outcome::NotFound || self.text != Self::NOT_FOUND {
             return;
         }
-        // Detect Vietnamese-specific letters without treating every accent as Vietnamese.
-        let vietnamese = question
-            .chars()
-            .any(|c| matches!(c, 'đ' | 'Đ' | 'ơ' | 'Ơ' | 'ư' | 'Ư' | 'ă' | 'Ă' | 'Ạ'..='ỹ'))
-            || question.to_lowercase().contains("là gì");
+        let vietnamese = Self::vietnamese(question);
         self.text = match (vietnamese, papers) {
             (true, 0) => {
                 "Chưa tìm thấy đủ bằng chứng trong các tài liệu của chủ đề này để trả lời."
@@ -557,7 +561,7 @@ impl AnswerSources<'_> {
         Ok(removed)
     }
 
-    fn resolve(&self, id: &str) -> Option<&search::hybrid::RetrievedPassage> {
+    pub(crate) fn resolve(&self, id: &str) -> Option<&search::hybrid::RetrievedPassage> {
         let digits = id.strip_prefix('S')?;
         if digits.starts_with('0') {
             return None;
@@ -701,7 +705,7 @@ fn has_number(prose: &str) -> bool {
     })
 }
 
-fn chat_claims(mut line: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn chat_claims(mut line: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         line = line.trim_start();
         if line.is_empty() {
@@ -778,6 +782,20 @@ pub(crate) fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a
         }
     }
     None
+}
+
+pub(crate) fn cited_statements(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().flat_map(chat_claims).flat_map(|sentence| {
+        let end = trailing_citations(sentence).unwrap_or(sentence.len());
+        sentence
+            .split('[')
+            .skip(1)
+            .filter_map(|part| part.split_once(']'))
+            .map(|(group, _)| group.split(',').map(str::trim))
+            .filter(|markers| markers.clone().all(is_numeric_marker))
+            .flatten()
+            .map(move |marker| (&sentence[..end], marker))
+    })
 }
 
 fn is_numeric_marker(id: &str) -> bool {

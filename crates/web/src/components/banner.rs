@@ -13,6 +13,7 @@ pub(crate) fn paid_status(version: RwSignal<usize>) -> Resource<BannerStatus> {
             let settings = settings.ok();
             let usage = usage.ok();
             BannerStatus {
+                free_only: settings.as_ref().is_some_and(|s| s.models.free_only),
                 chat_retrieval: settings.as_ref().and_then(|s| s.chat_retrieval),
                 cohere_key_configured: settings.as_ref().is_some_and(|s| s.cohere_key_configured),
                 nvidia_model: settings
@@ -50,6 +51,7 @@ pub(crate) fn PaidStatus(version: RwSignal<usize>) -> impl IntoView {
 /// The known state of paid features, with an unknown status by default.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct BannerStatus {
+    pub free_only: bool,
     pub chat_retrieval: Option<domain::settings::ChatRetrieval>,
     pub cohere_key_configured: bool,
     pub nvidia_model: Option<domain::settings::NvidiaModel>,

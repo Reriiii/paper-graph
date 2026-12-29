@@ -385,18 +385,30 @@ async fn serve_browser_fixture() -> TestResult {
         };
         StubLanguageModel::new()
             .with_json(json!({"rows":[row(1, "The study measures soil moisture.", "S1"), row(2,"The study surveys open plots.","S2")]}))
-            .with_stream(["The topic contains measurements from the selected papers [S1]."])
+            .with_stream(["The topic contains measurements from the selected papers [S1]."]).with_json(support::review(&[("The topic contains measurements from the selected papers", "moisture")]))
     } else {
         StubLanguageModel::new()
             .with_stream([
                 "The papers report soil moisture ",
                 "at sampling stations [S1].",
             ])
+            .with_json(support::review(&[(
+                "The papers report soil moisture at sampling stations",
+                "moisture",
+            )]))
             .with_stream([
                 "The study includes measurements ",
                 "from shaded plots [S1].",
             ])
+            .with_json(support::review(&[(
+                "The study includes measurements from shaded plots",
+                "moisture",
+            )]))
             .with_stream(["The saved follow-up reports soil moisture [S1]."])
+            .with_json(support::review(&[(
+                "The saved follow-up reports soil moisture",
+                "moisture",
+            )]))
     };
     let app = TestApp::builder()
         .settings(|settings| settings.server.port = i64::from(address.port()))

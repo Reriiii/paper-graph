@@ -1281,6 +1281,213 @@ async fn opening_visible_evidence_reads_the_adjacent_passage_once() -> Result<()
 }
 
 #[tokio::test]
+async fn reliability_resolves_only_this_turn_and_uses_live_citations() -> Result<(), Box<dyn Error>>
+{
+    let mut stub = StubLanguageModel::new();
+    for _ in 0..2 {
+        stub = stub
+            .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":""}));
+    }
+    let reader = Arc::new(stub);
+    let (mut service, corpus, _) =
+        setup_source(reader.clone(), "We trained Cedar using annotated samples.").await?;
+    Arc::make_mut(&mut service.settings).models.provider = domain::settings::ModelProvider::Nvidia;
+    let (tx, mut rx) = mpsc::channel(50);
+    let mut conversation = None;
+    for (question, clarify) in [
+        ("What did they train?", true),
+        ("Cedar Origin", false),
+        ("What did they train?", false),
+        ("Họ đã huấn luyện gì?", true),
+    ] {
+        if question.starts_with("Họ") {
+            PassageRepo::new(corpus.db.clone())
+                .replace_for_paper(corpus.paper_ids["origin.md"], chunks("New material.")?)
+                .await?;
+        }
+        let before = reader.requests().len();
+        service
+            .run(
+                corpus.topic,
+                conversation,
+                question.into(),
+                vec![],
+                None,
+                &tx,
+            )
+            .await?;
+        let mut done = false;
+        let mut reply = String::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Started {
+                    conversation_id, ..
+                } => conversation = Some(conversation_id),
+                AnswerEvent::Delta { text } => reply.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => {
+                    assert_eq!(
+                        outcome,
+                        if clarify {
+                            Outcome::NotFound
+                        } else {
+                            Outcome::Answered
+                        }
+                    );
+                    assert_eq!(citations.is_empty(), clarify);
+                    assert!(
+                        citations
+                            .iter()
+                            .all(|c| c.paper_id == Some(corpus.paper_ids["origin.md"]))
+                    );
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(done);
+        if question == "Cedar Origin" {
+            let requests = reader.requests();
+            let first = requests
+                .first()
+                .ok_or("missing reader after clarification")?;
+            assert!(format!("{:?}", first.request.input).contains("What did they train?"));
+        }
+        if clarify {
+            assert_eq!(reader.requests().len(), before);
+            assert!(reply.contains(if question.starts_with("Họ") {
+                "chọn"
+            } else {
+                "select"
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn completeness_repairs_missing_names_before_review() -> Result<(), Box<dyn Error>> {
+    let text = "We annotated each tweet about the two clubs as Favor or Against for Target-1 and Target-2.\n\nOur targets were Galatasaray (Target-1) and Fenerbahçe (Target-2).";
+    for fixed in [false, true] {
+        let answer = "Favor or Against for Galatasaray and Fenerbahçe";
+        let reader = Arc::new(StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":answer,"ids":[1]}))
+            .with_json(json!({"action":"answer","value":answer,"ids":if fixed {vec![1,2]}else{vec![1]}}))
+            .with_json(json!({"verdict":"publish","gap":""})));
+        let (outcome, cites) = interactive(
+            reader.clone(),
+            text,
+            "How was each tweet about the two clubs annotated?",
+        )
+        .await?;
+        assert_eq!(outcome == Outcome::Answered, fixed);
+        assert_eq!(cites.len(), if fixed { 2 } else { 0 });
+        let calls = reader.requests();
+        assert_eq!(calls.len(), if fixed { 3 } else { 2 });
+        assert!(format!("{:?}", calls[1].request.input).contains("Our targets were"));
+        if fixed {
+            assert!(cites[1].quote.contains("Fenerbahçe (Target-2)"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn completeness_shows_external_comparators_alongside_internal_controls()
+-> Result<(), Box<dyn Error>> {
+    let source = "The Cedar evaluation baseline was trained on annotated data alone.\n\nFor comparison, we also report the performance of the Birch system on the same data.";
+    let reader=Arc::new(StubLanguageModel::new()
+        .with_json(json!({"action":"answer","value":"Birch and training on annotated data alone","ids":[1,2]}))
+        .with_json(json!({"verdict":"publish","gap":""})));
+    let (outcome, cites) = interactive(
+        reader.clone(),
+        source,
+        "What was the Cedar evaluation baseline?",
+    )
+    .await?;
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(cites.len(), 2);
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 2);
+    assert!(format!("{:?}", calls[0].request.input).contains("Birch"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn completeness_recovers_only_unseen_baselines() -> Result<(), Box<dyn Error>> {
+    let lead =
+        "The Cedar evaluation baseline and Cedar evaluation baseline protocol are discussed next.";
+    for (question, extra, recover) in [
+        (
+            "What was the Cedar evaluation baseline?",
+            "The baseline was a linear SVM.",
+            true,
+        ),
+        (
+            "What was the Cedar evaluation baseline?",
+            "No other data.",
+            false,
+        ),
+        (
+            "Did the Cedar evaluation baseline fail?",
+            "The baseline was a linear SVM.",
+            false,
+        ),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                .with_json(json!({"action":"answer","value":"linear SVM","ids":[2]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, cites) =
+            interactive(reader.clone(), &format!("{lead}\n\n{extra}"), question).await?;
+        let calls = reader.requests();
+        assert!(!format!("{:?}", calls[0].request.input).contains(extra));
+        if recover {
+            assert_eq!(outcome, Outcome::Answered);
+            assert_eq!(calls.len(), 3);
+            assert_eq!(cites[0].quote, extra);
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert_eq!(calls.len(), 1);
+            assert!(cites.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reliability_negative_requires_evidence_even_when_review_would_publish()
+-> Result<(), Box<dyn Error>> {
+    for (source, supported) in [
+        ("We set the training rate to 0.02.", false),
+        (
+            "No tweets were discarded. We used automatic tuning during training.",
+            false,
+        ),
+        ("We did not use automatic tuning during training.", true),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"No","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, cites) = interactive(
+            reader,
+            source,
+            "Did they use automatic tuning during training?",
+        )
+        .await?;
+        assert_eq!(outcome == Outcome::Answered, supported);
+        assert_eq!(cites.is_empty(), !supported);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn ambiguous_split_requests_the_denominator_then_reuses_the_question()
 -> Result<(), Box<dyn Error>> {
     let reader = Arc::new(

@@ -29,7 +29,7 @@ use search::hybrid::{
 };
 use std::{borrow::Cow, collections::HashSet, sync::Arc};
 use store::{
-    conversations::{ConversationRepo, Message},
+    conversations::{ConversationRepo, Message, SourceSnapshot},
     db::Db,
     papers::PaperRepo,
     passages::PassageRepo,
@@ -38,6 +38,8 @@ use store::{
 };
 use time::OffsetDateTime;
 use tokio::sync::mpsc::Sender;
+
+mod review;
 
 /// Per-request providers and settings, shared by analysis and Q&A.
 #[derive(Clone)]
@@ -226,6 +228,167 @@ async fn cite_visual(
 
 // A conjunction alone can introduce a new topic. Require a question about a
 // prior subject, e.g. "How is it trained?" or "What are its limitations?".
+const SOURCE_QUESTION: &str =
+    "Which paper do you mean? Please select one source or reply with its full title.";
+const SOURCE_QUESTION_VI: &str =
+    "Bạn muốn hỏi về bài nào? Hãy chọn một nguồn hoặc trả lời bằng tên đầy đủ của bài.";
+
+enum SourceChoice {
+    Selection,
+    Named(PaperId),
+    Resume(PaperId, String),
+    Previous(PaperId),
+    Clarify,
+}
+
+async fn resolve_source(
+    db: &Db,
+    topic: TopicId,
+    snapshot: &SourceSnapshot,
+    question: &str,
+    history: &[Message],
+) -> Result<SourceChoice, AppError> {
+    use SourceChoice::{Clarify, Named, Previous, Selection};
+
+    let words = |s: &str| {
+        format!(
+            " {} ",
+            s.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    let q = words(question);
+    // Only a reply to our immediately preceding clarification may replay a question.
+    if let [.., user, answer] = history
+        && user.role == MessageRole::User
+        && answer.role == MessageRole::Assistant
+        && answer.outcome == Some(Outcome::NotFound)
+        && matches!(
+            answer.content.as_str(),
+            SOURCE_QUESTION | SOURCE_QUESTION_VI
+        )
+        && !q.trim().is_empty()
+    {
+        let mut exact = snapshot
+            .ready_titles()
+            .filter(|(_, title)| words(title) == q);
+        if let Some((id, _)) = exact.next() {
+            return Ok(if exact.next().is_none() {
+                SourceChoice::Resume(id, user.content.clone())
+            } else {
+                Clarify
+            });
+        }
+    }
+    if snapshot.ready_titles().len() < 2 {
+        return Ok(Selection);
+    }
+    let mentions = |terms: &[&str]| terms.iter().any(|term| q.contains(&format!(" {term} ")));
+    if mentions(&[
+        "papers",
+        "studies",
+        "documents",
+        "compare",
+        "versus",
+        "vs",
+        "across sources",
+        "related to",
+        "cited by",
+        "liên quan đến",
+        "so sánh",
+        "các bài",
+        "hai bài",
+        "từng bài",
+        "mỗi bài",
+        "các nghiên cứu",
+        "hai tài liệu",
+    ]) {
+        return Ok(Selection);
+    }
+    let mut named = snapshot.ready_titles().filter(|(_, title)| {
+        let name = words(title);
+        (name.trim().contains(' ')
+            || question
+                .to_lowercase()
+                .contains(&format!("\"{}\"", title.to_lowercase())))
+            && q.contains(&name)
+    });
+    if let Some((id, _)) = named.next() {
+        return Ok(if named.next().is_some() {
+            Clarify
+        } else {
+            Named(id)
+        });
+    }
+    // In "Explain transformers and their variants" the pronoun has a local subject.
+    let subject = q.split_once(" and ").map_or(q.as_str(), |(first, _)| first);
+    if !is_follow_up(question)
+        && !subject
+            .split_whitespace()
+            .any(|w| matches!(w, "they" | "their"))
+        && !mentions(&[
+            "the authors",
+            "this paper",
+            "the paper",
+            "this study",
+            "the study",
+            "the baseline",
+            "họ",
+            "các tác giả",
+            "nhóm tác giả",
+            "bài này",
+            "bài báo này",
+            "nghiên cứu này",
+            "tài liệu này",
+        ])
+    {
+        return Ok(Selection);
+    }
+    let Some(last) = history
+        .last()
+        .filter(|m| m.role == MessageRole::Assistant && m.outcome == Some(Outcome::Answered))
+    else {
+        return Ok(Clarify);
+    };
+    let Some(first) = last.citations.first() else {
+        return Ok(Clarify);
+    };
+    let mut matches = snapshot
+        .ready_titles()
+        .filter(|(_, title)| *title == first.source.snapshot_paper_title);
+    let Some((id, title)) = matches.next() else {
+        return Ok(Clarify);
+    };
+    if matches.next().is_some() {
+        return Ok(Clarify);
+    }
+    let repo = PassageRepo::new(db.clone());
+    for citation in &last.citations {
+        let source = &citation.source;
+        if source.snapshot_paper_title != title
+            || !repo
+                .current_citation(
+                    topic,
+                    &domain::dto::CitationView {
+                        marker: source.marker.clone(),
+                        paper_id: Some(id),
+                        passage_id: source.passage_id,
+                        paper_title: title.into(),
+                        page: source.snapshot_page.clone(),
+                        quote: source.snapshot_quote.clone(),
+                    },
+                )
+                .await?
+        {
+            return Ok(Clarify);
+        }
+    }
+    Ok(Previous(id))
+}
+
 fn is_follow_up(question: &str) -> bool {
     let mut words = question
         .split(|ch: char| !ch.is_alphanumeric())
@@ -807,11 +970,33 @@ impl AskService {
                 clarification.text = SPLIT_QUESTION.into();
                 return Ok(clarification);
             }
-            let query = retrieval_query(question, &history);
-            let single = snapshot.sole_ready_source();
-            let local_scope = single
+            let choice = if interactive {
+                resolve_source(&self.db, topic, &snapshot, question, &history).await?
+            } else {
+                SourceChoice::Selection
+            };
+            let (turn_scope, query) = match choice {
+                SourceChoice::Selection => (None, retrieval_query(question, &history)),
+                SourceChoice::Previous(id) => (Some(id), retrieval_query(question, &history)),
+                SourceChoice::Named(id) => (Some(id), Cow::Borrowed(question)),
+                SourceChoice::Resume(id, original) => (Some(id), Cow::Owned(original)),
+                SourceChoice::Clarify => {
+                    local = true;
+                    let mut answer = ValidatedAnswer::not_found();
+                    answer.text = if ValidatedAnswer::vietnamese(question) {
+                        SOURCE_QUESTION_VI
+                    } else {
+                        SOURCE_QUESTION
+                    }
+                    .into();
+                    return Ok(answer);
+                }
+            };
+            let scope = turn_scope
                 .as_ref()
                 .map_or(scope.as_slice(), std::slice::from_ref);
+            let single = snapshot.sole_ready_source();
+            let local_scope = single.as_ref().map_or(scope, std::slice::from_ref);
             // Explicit agent evaluations exercise the requested policy alone.
             if (agent.is_none() || interactive)
                 && let Some(answer) = self
@@ -823,8 +1008,8 @@ impl AskService {
             }
             if let Some(select) = select {
                 output.progress(AnswerStage::CheckingModels);
-                resolved.settings = select(scope.clone(), self.settings.clone()).await?;
-                resolved.check_chat_index(topic, &scope).await?;
+                resolved.settings = select(scope.to_vec(), self.settings.clone()).await?;
+                resolved.check_chat_index(topic, scope).await?;
                 if self
                     .settings
                     .chat_retrieval()
@@ -841,19 +1026,19 @@ impl AskService {
             match agent {
                 Some(AgentPolicy::Experiment(options)) => {
                     resolved
-                        .investigate_experiment(topic, &scope, &query, &options)
+                        .investigate_experiment(topic, scope, &query, &options)
                         .await
                 }
                 Some(AgentPolicy::Standard(options)) => {
                     resolved
-                        .investigate(topic, &scope, &query, &options, interactive, |stage| {
+                        .investigate(topic, scope, &query, &options, interactive, |stage| {
                             output.progress(stage);
                         })
                         .await
                 }
                 None => {
                     resolved
-                        .answer(topic, &scope, question, history, purpose, &mut output)
+                        .answer(topic, scope, question, history, purpose, &mut output)
                         .await
                 }
             }
@@ -1713,6 +1898,7 @@ impl AskService {
         output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
         output.step(AnswerStage::Reading);
+        let context = request.context.clone();
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         while let Some(event) = stream.next().await {
@@ -1726,6 +1912,7 @@ impl AskService {
                     text.push_str(&delta);
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
+                    drop(stream);
                     output.step(AnswerStage::Reviewing);
                     let (mut answer, missing) = if checks.purpose.is_none() {
                         sources.validate_chat(
@@ -1758,6 +1945,13 @@ impl AskService {
                                 _ => {}
                             }
                         }
+                    }
+                    if answer.outcome == Outcome::Answered
+                        && !self
+                            .supports_draft(context, checks.question, sources, &answer)
+                            .await?
+                    {
+                        answer = ValidatedAnswer::not_found();
                     }
                     let retry = is_model_refusal(&text);
                     if output.trace.is_some() {

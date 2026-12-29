@@ -313,6 +313,12 @@ pub(crate) mod probes {
             choices.swap(0, 1);
         }
         for m in choices {
+            if matches!(m, ChatModel::Gemini | ChatModel::GlmFree)
+                || (app.settings.models.free_only
+                    && !matches!(m, ChatModel::Super | ChatModel::Ultra))
+            {
+                continue;
+            }
             if check(app, m.id()).await.status == "Active" {
                 return Ok(m);
             }
@@ -354,6 +360,13 @@ pub(crate) mod probes {
     }
 
     pub(crate) async fn check(app: &AppState, id: &'static str) -> ModelCheck {
+        if app.settings.models.free_only && !domain::settings::free_route(id) {
+            return ModelCheck {
+                id: id.into(),
+                status: "Blocked by free-only mode".into(),
+                elapsed_ms: 0,
+            };
+        }
         let entry = app.model_checks.entry(id).await;
         let mut last = entry.lock().await;
         if let Some((expires, result)) = last.as_ref()

@@ -1,0 +1,2 @@
+# Turn state
+A generated draft remains private until citation checks and support review succeed. The reviewer receives the active question, cleaned text and evidence keyed by current marker. A rejection yields NotFound with empty citations. Invalid reviewer output follows the existing error path. On recovery only a previously approved partial answer may survive a failed follow-up. No storage migration or historical rewrite.

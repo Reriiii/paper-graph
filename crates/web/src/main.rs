@@ -348,6 +348,9 @@ mod startup {
             } else if settings.models.is_nvidia() {
                 let mut hosted = llm::nvidia::Nvidia::new(api_key)?;
                 hosted.configure_chat(&secrets.chat);
+                if settings.models.free_only {
+                    hosted.enable_free_only();
+                }
                 let client = Arc::new(Metered::new(hosted, sink.clone(), pricing.clone()));
                 let embedder = Arc::new(llm::bge::HostedRetrieval {
                     nvidia: client.clone(),

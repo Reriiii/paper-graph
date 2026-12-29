@@ -66,6 +66,7 @@ json_server! {
     "chat_index" {
         let app = state()?;
         if !app.settings.models.is_nvidia() || !ChatEmbedding::CHOICES.contains(&embedding)
+            || (app.settings.models.free_only && !domain::settings::free_route(embedding.id()))
             || (prepare && embedding == ChatEmbedding::Nvidia && !app.model_key_configured) {
             return Err(AppError::validation("embedding", "Configure NVIDIA Chat first."));
         }
@@ -112,6 +113,29 @@ pub async fn ask(
     let app = state().map_err(|e| ServerFnError::new(e.to_string()))?;
     Ok(event_stream(move |tx| async move {
         let mut service = app.ask_service().await?;
+        if service.settings.models.free_only && service.settings.models.is_nvidia() {
+            let blocked = model
+                .as_deref()
+                .is_some_and(|id| id != "auto" && !domain::settings::free_route(id))
+                || retrieval.is_some_and(|c| {
+                    !matches!(
+                        c.embedding,
+                        ChatEmbedding::Nvidia | ChatEmbedding::Keyword | ChatEmbedding::Auto
+                    ) || !matches!(
+                        c.reranker,
+                        ChatReranker::Nvidia | ChatReranker::Off | ChatReranker::Auto
+                    ) || [c.reviewer, c.synthesis]
+                        .into_iter()
+                        .flatten()
+                        .any(|m| !domain::settings::free_route(m.id()))
+                });
+            if blocked {
+                return Err(AppError::validation(
+                    "model",
+                    "Free-only mode blocks a saved selection. Reset chat to Auto or choose a free model.",
+                ));
+            }
+        }
         use super::health::probes;
         if service.settings.models.is_nvidia() {
             service.model = Arc::new(probes::ObservedChat {

@@ -1,5 +1,7 @@
 //! Stream and persistence contract with an offline model.
 #![cfg(feature = "ssr")]
+#[path = "ask/free.rs"]
+mod free;
 mod support;
 use domain::{
     dto::AnswerEvent,
@@ -606,13 +608,163 @@ async fn nvidia_chat_uses_ultra_for_both_roles_and_ignores_stale_model_picker() 
 }
 
 #[tokio::test]
+async fn cited_claim_requires_support_before_streaming_or_saving() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let source = "The hillside wind experiment used portable weather stations.";
+    let question = "What instruments did the hillside wind experiment use?";
+    for (draft, verdict, expected) in [
+        (
+            "The papers report soil moisture at sampling stations [S1].",
+            json!({"supported":false,"claims":[]}),
+            Outcome::NotFound,
+        ),
+        (
+            "They did not use portable weather stations [S1].",
+            support::review(&[("They did not use portable weather stations", source)]),
+            Outcome::NotFound,
+        ),
+        (
+            "They used portable weather stations [S1].\n\nThey used radar [S1].",
+            support::review(&[("They used portable weather stations", source)]),
+            Outcome::NotFound,
+        ),
+        (
+            "They used portable weather stations and radar [S1].",
+            support::review(&[("They used portable weather stations", source)]),
+            Outcome::NotFound,
+        ),
+        (
+            "The papers report soil moisture at sampling stations [S1].",
+            support::review(&[(
+                "The papers report soil moisture at sampling stations",
+                "soil moisture",
+            )]),
+            Outcome::NotFound,
+        ),
+        (
+            "They used portable weather stations [S1].",
+            support::review(&[("They used portable weather stations", source)]),
+            Outcome::Answered,
+        ),
+        (
+            "Họ dùng trạm thời tiết di động [S1].",
+            support::review(&[("Họ dùng trạm thời tiết di động", source)]),
+            Outcome::Answered,
+        ),
+        (
+            "They used radar [S1].",
+            support::review(&[("They used radar", "Outside scope: radar")]),
+            Outcome::NotFound,
+        ),
+        (
+            "They used radar [S1].",
+            support::review(&[("They used portable weather stations", source)]),
+            Outcome::NotFound,
+        ),
+        (
+            "They used radar [S1].",
+            json!({"supported":true,"claims":[{"claim":"They used radar","quote":source,"marker":"S2","supported":true}]}),
+            Outcome::NotFound,
+        ),
+        (
+            "They used radar [S1].",
+            json!({"supported":true,"claims":[{"claim":"They used radar","quote":source,"marker":"S1","supported":false}]}),
+            Outcome::NotFound,
+        ),
+        (
+            "An unreviewed claim [S1].",
+            json!({"supported":"true","claims":[]}),
+            Outcome::Error,
+        ),
+        ("A timed out claim [S1].", Value::Null, Outcome::Error),
+    ] {
+        let model = StubLanguageModel::new().with_stream([draft]);
+        let app = TestApp::builder()
+            .stub_model(if verdict.is_null() {
+                model.with_error(llm::traits::ModelError::Timeout)
+            } else {
+                model.with_json(verdict)
+            })
+            .build()?;
+        let (topic, paper) = seed_papers(&app, ["Outside scope: radar", source]).await?;
+        let stream = events(
+            &app,
+            json!({"topic_id":topic,"question":question,"scope_paper_ids":[paper]}),
+        )
+        .await?;
+        let Some(AnswerEvent::Started {
+            conversation_id, ..
+        }) = stream.first()
+        else {
+            return Err(format!("missing start: {stream:?}").into());
+        };
+        let saved = app
+            .post_json(
+                "/api/get_conversation",
+                &json!({"conversation_id":conversation_id}),
+            )
+            .await?
+            .json::<domain::chat::ConversationView>()?;
+        let answer = saved.messages.last().ok_or("missing saved turn")?;
+        assert_eq!(answer.outcome, Some(expected), "{draft}");
+        let streamed: String = stream
+            .iter()
+            .filter_map(|event| match event {
+                AnswerEvent::Delta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        if expected == Outcome::Answered {
+            assert_eq!(answer.content, draft);
+            assert_eq!(streamed, draft);
+            assert!(
+                matches!(answer.citations.as_slice(), [c] if c.paper_id == Some(paper) && c.quote == source)
+            );
+        } else {
+            assert!(answer.citations.is_empty());
+            assert!(!answer.content.contains("[S1]"));
+            assert!(!streamed.contains("[S1]"));
+            let claim = draft.split(" [S1]").next().ok_or("empty claim")?;
+            assert!(!streamed.contains(claim) && !answer.content.contains(claim));
+        }
+        if expected == Outcome::Error {
+            assert!(matches!(stream.last(), Some(AnswerEvent::Failed { .. })));
+        } else {
+            assert!(
+                matches!(stream.last(), Some(AnswerEvent::Completed { outcome, citations, .. })
+                if *outcome == expected && *citations == answer.citations)
+            );
+        }
+        let calls = app.stub_model.requests();
+        let [reader, review] = calls.as_slice() else {
+            return Err("expected reader and reviewer".into());
+        };
+        assert_eq!(reader.request.context, review.request.context);
+        let [InputMessage::User(data)] = review.request.input.as_slice() else {
+            return Err("missing review data".into());
+        };
+        let data: Value = serde_json::from_str(data)?;
+        assert_eq!(data["question"], question);
+        assert_eq!(data["candidate"], draft);
+        assert_eq!(data["evidence"], json!({"S1":source}));
+        assert!(!review.request.instructions.contains(source));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .settings(|settings| settings.models.provider = ModelProvider::LlamaCpp)
         .openai_key_configured(false)
         .stub_model(
-            StubLanguageModel::new().with_stream(["The source discusses a solar flare [S1]."]),
+            StubLanguageModel::new()
+                .with_stream(["The source discusses a solar flare [S1]."])
+                .with_json(support::review(&[(
+                    "The source discusses a solar flare",
+                    "Solar flare",
+                )])),
         )
         .build()?;
     let (topic, paper) = seed(&app).await?;
@@ -626,9 +778,10 @@ async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() ->
     .await?;
     assert!(answer.iter().any(|event| matches!(event, AnswerEvent::Completed { outcome: Outcome::Answered, citations, .. } if citations.len() == 1)));
     let calls = app.stub_model.requests();
-    let [call] = calls.as_slice() else {
-        return Err("expected one local generation".into());
+    let [call, review] = calls.as_slice() else {
+        return Err("expected local generation and review".into());
     };
+    assert_eq!(review.request.context, call.request.context);
     assert_eq!(call.request.context.model, "qwen2.5-7b-instruct-q4-k-m");
     assert_eq!(app.state.settings.models.answer_model, "gpt-6-luna");
 
@@ -647,7 +800,7 @@ async fn local_chat_uses_qwen_without_a_key_and_keeps_openai_model_settings() ->
             ..
         }
     )));
-    assert_eq!(app.stub_model.requests().len(), 1);
+    assert_eq!(app.stub_model.requests().len(), 2);
     Ok(())
 }
 
@@ -656,7 +809,12 @@ async fn graph_pair_requires_two_live_topic_sources_before_creating_a_turn() -> 
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
         .stub_model(
-            StubLanguageModel::new().with_stream(["The studies discuss solar activity [S1]."]),
+            StubLanguageModel::new()
+                .with_stream(["The studies discuss solar activity [S1]."])
+                .with_json(support::review(&[(
+                    "The studies discuss solar activity",
+                    "Solar",
+                )])),
         )
         .build()?;
     let (topic, second) = seed(&app).await?;
@@ -710,7 +868,7 @@ async fn graph_pair_requires_two_live_topic_sources_before_creating_a_turn() -> 
     let result = events(&app, req([first, second], vec![first, second])).await?;
     assert!(matches!(result.as_slice(), [AnswerEvent::Failed { .. }]));
     assert_eq!(conversations.list(topic).await?.len(), 1);
-    assert_eq!(app.stub_model.requests().len(), 1);
+    assert_eq!(app.stub_model.requests().len(), 2);
     Ok(())
 }
 
@@ -841,7 +999,9 @@ async fn ask_uses_and_meters_the_selected_model_for_one_question() -> TestResult
         .stub_model(
             StubLanguageModel::new()
                 .with_stream(["Selected model [S1]"])
-                .with_stream(["Default model [S1]"]),
+                .with_json(support::review(&[("Selected model", "Solar")]))
+                .with_stream(["Default model [S1]"])
+                .with_json(support::review(&[("Default model", "Solar")])),
         )
         .build()?;
     let (topic, _) = seed(&app).await?;
@@ -885,7 +1045,10 @@ async fn ask_uses_and_meters_the_selected_model_for_one_question() -> TestResult
         .iter()
         .map(|call| call.request.context.model.as_str())
         .collect();
-    assert_eq!(models, ["gpt-6.3-astra", "gpt-6-luna"]);
+    assert_eq!(
+        models,
+        ["gpt-6.3-astra", "gpt-6.3-astra", "gpt-6-luna", "gpt-6-luna"]
+    );
     Ok(())
 }
 
@@ -896,7 +1059,9 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
         .stub_model(
             StubLanguageModel::new()
                 .with_stream(["Result ", "[S1, S99]"])
-                .with_stream(["Next [S1]"]),
+                .with_json(support::review(&[("Result", "Solar")]))
+                .with_stream(["Next [S1]"])
+                .with_json(support::review(&[("Next", "Solar")])),
         )
         .build()?;
     let (topic, paper) = seed(&app).await?;
@@ -946,7 +1111,7 @@ async fn scope_stream_validation_and_deleted_sources() -> TestResult {
     )
     .await?;
     assert!(matches!(next.get(1),Some(AnswerEvent::Sources{sources}) if sources.len()==1));
-    assert!(format!("{:?}", app.stub_model.requests()[1].request.input).contains("Result [S1]"));
+    assert!(format!("{:?}", app.stub_model.requests()[2].request.input).contains("Result [S1]"));
     PaperRepo::new(app.state.db.clone()).delete(paper).await?;
     let history = app
         .post_json("/api/get_conversation", &id)
@@ -993,7 +1158,15 @@ async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() ->
         .stub_model(
             StubLanguageModel::new()
                 .with_stream(["An attention architecture [S1]"])
-                .with_stream(["Training uses parallel prediction [S1]"]),
+                .with_json(support::review(&[(
+                    "An attention architecture",
+                    "attention architecture",
+                )]))
+                .with_stream(["Training uses parallel prediction [S1]"])
+                .with_json(support::review(&[(
+                    "Training uses parallel prediction",
+                    "training uses parallel prediction",
+                )])),
         )
         .build()?;
     let (topic, paper) = seed_papers(
@@ -1034,7 +1207,7 @@ async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() ->
     );
     let requests = app.stub_model.requests();
     assert!(
-        matches!(requests.last().map(|r| r.request.input.as_slice()),
+        matches!(requests.get(2).map(|r| r.request.input.as_slice()),
         Some([InputMessage::User(data)]) if data.ends_with("<question>And how is it trained?</question>"))
     );
     let saved = app
@@ -1050,7 +1223,7 @@ async fn scoped_follow_up_retrieves_context_but_standalone_questions_do_not() ->
     assert!(matches!(unrelated.last(), Some(AnswerEvent::Completed {
         outcome: Outcome::NotFound, citations, ..
     }) if citations.is_empty()));
-    assert_eq!(app.stub_model.requests().len(), 2);
+    assert_eq!(app.stub_model.requests().len(), 4);
     Ok(())
 }
 
@@ -1061,7 +1234,9 @@ async fn existing_chat_can_expand_its_source_selection() -> TestResult {
         .stub_model(
             StubLanguageModel::new()
                 .with_stream(["Solar activity [S1]."])
-                .with_stream(["More solar activity [S1]."]),
+                .with_json(support::review(&[("Solar activity", "Solar")]))
+                .with_stream(["More solar activity [S1]."])
+                .with_json(support::review(&[("More solar activity", "Solar")])),
         )
         .build()?;
     let (topic, paper) = seed(&app).await?;

@@ -951,7 +951,7 @@ pub(super) fn TopicChat(topic: TopicId, sources: TopicSources) -> impl IntoView 
                         }}</span>
                     </button>
                     {move || paid.get().and_then(|status| status.chat_retrieval.map(|defaults| view! {
-                        <ModelPicker topic scope defaults locked=sources_locked model retrieval set_retrieval
+                        <ModelPicker topic scope defaults free_only=status.free_only locked=sources_locked model retrieval set_retrieval
                             drafts save=Callback::new(move |()| persist()) missing index_target prepare/>
                     }.into_any()))}
                     <Show when=move || paid.with(|s|s.as_ref().is_none_or(|s|s.chat_retrieval.is_none()))>
