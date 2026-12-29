@@ -5,7 +5,7 @@
 
 **Ask questions across research papers and check each answer against the original PDF.**
 
-[![Release v0.5.0](https://img.shields.io/badge/release-v0.5.0-2563eb?logo=github&logoColor=white)](https://github.com/Reriiii/paper-graph/releases/tag/v0.5.0)
+[![Release v0.6.0](https://img.shields.io/badge/release-v0.6.0-2563eb?logo=github&logoColor=white)](https://github.com/Reriiii/paper-graph/releases/tag/v0.6.0)
 [![NVIDIA Nemotron](https://img.shields.io/badge/NVIDIA-Nemotron-76b900?logo=nvidia&logoColor=white)](#model-setup)
 [![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-b45309?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![MIT license](https://img.shields.io/badge/license-MIT-0f766e)](LICENSE)
@@ -30,7 +30,7 @@ Dashed lines indicate optional paths. [Table ranking](specs/043-verify-table-com
 
 ### Windows x64 portable build
 
-[Download the v0.5.0 Windows ZIP](https://github.com/Reriiii/paper-graph/releases/download/v0.5.0/PaperGraph-v0.5.0-windows-x64.zip) · [SHA-256 checksums](https://github.com/Reriiii/paper-graph/releases/download/v0.5.0/SHA256SUMS.txt)
+[Download the v0.6.0 Windows ZIP](https://github.com/Reriiii/paper-graph/releases/download/v0.6.0/PaperGraph-v0.6.0-windows-x64.zip) · [SHA-256 checksums](https://github.com/Reriiii/paper-graph/releases/download/v0.6.0/SHA256SUMS.txt) · [What changed](CHANGELOG.md#v060--2026-12-29)
 
 If you have a portable folder, extract it completely, open `paper-graph.exe` and go to [Paper Graph](http://127.0.0.1:7878). Keep the console open. Press Ctrl+C to stop. The app stores papers and settings in its [data directory](docs/configuration.md#data-directory). The package includes the OCR runtime. [OCR weights](specs/018-ocr-throughput/quickstart.md) are optional and installed separately.
 
@@ -50,7 +50,7 @@ For an [offline first answer](specs/045-product-readiness/quickstart.md#first-an
 Install [Rust with rustup](https://rustup.rs/) and Git. On Windows, install Visual Studio Build Tools with **Desktop development with C++**. The [toolchain file](rust-toolchain.toml) pins Rust and the WebAssembly target.
 
 ```sh
-git clone --branch v0.5.0 https://github.com/Reriiii/paper-graph.git
+git clone --branch v0.6.0 https://github.com/Reriiii/paper-graph.git
 cd paper-graph
 cargo install cargo-leptos --locked
 cargo leptos watch
@@ -145,7 +145,7 @@ This diagram captures revision `9aa7e02`. Download the [interactive report](docs
 
 Use [baseline-qa-01](docs/stability-baseline.vi.md) to compare changes to retrieval, citations and free-provider routing. It records the tested revision, repeatable checks and rules for promoting a new baseline. The small live sample measures known regressions only.
 
-For bounded QASPER dev runs, see the [diagnostic CLI guide](specs/052-evidence-diagnostics/quickstart.md). It covers live progress, optional figure and table verification, evidence traces and offline comparisons with earlier runs.
+For QASPER dev runs, see the [NVIDIA-only and keyword options](specs/054-free-provider-routing/quickstart.md) or the [diagnostic CLI guide](specs/052-evidence-diagnostics/quickstart.md) for Cloudflare and Cohere retrieval, optional figure and table verification and offline comparisons.
 
 The [v0.5.0 evaluation](specs/048-adaptive-retrieval/results.vi.md) used 36 new QASPER dev papers in six libraries. With BGE-M3 and Cohere, 84 of 103 questions had a matching passage in the top ten. The first reader prompt retained evidence for 79. Keeping Cohere’s order also reached 79. See the [per-run measurements](specs/048-adaptive-retrieval/metrics.csv).
 

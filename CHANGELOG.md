@@ -1,5 +1,25 @@
 # Paper Graph releases
 
+## v0.6.0 — 2026-12-29
+
+Paper Graph v0.6.0 improves how Chat checks claims against their sources and keeps the QASPER diagnostic running when NVIDIA embeddings are unavailable.
+
+### Fixes
+
+- Chat checks individual claims against the passages they cite. It can withhold an answer when a draft adds an unsupported detail to a near-verbatim quote. Ordinary OpenAI and llama.cpp answers, summaries and topic overviews now receive an additional review before publication. This can increase latency and usage.
+- Replying with a paper title resumes the pending question within the selected sources. Comparison answers get an extra check for missing datasets, baselines and evidence linking names to labels.
+- The free NVIDIA QASPER diagnostic previously counted questions as processed even when indexing failed before the reader ran. If the embedding service is unavailable, it now keeps the local text, switches to keyword search and skips reranking for the rest of the run. It records the search mode per question. Use `--free-nvidia --keyword` to keep retrieval consistent from the start. [Benchmark instructions](specs/054-free-provider-routing/quickstart.md)
+
+### Provider settings
+
+[Free-only mode](docs/configuration.md#free-only-mode) is opt-in. It keeps Auto on NVIDIA and blocks paid routes such as OpenRouter GPT-OSS. Gemini and GLM Free are available by explicit selection. Choosing a different reviewer in this mode sends it the question and excerpts for a separate reading before it sees the draft. Confirm that your accounts have no paid billing. Paper Graph cannot verify account plans.
+
+### Installation and limits
+
+Stop Paper Graph and back up the data directory. Extract the entire Windows x64 ZIP into a new folder and run `paper-graph.exe`. The unsigned ZIP includes ONNX Runtime. Supply API keys and optional OCR weights separately. Verify the archive against `SHA256SUMS.txt` before extracting.
+
+Previously saved answers are unchanged. Check important claims in the original passages. The [regression checks](docs/stability-baseline.vi.md) cover known cases. The [QASPER recovery tests](specs/054-free-provider-routing/results.vi.md) verified three questions after an outage. A complete 200-question accuracy result is still unavailable.
+
 ## v0.5.0 — 2026-12-24
 
 Paper Graph v0.5.0 adds a Windows x64 portable build, improves comparisons across selected papers and shows which models handled a question.

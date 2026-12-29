@@ -1,6 +1,6 @@
 # 052 · Chẩn đoán QASPER dev
 
-Từ thư mục gốc trong PowerShell. Chế độ mặc định của `--chat` chỉ dùng văn bản. Cần `data/benchmarks/qasper/qasper-dev-v0.3.json` gốc, phiên đăng nhập `cf`, `NVIDIA_API_KEY` và `COHERE_API_KEY` trong môi trường hoặc `.env`. Lệnh live gửi nội dung QASPER công khai đến các provider. Dữ liệu người dùng trong ứng dụng không tham gia.
+Từ thư mục gốc trong PowerShell. Chế độ mặc định của `--chat` chỉ dùng văn bản. Cần `data/benchmarks/qasper/qasper-dev-v0.3.json` gốc, phiên đăng nhập `cf`, `NVIDIA_API_KEY` và `COHERE_API_KEY` trong môi trường hoặc `.env`. Lệnh live gửi nội dung QASPER công khai đến các provider. Công cụ không đọc thư viện cá nhân. Nếu chỉ dùng NVIDIA, xem [hướng dẫn chạy với `--free-nvidia`](../054-free-provider-routing/quickstart.md).
 
 ## Chạy có giới hạn
 
@@ -41,4 +41,4 @@ $new = 'data/benchmarks/qasper/runs/<candidate>'
 cargo run --locked -p notebook --example agentic_eval -- --compare $old $new
 ```
 
-Kết quả JSON in ra stdout. Dùng `| Set-Content -Encoding UTF8 comparison.json` để lưu trong thư mục log mong muốn. Delta bằng candidate trừ control. Tăng F1 là tốt, tăng thời gian là chậm hơn. So sánh Evidence F1 sau khi trim trên cả hai phiên bản để phân biệt cải thiện thực với thay đổi cách xuất đoạn.
+Kết quả JSON in ra stdout. Dùng `| Set-Content -Encoding UTF8 comparison.json` để lưu trong thư mục log mong muốn. Delta bằng candidate trừ control. Tăng F1 là tốt, tăng thời gian là chậm hơn. So sánh Evidence F1 sau khi trim trên cả hai phiên bản để tránh nhầm khác biệt về cách xuất đoạn với cải thiện chất lượng.
