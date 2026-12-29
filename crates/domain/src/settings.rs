@@ -145,6 +145,15 @@ impl Settings {
     pub fn validate(&self) -> Result<(), Vec<SettingsError>> {
         let mut errors = Vec::new();
 
+        if self.models.free_only
+            && (self.models.provider == ModelProvider::OpenAi || self.models.uses_bge())
+        {
+            errors.push(SettingsError::new(
+                "models.free_only",
+                "requires local or NVIDIA with bge_cohere disabled",
+            ));
+        }
+
         if !(1..=i64::from(u16::MAX)).contains(&self.server.port) {
             errors.push(SettingsError::new(
                 "server.port",
@@ -378,13 +387,17 @@ pub enum ChatModel {
     Groq,
     OpenRouter,
     Kaggle,
+    Gemini,
+    GlmFree,
 }
 
 impl ChatModel {
-    pub const CHOICES: [Self; 5] = [
+    pub const CHOICES: [Self; 7] = [
         Self::Super,
         Self::Ultra,
         Self::Groq,
+        Self::Gemini,
+        Self::GlmFree,
         Self::OpenRouter,
         Self::Kaggle,
     ];
@@ -398,6 +411,8 @@ impl ChatModel {
             Self::Super => NVIDIA_SUPER,
             Self::Ultra => NVIDIA_CHAT,
             Self::Groq => "groq/openai/gpt-oss-120b",
+            Self::Gemini => "google/gemini-3.5-flash-lite",
+            Self::GlmFree => "openrouter/z-ai/glm-5.3:free",
             Self::OpenRouter => "openrouter/openai/gpt-oss-120b",
             Self::Kaggle => "kaggle/Qwen/Qwen3-8B",
         }
@@ -408,10 +423,22 @@ impl ChatModel {
             Self::Super => NvidiaModel::Super.label(),
             Self::Ultra => NvidiaModel::Ultra.label(),
             Self::Groq => "Groq · GPT-OSS 120B",
+            Self::Gemini => "Google · Gemini 3.5 Flash-Lite",
+            Self::GlmFree => "OpenRouter · GLM 5.3 Free",
             Self::OpenRouter => "OpenRouter · GPT-OSS 120B",
             Self::Kaggle => "Kaggle · Qwen3 8B",
         }
     }
+}
+
+/// Account-dependent routes require the operator to keep those accounts on free plans.
+pub fn free_route(id: &str) -> bool {
+    matches!(
+        id,
+        NVIDIA_SUPER | NVIDIA_CHAT | NVIDIA_EMBED | NVIDIA_RERANK
+    ) || [ChatModel::Groq, ChatModel::Gemini, ChatModel::GlmFree]
+        .iter()
+        .any(|m| m.id() == id)
 }
 
 /// Model names and embedding dimensions.
@@ -420,6 +447,8 @@ impl ChatModel {
 pub struct ModelSettings {
     /// Active backend. All providers retain their own configuration.
     pub provider: ModelProvider,
+    /// The operator confirms that the allowed hosted accounts have no paid billing.
+    pub free_only: bool,
     pub nvidia_model: NvidiaModel,
     /// Explicitly enable Cloudflare and Cohere for NVIDIA workspaces.
     pub bge_cohere: bool,
@@ -451,6 +480,7 @@ impl Default for ModelSettings {
     fn default() -> Self {
         Self {
             provider: ModelProvider::default(),
+            free_only: false,
             nvidia_model: NvidiaModel::default(),
             bge_cohere: false,
             local_port: NonZeroU16::MIN.saturating_add(8079),
@@ -765,6 +795,7 @@ mod tests {
             "server": {"port": 7878},
             "models": {
                 "provider": "openai",
+                "free_only": false,
                 "nvidia_model": "ultra",
                 "bge_cohere": false,
                 "local_port": 8080,

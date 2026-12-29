@@ -142,6 +142,7 @@ pub(super) fn ModelPicker(
     topic: TopicId,
     scope: Memo<Vec<PaperId>>,
     defaults: ChatRetrieval,
+    free_only: bool,
     locked: Signal<bool>,
     model: Memo<&'static str>,
     retrieval: Memo<Option<ChatRetrieval>>,
@@ -327,7 +328,9 @@ pub(super) fn ModelPicker(
                         .map(|&v| (v.id().unwrap_or("off"), reranker_name(v))),
                 );
                 rows.push(("off", "Off"));
-                if prefer_cohere {
+                if free_only {
+                    "NVIDIA or Off"
+                } else if prefer_cohere {
                     "Cohere first, including for keyword matches. Off skips reranking."
                 } else {
                     "NVIDIA → Cloudflare → Cohere → Kaggle → Off"
@@ -338,19 +341,20 @@ pub(super) fn ModelPicker(
                 match p {
                     Reviewer => "Use the reader to check answers",
                     Synthesis => "Use the reader when reading stalls",
+                    _ if free_only => "NVIDIA only",
                     _ => "NVIDIA → Groq → OpenRouter → Kaggle",
                 }
             }
         };
         view! {
-            {rows.into_iter().map(move |(id,name)|view!{
+            {rows.into_iter().filter(move |(id,_)| !free_only || matches!(*id,"auto"|"keyword"|"off") || domain::settings::free_route(id)).map(move |(id,name)|view!{
                 <button type="button" aria-pressed=move ||(pending.get().unwrap_or_else(selected)==id).to_string()
                     on:click=move |_|pending.set((id!=untrack(selected)).then_some(id))>
                     <span>{name}{(id=="auto").then(||view!{<em>{hint}</em>})}</span>
-                    {(!matches!(id,"auto"|"off")).then(||view!{<Health id/>})}
+                    {(!free_only && !matches!(id,"auto"|"off") && !matches!(ChatModel::from_id(id), Some(ChatModel::Gemini | ChatModel::GlmFree))).then(||view!{<Health id/>})}
                 </button>
             }).collect_view()}
-            <p>"Checks use sample text and may use credits. Results are cached for one minute."</p>
+            <p>{if free_only { "Free only · Auto uses NVIDIA. Selecting another service shares the question and evidence with it. Use free accounts only. A different reviewer reads independently before checking the draft." } else { "Checks use sample text and may use credits. Results are cached for one minute." }}</p>
         }
         .into_any()
     };

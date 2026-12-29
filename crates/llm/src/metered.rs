@@ -76,6 +76,13 @@ impl From<&Settings> for Pricing {
                         .filter_map(ChatReranker::id),
                 )
             {
+                if id == ChatModel::Gemini.id() {
+                    prices.entry(id.into()).or_insert(Price {
+                        input: 0.30,
+                        output: 2.50,
+                    });
+                    continue;
+                }
                 if id == ChatModel::Groq.id() || id == ChatModel::OpenRouter.id() {
                     prices.entry(id.into()).or_insert(Price {
                         input: 0.15,
@@ -91,6 +98,16 @@ impl From<&Settings> for Pricing {
         }
         for model in ASK_MODELS {
             prices.entry(model.id.to_owned()).or_insert(model.price);
+        }
+        // All inference operations require a price entry before invoking the transport.
+        if settings.models.free_only {
+            prices.retain(|id, _| settings.models.is_nvidia() && domain::settings::free_route(id));
+            for price in prices.values_mut() {
+                *price = Price {
+                    input: 0.0,
+                    output: 0.0,
+                };
+            }
         }
         Self {
             prices,
@@ -608,6 +625,41 @@ mod tests {
         let pricing = pricing(LIMIT);
         assert_cost(pricing.cost(&usage(CHAT, 750_000, 250_000))?, 3.5);
         assert_cost(pricing.cost(&usage(EMBEDDING, 500_000, 10_000))?, 0.25);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn free_only_rejects_paid_routes_before_transport()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use domain::settings::{BGE_M3, COHERE_RERANK, ChatModel, KAGGLE_EMBED, NVIDIA_SUPER};
+        let settings: Settings = serde_json::from_value(json!({
+            "models":{"provider":"nvidia","free_only":true},
+            "budget":{"monthly_limit_usd":0.0}
+        }))?;
+        let pricing = Pricing::from(&settings);
+        let model = Metered::new(
+            StubLanguageModel::new().with_json(json!({"ok":true})),
+            Arc::new(MemorySink::new(0.0)),
+            pricing,
+        );
+        let mut req = generation_request(UsageOperation::Answer);
+        for id in [
+            ChatModel::OpenRouter.id(),
+            ChatModel::Kaggle.id(),
+            BGE_M3,
+            COHERE_RERANK,
+            KAGGLE_EMBED,
+            "gpt-6-luna",
+        ] {
+            req.context.model = id.into();
+            assert!(
+                model.generate_json(req.clone(), schema()).await.is_err(),
+                "{id}"
+            );
+        }
+        assert!(model.inner.requests().is_empty());
+        req.context.model = NVIDIA_SUPER.into();
+        model.generate_json(req, schema()).await?;
         Ok(())
     }
 

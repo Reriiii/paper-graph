@@ -20,7 +20,8 @@ const NVIDIA_KEY_VAR: &str = "NVIDIA_API_KEY";
 const COHERE_KEY_VAR: &str = "COHERE_API_KEY";
 const OPENAI_KEY_VAR: &str = "OPENAI_API_KEY";
 const OPENALEX_KEY_VAR: &str = "OPENALEX_API_KEY";
-const CHAT_ENV: [&str; 8] = [
+const CHAT_ENV: [&str; 9] = [
+    "GOOGLE_API_KEY",
     "GROQ_API_KEY",
     "OPENROUTER_API_KEY",
     "KAGGLE_INFERENCE_KEY",
@@ -40,6 +41,7 @@ port = 7878 # The HTTP server listens on 127.0.0.1.
 [models]
 provider = "nvidia" # NVIDIA_API_KEY. Use "llama_cpp" to keep documents local.
 nvidia_model = "super" # Or "ultra" for Nemotron 3 Ultra.
+# free_only = true # Confirm free NVIDIA, Google and Groq plans before enabling.
 # Opt in to Cloudflare indexing (including existing papers) and Cohere reranking.
 # Requires a signed-in cf CLI and COHERE_API_KEY.
 bge_cohere = false
@@ -225,7 +227,17 @@ fn load_with(
     let known = Table::try_from(&settings).map_err(|_| ConfigError::SettingsSchema)?;
     let mut warnings = Vec::new();
     warn_unknown_keys(document.get_ref(), &known, "", &mut warnings);
-    let secrets = load_secrets(env, &working_dir.join(".env"), &mut warnings)?;
+    let mut secrets = load_secrets(env, &working_dir.join(".env"), &mut warnings)?;
+    if settings.models.free_only {
+        secrets.chat.retain(|name, _| {
+            matches!(
+                name.as_str(),
+                "GOOGLE_API_KEY" | "GROQ_API_KEY" | "OPENROUTER_API_KEY"
+            )
+        });
+        secrets.cohere_api_key = None;
+        secrets.openai_api_key = None;
+    }
     if settings.models.uses_bge() && secrets.cohere_api_key().is_none() {
         warnings.push("COHERE_API_KEY is missing. Cohere reranking is unavailable.".into());
     }
@@ -487,6 +499,33 @@ mod tests {
             toml::from_str::<Settings>("[models]\nprovider='nvidia'\nnvidia_model='invalid'")
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn free_accounts_keep_google_key_private_and_exclude_unapproved_services()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        fs::write(
+            root.path().join(CONFIG_FILE),
+            "[models]\nprovider='nvidia'\nfree_only=true",
+        )?;
+        fs::write(
+            root.path().join(".env"),
+            "GOOGLE_API_KEY=private-google\nKAGGLE_INFERENCE_KEY=private-kaggle\nCOHERE_API_KEY=private-cohere",
+        )?;
+        let loaded = load_with(Some(root.path().to_owned()), &|_| None, root.path())?;
+        assert_eq!(
+            loaded
+                .secrets
+                .chat
+                .get("GOOGLE_API_KEY")
+                .map(String::as_str),
+            Some("private-google")
+        );
+        assert_eq!(loaded.secrets.chat.len(), 1);
+        assert!(loaded.secrets.cohere_api_key().is_none());
+        assert!(!format!("{loaded:?}").contains("private-"));
         Ok(())
     }
 

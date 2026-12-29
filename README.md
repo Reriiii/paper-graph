@@ -102,7 +102,9 @@ nvidia_model = "super"
 
 Hosted chat starts on **Auto**. NVIDIA has priority, followed by other configured providers of open models and then a connected Kaggle server. Auto may send questions and evidence to another provider. Open the reader button or [Retrieval in Chat](docs/configuration.md#retrieval-in-chat) to see live status, pin individual roles, choose a passage limit, or inspect local OCR for future PDF imports. **Activity** shows the models selected for each reply.
 
-To prefer [Cloudflare BGE-M3 and Cohere Rerank](docs/configuration.md#cloudflare-bge-m3-and-cohere-rerank) in Auto, enable the workspace option. This sends existing passages to Cloudflare when indexing starts. Cohere can receive candidate passages even if Auto falls back to keywords. Pin models in chat to require a particular pair.
+With [free-only mode](docs/configuration.md#free-only-mode), Auto stays on NVIDIA. Confirm your accounts have no paid billing first. Choose a different **Reviewer** such as Groq or Google Gemini to read the evidence independently before checking each draft. That provider receives your question and passages.
+
+To prefer [Cloudflare BGE-M3 and Cohere Rerank](docs/configuration.md#cloudflare-bge-m3-and-cohere-rerank) in Auto, enable the workspace option outside free-only mode. This sends existing passages to Cloudflare when indexing starts. Cohere can receive candidate passages even if Auto falls back to keywords. Pin models in chat to require a particular pair.
 
 Try asking **“What test accuracy does each paper report? Cite the dataset split and page for each score.”** Check the cited table headings before comparing the values. Expand the citation count to open a passage by paper and page. During generation, **Activity** shows elapsed time since sending. A saved reply shows the time from each stage to the next event, including network and queue time.
 

@@ -5,7 +5,7 @@ mod evidence;
 mod lookup;
 pub use lookup::LookupPolicy;
 mod recovery;
-mod witness;
+pub(super) mod witness;
 
 use crate::{ask::AskService, validate::ValidatedAnswer};
 use domain::{

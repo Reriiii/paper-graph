@@ -840,7 +840,12 @@ impl AskService {
             } else if last_read {
                 audit.push_str("\nNo recovery remains. Publish or abstain.");
             }
-            let review = loop {
+            let independent = interactive && self.settings.models.free_only && review_name != name;
+            if independent {
+                audit.push_str(experiment::witness::CHECK);
+                audit.push_str(" Reject added qualifiers and check the time and group of each action separately.");
+            }
+            let mut review = loop {
                 let review = request(topic, review_name, &audit, &data);
                 if reviewer.fits_prompt(&review).await {
                     break review;
@@ -865,6 +870,33 @@ impl AskService {
                     items.retain(|item| item.get("row_id") != Some(group));
                 }
             };
+            if independent {
+                let reading = Box::pin(experiment::witness::read_evidence(
+                    topic,
+                    reviewer,
+                    review_name,
+                    question,
+                    &data["evidence"],
+                ))
+                .await?;
+                if reading.get("unavailable").is_some() {
+                    return Err(failed("Independent review could not verify the evidence."));
+                }
+                if reading["finding"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty())
+                {
+                    return Ok(decline("missing_independent_support"));
+                }
+                data["independent_read"] = reading;
+                review = request(topic, review_name, &audit, &data);
+                if !reviewer.fits_prompt(&review).await {
+                    return Err(failed(
+                        "Independent review exceeds the model context. Try fewer passages.",
+                    ));
+                }
+                self.check_budget().await?;
+            }
             let verdict =
                 generate_typed::<Verdict>(reviewer, review, schema(Step::Review { search }))
                     .await?

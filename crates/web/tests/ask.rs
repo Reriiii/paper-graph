@@ -1,5 +1,7 @@
 //! Stream and persistence contract with an offline model.
 #![cfg(feature = "ssr")]
+#[path = "ask/free.rs"]
+mod free;
 mod support;
 use domain::{
     dto::AnswerEvent,

@@ -6,4 +6,6 @@ Domain owns model IDs and allowlist. Apply policy to metered calls and exclude d
 ## Constitution check
 I and V use existing Rust crates. II retains proof validation. III isolates untrusted content and disallows provider redirects. IV adds local regressions, scripted cross-model tests and optional network comparisons. Rechecked after design. No exceptions.
 ## Deliverables
+Live finding. Gemini approved an extra property in a near-verbatim draft. Add a narrow deterministic check to the shared interactive claim validator before reviewer dispatch. Check a single contiguous insertion with two matching words on each side against one cited excerpt. Avoid inferring general semantic equivalence from word overlap. Test genuine paraphrases, evidence containing the qualifier, and ungrounded English and Vietnamese insertions.
+
 crates/domain, crates/llm, crates/web, crates/notebook, docs/configuration.md, .env.example, synthetic observations and report in this feature directory.

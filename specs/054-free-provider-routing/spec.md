@@ -16,6 +16,7 @@ Stale paid model selection, invalid settings, missing key, billed plan with the 
 - FR2 Keep secrets local and out of logs. Use documented provider-specific endpoints and no paid fallbacks. Require explicit confirmation for account-dependent free tiers.
 - FR3 Retain citation checks, allow separate reader and reviewer choices, bound short-window and daily quota consumption and preserve errors.
 - FR4 Provide a reproducible offline comparison and optional zero-budget live testing using synthetic data only.
+- FR5 Withhold a near-verbatim single-source claim that inserts an unsupported detail into the quoted wording, even if a reviewer would approve. Preserve ordinary paraphrases and report pre-review rejections separately.
 
 ## Success criteria
 No blocked route reaches a transport in regression tests. Test role selection, quota boundaries, invalid responses, supported and unsupported citations. Report observed calls separately from simulated tests and explain remaining risk.

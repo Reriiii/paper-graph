@@ -661,6 +661,36 @@ pub(super) struct Proposal {
     pub proof: Vec<usize>,
 }
 
+// A near-copy can introduce a new property between two otherwise exact phrases.
+// Leave reworded answers and multi-source synthesis to the semantic reviewer.
+fn unsupported_insertion(claim: &str, quote: &str) -> bool {
+    fn words(text: &str) -> Vec<&str> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !matches!(*w, "a" | "an" | "the"))
+            .collect()
+    }
+    let claim = claim.to_lowercase();
+    let mut draft = words(&claim);
+    if draft.len() < 5 {
+        return false;
+    }
+    let quote = quote.to_lowercase();
+    let source = words(&quote);
+    let known: HashSet<_> = source.iter().copied().collect();
+    let Some(start) = draft.iter().position(|w| !known.contains(w)) else {
+        return false;
+    };
+    let added = draft[start..]
+        .iter()
+        .take_while(|w| !known.contains(**w))
+        .count();
+    if start < 2 || added > 3 || draft.len() - start - added < 2 {
+        return false;
+    }
+    draft.drain(start..start + added);
+    source.windows(draft.len()).any(|window| window == draft)
+}
+
 // A negation in an unrelated sentence cannot justify "No". The reviewer checks meaning.
 pub(crate) fn negative_evidence(question: &str, quote: &str) -> bool {
     const SIGNALS: &[&str] = &[
@@ -825,6 +855,9 @@ impl Proposal {
                 let Some(e) = id.checked_sub(1).and_then(|i| all.get(i)) else {
                     return false;
                 };
+                if ids.len() == 1 && unsupported_insertion(claim, e.text) {
+                    return false;
+                }
                 if study && let Some(section) = &e.row.section {
                     let section = section.to_lowercase();
                     if prior(&section) || section.contains("background") {
@@ -1038,6 +1071,26 @@ fn calculate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_copy_must_not_insert_new_properties() {
+        let source = "Participants completed online questionnaires.";
+        let draft = "Participants completed anonymous online questionnaires.";
+        assert!(unsupported_insertion(draft, source));
+        assert!(unsupported_insertion(
+            "Họ điền phiếu ẩn danh trực tuyến.",
+            "Họ điền phiếu trực tuyến."
+        ));
+        assert!(!unsupported_insertion(draft, draft));
+        assert!(!unsupported_insertion(
+            "Participants completed the online questionnaires.",
+            source
+        ));
+        assert!(!unsupported_insertion(
+            "Participants filled in a survey online.",
+            source
+        ));
+    }
     use domain::ids::{PaperId, PassageId};
 
     #[test]
