@@ -1,0 +1,2 @@
+# Decision
+In 676e1ee, a correct S1 was enough for prose about soil moisture to pass against a wind equipment passage. The marker parser and current_citation correctly protected source identity. The support check belongs after filtering draft claims. Reuse the structured support call already used for agent synthesis. Word overlap alone cannot distinguish a reversed relation or allow translations reliably. Keep structural checks and verify the candidate as a whole. Test unsupported answers, absent verdicts and reviewer input independently.
