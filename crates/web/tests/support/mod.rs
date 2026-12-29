@@ -5,6 +5,18 @@
 // Each integration test crate uses a different subset of these helpers.
 #![allow(dead_code)]
 
+pub fn review(claims: &[(&str, &str)]) -> serde_json::Value {
+    let checks: Vec<_> = claims
+        .iter()
+        .map(|(claim, quote)| {
+            serde_json::json!({
+                "marker":"S1","claim":claim,"quote":quote,"supported":true
+            })
+        })
+        .collect();
+    serde_json::json!({"supported":true,"claims":checks})
+}
+
 use std::{
     error::Error,
     fs,

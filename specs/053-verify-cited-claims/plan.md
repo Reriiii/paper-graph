@@ -10,7 +10,7 @@ Rust 2024 workspace. Reuse AskService, AnswerSources, the existing support respo
 Before design and after design, I and V pass with existing Rust modules. II requires both support and current citations. III keeps user data out of instructions and restricts evidence to the authorized prompt. IV requires failing offline regression tests, positive controls and the full quality gate.
 
 ## Project structure
-- crates/notebook/src/ask.rs and agent.rs handle draft acceptance and support decisions.
+- crates/notebook/src/ask.rs and ask/review.rs handle draft acceptance and typed support decisions. Reuse the existing agent negative-evidence check. Keep the agent's separate decision schema unchanged.
 - crates/notebook/tests and crates/web/tests cover scope, recovery, model selection, stream and persistence.
 - docs/configuration.md records provider calls. See research.md, data-model.md, contracts/review.md and quickstart.md.
 

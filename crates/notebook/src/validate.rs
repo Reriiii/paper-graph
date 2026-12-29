@@ -561,7 +561,7 @@ impl AnswerSources<'_> {
         Ok(removed)
     }
 
-    fn resolve(&self, id: &str) -> Option<&search::hybrid::RetrievedPassage> {
+    pub(crate) fn resolve(&self, id: &str) -> Option<&search::hybrid::RetrievedPassage> {
         let digits = id.strip_prefix('S')?;
         if digits.starts_with('0') {
             return None;
@@ -782,6 +782,20 @@ pub(crate) fn complete_quotation<'a>(source: &'a str, quote: &str) -> Option<&'a
         }
     }
     None
+}
+
+pub(crate) fn cited_statements(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().flat_map(chat_claims).flat_map(|sentence| {
+        let end = trailing_citations(sentence).unwrap_or(sentence.len());
+        sentence
+            .split('[')
+            .skip(1)
+            .filter_map(|part| part.split_once(']'))
+            .map(|(group, _)| group.split(',').map(str::trim))
+            .filter(|markers| markers.clone().all(is_numeric_marker))
+            .flatten()
+            .map(move |marker| (&sentence[..end], marker))
+    })
 }
 
 fn is_numeric_marker(id: &str) -> bool {

@@ -662,7 +662,7 @@ pub(super) struct Proposal {
 }
 
 // A negation in an unrelated sentence cannot justify "No". The reviewer checks meaning.
-fn negative_evidence(question: &str, quote: &str) -> bool {
+pub(crate) fn negative_evidence(question: &str, quote: &str) -> bool {
     const SIGNALS: &[&str] = &[
         "no", "not", "never", "without", "neither", "none", "cannot", "instead", "only", "except",
         "excluded", "manually", "không", "chưa", "chỉ",

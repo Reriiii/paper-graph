@@ -69,8 +69,8 @@ async fn analysis_shortcuts_open_controls_without_generating() -> TestResult {
 
 #[tokio::test]
 async fn generate_save_reopen_and_manage_notes_in_topic() -> TestResult {
-    let model=StubLanguageModel::new().with_stream(["Problem: Text [S1].\n\nMethod: Attention [S1].\n\nData: Documents [S1].\n\nFindings: Improved accuracy [S1].\n\nLimitations: Short inputs [S1]."])
-        .with_stream(["Themes: Attention [S1].\n\nGroups of papers: Text [S1].\n\nOpen questions: Longer inputs [S1]."])
+    let model=StubLanguageModel::new().with_stream(["Problem: Text [S1].\n\nMethod: Attention [S1].\n\nData: Documents [S1].\n\nFindings: Improved accuracy [S1].\n\nLimitations: Short inputs [S1]."]).with_json(support::review(&[("Text","text"),("Attention","Attention"),("Documents","documents"),("Improved accuracy","improved text accuracy"),("Short inputs","short inputs")]))
+        .with_stream(["Themes: Attention [S1].\n\nGroups of papers: Text [S1].\n\nOpen questions: Longer inputs [S1]."]).with_json(support::review(&[("Attention","Attention"),("Text","text"),("Longer inputs","short inputs")]))
         .with_json(json!({"rows":[{"paper_id":1,"cells":{"Method":{"text":"Attention","sources":["S1"]},"Evaluation conditions":{"text":"Short document inputs","sources":["S1"]}}},{"paper_id":2,"cells":{"Method":"NOT_REPORTED","Evaluation conditions":"NOT_REPORTED"}}]}))
         .with_error(ModelError::Timeout);
     let app = TestApp::builder().stub_model(model).build()?;

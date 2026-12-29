@@ -1,4 +1,5 @@
 //! Offline structured analyses and durable note citations.
+mod support;
 use std::{error::Error, sync::Arc};
 
 use domain::{
@@ -80,7 +81,15 @@ async fn setup(model: Arc<StubLanguageModel>) -> TestResult<(AskService, TopicId
 
 #[tokio::test]
 async fn summary_has_five_cited_sections_and_note_outlives_conversation_and_paper() -> TestResult {
-    let model = Arc::new(StubLanguageModel::new().with_stream([SUMMARY]));
+    let model = Arc::new(StubLanguageModel::new().with_stream([SUMMARY]).with_json(
+        support::review([
+            (1, "Recover tokens", "tokens"),
+            (1, "Bidirectional Transformer", "bidirectional Transformer"),
+            (1, "Text", "text"),
+            (1, "Context on both sides", "words"),
+            (1, "Some inputs are corrupted", "corrupted"),
+        ]),
+    ));
     let (service, topic, ids) = setup(model.clone()).await?;
     let (tx, mut rx) = mpsc::channel(16);
     service.summarize_paper(topic, ids[0], &tx).await?;
@@ -143,6 +152,39 @@ async fn summary_has_five_cited_sections_and_note_outlives_conversation_and_pape
 }
 
 #[tokio::test]
+async fn review_can_reject_well_formed_sections_with_real_markers() -> TestResult {
+    let draft = SUMMARY.replace("Bidirectional Transformer", "Weather sensors");
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_stream([draft])
+            .with_json(json!({"supported":false,"claims":[]})),
+    );
+    let (service, topic, ids) = setup(model.clone()).await?;
+    let (tx, mut rx) = mpsc::channel(16);
+    service.summarize_paper(topic, ids[0], &tx).await?;
+    drop(tx);
+    let mut completed = false;
+    while let Some(event) = rx.recv().await {
+        match event {
+            AnswerEvent::Delta { text } => assert!(!text.contains("Weather sensors")),
+            AnswerEvent::Completed {
+                outcome, citations, ..
+            } => {
+                assert_eq!(outcome, Outcome::NotFound);
+                assert!(citations.is_empty());
+                completed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(completed);
+    let calls = model.requests();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].request.context.operation, UsageOperation::Analysis);
+    Ok(())
+}
+
+#[tokio::test]
 async fn rejects_incomplete_and_ungrounded_sections() -> TestResult {
     for bad in [
         SUMMARY.replace("Findings:", "Other:"),
@@ -164,7 +206,13 @@ async fn rejects_incomplete_and_ungrounded_sections() -> TestResult {
 #[tokio::test]
 async fn overview_streams_only_the_validated_text() -> TestResult {
     let draft = "Themes: Encoders [S1] [S98].\n\nGroups of papers: Models [S2].\n\nOpen questions: Future work [S1].";
-    let model = StubLanguageModel::new().with_stream(["Themes: ", &draft[8..]]);
+    let model = StubLanguageModel::new()
+        .with_stream(["Themes: ", &draft[8..]])
+        .with_json(support::review([
+            (1, "Encoders", "encoder"),
+            (2, "Models", "method"),
+            (1, "Future work", "encoder"),
+        ]));
     let (service, topic, _) = setup(Arc::new(model)).await?;
     let (tx, mut rx) = mpsc::channel(16);
     service.topic_overview(topic, &tx).await?;

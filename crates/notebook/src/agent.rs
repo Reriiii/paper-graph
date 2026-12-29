@@ -2,6 +2,7 @@
 mod comparison;
 pub(crate) use comparison::maximum_difference;
 mod evidence;
+pub(crate) use evidence::negative_evidence;
 mod panels;
 mod table;
 

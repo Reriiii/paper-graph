@@ -39,6 +39,8 @@ use store::{
 use time::OffsetDateTime;
 use tokio::sync::mpsc::Sender;
 
+mod review;
+
 /// Per-request providers and settings, shared by analysis and Q&A.
 #[derive(Clone)]
 pub struct AskService {
@@ -1896,6 +1898,7 @@ impl AskService {
         output: &mut TurnOutput<'_>,
     ) -> Result<(ValidatedAnswer, bool, Vec<usize>), AppError> {
         output.step(AnswerStage::Reading);
+        let context = request.context.clone();
         let mut stream = self.model.stream_text(request);
         let mut text = String::new();
         while let Some(event) = stream.next().await {
@@ -1909,6 +1912,7 @@ impl AskService {
                     text.push_str(&delta);
                 }
                 TextEvent::Completed(_) if !text.trim().is_empty() => {
+                    drop(stream);
                     output.step(AnswerStage::Reviewing);
                     let (mut answer, missing) = if checks.purpose.is_none() {
                         sources.validate_chat(
@@ -1941,6 +1945,13 @@ impl AskService {
                                 _ => {}
                             }
                         }
+                    }
+                    if answer.outcome == Outcome::Answered
+                        && !self
+                            .supports_draft(context, checks.question, sources, &answer)
+                            .await?
+                    {
+                        answer = ValidatedAnswer::not_found();
                     }
                     let retry = is_model_refusal(&text);
                     if output.trace.is_some() {

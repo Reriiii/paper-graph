@@ -34,6 +34,10 @@ The `provider` key in `[models]` selects `"nvidia"`, `"llama_cpp"`, or `"openai"
 
 ### Choosing a model in Chat
 
+For ordinary OpenAI and llama.cpp chat, paper summaries and topic overviews, each generated draft that passes citation checks needs one extra review call to the same model. This can increase latency and billed usage. The review receives the question, cleaned draft and only the passages it cites. The server checks the returned statements, marker order and literal quotes. A rejection withholds the draft. A failed review reports an error. If an optional follow-up fails, an already reviewed partial answer can remain.
+
+Direct source lookups and the dedicated NVIDIA chat workflow keep their existing checks. Earlier answers are unchanged. Verify important claims in the original passages. The model can misread even an exact quote.
+
 Use the model menu below the message field before sending. Chat remembers your choice in the current topic and browser tab. You can change it for a follow-up. NVIDIA offers Nemotron 3.5 Super and Nemotron 3 Ultra for both reading and review. OpenAI offers the workspace default and the supported Chat models. A local workspace shows its configured model. Changing the choice leaves the workspace defaults and retrieval providers intact.
 
 While a reply is in progress, expand or collapse the current step to follow the work. Open **Activity** above a saved answer to see the selected model, time from the beginning of the turn to each step, total time and outcome. Steps depend on the provider and the work performed. The activity record excludes prompts, private reasoning, source text and drafts. Earlier messages remain readable without an activity record.

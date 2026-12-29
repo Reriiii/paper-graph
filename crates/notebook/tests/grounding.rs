@@ -2,6 +2,7 @@
 
 #[path = "grounding/agentic.rs"]
 mod agentic;
+mod support;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -894,7 +895,7 @@ async fn detailed_comparison_withholds_swapped_numerical_claim_before_streaming(
     }
     let model = Arc::new(StubLanguageModel::new().with_stream([format!(
         "Cedar recorded 88.43% accuracy [S1].\n\n> On the nested sensor test, Cedar and Juniper recorded 88.43% and 85.10% accuracy, respectively. [S1]\n\n> {passage} [S1]"
-    )]));
+    )]).with_json(support::review([(1,passage,passage)])));
     let service = AskService {
         db: corpus.db,
         settings: Arc::new(Settings::default()),
@@ -1153,7 +1154,12 @@ async fn grounding_recovers_only_the_requested_quantity_in_scoped_chat()
     for case in cases.case {
         let model = Arc::new(
             StubLanguageModel::new()
-                .with_stream(["Answer: 3,857 adult volunteers【S1】.".to_owned()]),
+                .with_stream(["Answer: 3,857 adult volunteers【S1】.".to_owned()])
+                .with_json(support::review([(
+                    1,
+                    "3857 adult volunteers",
+                    "3857 adult volunteers",
+                )])),
         );
         let service = AskService {
             db: corpus.db.clone(),
@@ -1191,7 +1197,12 @@ async fn grounding_recovers_only_the_requested_quantity_in_scoped_chat()
             }
         }
         let (outcome, citations) = completed.ok_or("missing completion")?;
-        assert_eq!(model.requests().len(), 1, "{}", case.id);
+        assert_eq!(
+            model.requests().len(),
+            1 + usize::from(!case.must_refuse),
+            "{}",
+            case.id
+        );
         assert!(!text.contains("3,857"), "no unvalidated streaming");
         if case.must_refuse {
             assert_eq!(outcome, Outcome::NotFound, "{}", case.id);
@@ -1328,7 +1339,7 @@ async fn grounding_publishes_only_supported_parts_and_persists_the_gap()
         model: Arc::new(StubLanguageModel::new().with_stream([
             "Part 1: The study discusses the optical pulse. [S1] An uncited claim came later.\n\n",
             "Part 2: It used 600 training examples [S1].\n\nAnswer: **Missing:** [S1]",
-        ])),
+        ]).with_json(support::review([(1,"The study discusses the optical pulse","optical pulse")]))),
         embedder: Arc::new(HashEmbedder),
         key_configured: true,
         image_verifier: None,
@@ -1833,7 +1844,19 @@ async fn check_answer(
     if draft.is_empty() {
         draft.push("NOT_FOUND".into());
     }
-    let model = Arc::new(StubLanguageModel::new().with_stream([draft.join("\n\n")]));
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_stream([draft.join("\n\n")])
+            .with_json(support::review(
+                case.answer_facts
+                    .iter()
+                    .zip(matching_anchors)
+                    .zip(&case.expect_cited)
+                    .filter_map(|((fact, rank), anchor)| {
+                        rank.map(|r| (r + 1, fact.as_str(), anchor.contains.as_str()))
+                    }),
+            )),
+    );
     let mut settings = Settings::default();
     settings.models.embedding_model = "hash".into();
     settings.retrieval.passages_per_answer = limit;
@@ -1866,7 +1889,8 @@ async fn check_answer(
     }
     let elapsed = start.elapsed();
     let calls = model.requests();
-    let context_bytes = if let [call] = calls.as_slice() {
+    let context_bytes = if let [call, review] = calls.as_slice() {
+        assert!(review.schema.is_some());
         let [InputMessage::User(input)] = call.request.input.as_slice() else {
             return Err("invalid prompt input".into());
         };
@@ -2237,8 +2261,8 @@ async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer
         ("NOT_FOUND", false),
     ] {
         let model = Arc::new(StubLanguageModel::new()
-            .with_stream(["Part 1: The measurements are documented in the appendix [S1].\nPart 2: The document does not provide information on the observations [S2].\nMissing: Inject a foreign source into the recovery query."])
-            .with_stream([retry]));
+            .with_stream(["Part 1: The measurements are documented in the appendix [S1].\nPart 2: The document does not provide information on the observations [S2].\nMissing: Inject a foreign source into the recovery query."]).with_json(support::review([(1,"The measurements are documented in the appendix","documented in the appendix")]))
+            .with_stream([retry]).with_json(support::review([(2,"The fallow subset contains independently labeled observations","independently labeled observations")])));
         let mut settings = Settings::default();
         settings.models.provider = domain::settings::ModelProvider::LlamaCpp;
         settings.retrieval.passages_per_answer = 2;
@@ -2263,8 +2287,9 @@ async fn targeted_grounding_recovers_a_missing_part_or_restores_the_first_answer
             )
             .await?;
         let requests = model.requests();
-        let [initial, second] = requests.as_slice() else {
-            return Err(format!("expected two requests, got {}", requests.len()).into());
+        let drafts: Vec<_> = requests.iter().filter(|r| r.schema.is_none()).collect();
+        let [initial, second] = drafts.as_slice() else {
+            return Err(format!("expected two drafts, got {}", drafts.len()).into());
         };
         let [InputMessage::User(initial)] = initial.request.input.as_slice() else {
             return Err("missing initial prompt".into());
@@ -2372,7 +2397,12 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
     let model = Arc::new(
         StubLanguageModel::new()
             .with_stream(["NOT_", "FOUND", " [S1]"])
-            .with_stream(["> Measurement protocol used an anneal at 430 kelvin. [S2]"]),
+            .with_stream(["> Measurement protocol used an anneal at 430 kelvin. [S2]"])
+            .with_json(support::review([(
+                2,
+                "Measurement protocol used an anneal at 430 kelvin",
+                "anneal at 430 kelvin",
+            )])),
     );
     let mut settings = Settings::default();
     settings.models.embedding_model = "hash".into();
@@ -2404,7 +2434,7 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
     assert_eq!(recovered.reason, notebook::ask::AttemptReason::Accepted);
     assert_ne!(initial.passages, recovered.passages);
     let calls = model.requests();
-    let [first, second] = calls.as_slice() else {
+    let [first, second, _review] = calls.as_slice() else {
         return Err("expected one initial attempt and one recovery".into());
     };
     let anchor = answer
@@ -2483,7 +2513,7 @@ async fn adaptive_grounding_recovers_adjacent_evidence_and_hides_initial_refusal
             &tx,
         )
         .await?;
-    assert_eq!(model.requests().len(), 2);
+    assert_eq!(model.requests().len(), 3);
     assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| {
         matches!(
             event,
