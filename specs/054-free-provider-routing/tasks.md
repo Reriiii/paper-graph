@@ -12,5 +12,8 @@
 - [X] T007 [US3] Enforce and test local quota windows in crates/llm and respect HTTP throttling.
 - [X] T008 [US3] Compare reviewers on synthetic cases, document setup and limits, enable the local configuration and run cargo xtask check.
 - [X] T009 [US2] Reproduce and block unsupported insertions in near-verbatim drafts in crates/notebook/src/agent/evidence.rs and verify before reviewer dispatch.
+## US3 follow-up
+- [X] T010 [US3] Exercise NVIDIA-only dev evaluation in agentic_eval, verify the 200-question command offline and document restarting from the next offset.
+
 ## Dependencies
 Foundation first. Server restrictions precede enabling providers. Verify the complete flow last.

@@ -8,7 +8,7 @@ use domain::{
     dto::{AnswerEvent, CitationView},
     enums::{MetadataSource, PaperStatus},
     ids::{PaperId, TopicId},
-    settings::{BGE_M3, ModelProvider, NvidiaModel, Settings},
+    settings::{BGE_M3, ModelProvider, NVIDIA_EMBED, NVIDIA_RERANK, NvidiaModel, Settings},
     values::TopicName,
 };
 use ingest::{
@@ -35,7 +35,11 @@ use store::{
 use tokio::sync::mpsc;
 
 const DEV: &str = "2ae7ee62a65b1c4225791c70de80c2aad4e8998cf1fd4f09a53103db4f21af93";
-const USAGE: &str = "agentic_eval --chat --limit 1..50 [--offset 0] [--timeout 140] [--visuals | --replay FILE.jsonl]";
+const USAGE: &str = "agentic_eval --chat [--offset 0] [--timeout 140] (--free-nvidia --limit 1..200 | --limit 1..50 [--visuals | --replay FILE.jsonl])";
+
+fn chat_limit(free_nvidia: bool) -> usize {
+    if free_nvidia { 200 } else { 50 }
+}
 
 struct Options {
     limit: usize,
@@ -43,6 +47,7 @@ struct Options {
     timeout: u64,
     replay: Option<PathBuf>,
     visuals: bool,
+    free_nvidia: bool,
 }
 
 impl Options {
@@ -53,8 +58,13 @@ impl Options {
             timeout: 140,
             replay: None,
             visuals: false,
+            free_nvidia: false,
         };
         while let Some(flag) = args.next() {
+            if flag == "--free-nvidia" {
+                o.free_nvidia = true;
+                continue;
+            }
             if flag == "--visuals" {
                 o.visuals = true;
                 continue;
@@ -69,7 +79,8 @@ impl Options {
             }
         }
         if (o.visuals && o.replay.is_some())
-            || !(1..=50).contains(&o.limit)
+            || (o.free_nvidia && (o.visuals || o.replay.is_some()))
+            || !(1..=chat_limit(o.free_nvidia)).contains(&o.limit)
             || !(1..=300).contains(&o.timeout)
         {
             return Err(USAGE.into());
@@ -194,6 +205,7 @@ fn key(name: &str) -> Result<String, RunError> {
 async fn service(
     model: Arc<dyn super::LanguageModel>,
     embedder: Arc<dyn super::Embedder>,
+    free_nvidia: bool,
 ) -> Result<(AskService, TopicId), RunError> {
     let db = Db::open_in_memory()?;
     let topic = TopicRepo::new(db.clone())
@@ -202,7 +214,8 @@ async fn service(
     let mut settings = Settings::default();
     settings.models.provider = ModelProvider::Nvidia;
     settings.models.nvidia_model = NvidiaModel::Super;
-    settings.models.bge_cohere = true;
+    settings.models.free_only = free_nvidia;
+    settings.models.bge_cohere = !free_nvidia;
     settings.retrieval.passages_per_answer = 10;
     Ok((
         AskService {
@@ -243,7 +256,12 @@ async fn index(
         &passages,
         paper,
         &EmbedConfig {
-            model: BGE_M3.into(),
+            model: service
+                .settings
+                .models
+                .local_vector_model()
+                .ok_or("missing embedding model")?
+                .into(),
         },
     )
     .await?;
@@ -470,13 +488,17 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     let live = if replay.is_some() {
         None
     } else {
-        Some(
-            service(
-                Arc::new(Nvidia::new(Some(&key("NVIDIA_API_KEY")?))?),
-                Arc::new(BgeCohere::new(Some(&key("COHERE_API_KEY")?))?),
-            )
-            .await?,
-        )
+        let mut client = Nvidia::new(Some(&key("NVIDIA_API_KEY")?))?;
+        if o.free_nvidia {
+            client.enable_free_only();
+        }
+        let client = Arc::new(client);
+        let embedder: Arc<dyn super::Embedder> = if o.free_nvidia {
+            client.clone()
+        } else {
+            Arc::new(BgeCohere::new(Some(&key("COHERE_API_KEY")?))?)
+        };
+        Some(service(client, embedder, o.free_nvidia).await?)
     };
     let stamp = time::OffsetDateTime::now_utc().unix_timestamp_nanos();
     let dir = corpus.parent().ok_or("bad corpus path")?.join("runs");
@@ -492,8 +514,13 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     let mut predictions = fs::File::create(dir.join("predictions.jsonl"))?;
     let arm = if live.is_some() { "chat" } else { "replay" };
     let run = json!({"arm":arm,"dataset":DEV,"split":"dev","executable":identity::fingerprint(&std::env::current_exe()?)?});
+    let (embedding, rerank) = if o.free_nvidia {
+        (NVIDIA_EMBED, NVIDIA_RERANK)
+    } else {
+        (BGE_M3, "Cohere")
+    };
     let manifest = json!({"run":run,"offset":o.offset,"limit":o.limit,"timeout_s":o.timeout,
-        "visuals":o.visuals,"images":image_count,"schema":2,"projection":"trimmed","reader":"Nemotron Super","embedding":BGE_M3,"rerank":"Cohere","passages":10,
+        "visuals":o.visuals,"images":image_count,"schema":2,"projection":"trimmed","reader":"Nemotron Super","embedding":embedding,"rerank":rerank,"free_nvidia":o.free_nvidia,"passages":10,
         "questions":cases.iter().map(|(paper,n)|json!({"paper":paper,"question_id":docs[*paper]["qas"][*n]["question_id"]})).collect::<Vec<_>>()});
     fs::write(dir.join("run.json"), serde_json::to_vec_pretty(&manifest)?)?;
     eprintln!(
@@ -748,12 +775,17 @@ mod tests {
             "--limit 0",
             "--limit 2 --replay input --visuals",
             "--limit 51",
+            "--free-nvidia --limit 201",
+            "--free-nvidia --limit 1 --visuals",
+            "--free-nvidia --limit 1 --replay file",
             "--limit 2 --timeout 0",
             "--limit 2 --timeout 301",
             "--limit 1 --offset -2",
         ] {
             assert!(parse(args).is_err());
         }
+        let free = parse("--free-nvidia --limit 200 --offset 600 --timeout 180")?;
+        assert_eq!((free.limit, free.offset, free.timeout), (200, 600, 180));
         let options = parse("--limit 2 --offset 190")?;
         assert_eq!(
             (options.limit, options.offset, options.timeout),
@@ -781,11 +813,32 @@ mod tests {
 
     #[tokio::test]
     async fn grounded_chat_replays_same_evidence() -> Result<(), RunError> {
+        for free in [false, true] {
+            exercise_chat(free).await?;
+        }
+        Ok(())
+    }
+
+    async fn exercise_chat(free: bool) -> Result<(), RunError> {
         let model = StubLanguageModel::new()
             .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
             .with_json(json!({"verdict":"publish","gap":""}))
             .with_json(json!({"action":"abstain","value":"","ids":[]}));
-        let (svc, topic) = service(Arc::new(model), Arc::new(HashEmbedder)).await?;
+        let (svc, topic) = service(Arc::new(model), Arc::new(HashEmbedder), free).await?;
+        let policy = svc.settings.chat_retrieval().ok_or("no chat policy")?;
+        assert_eq!(svc.settings.models.free_only, free);
+        assert_eq!(
+            policy.embedding.id(),
+            if free { NVIDIA_EMBED } else { BGE_M3 }
+        );
+        assert_eq!(
+            policy.reranker.id(),
+            Some(if free {
+                NVIDIA_RERANK
+            } else {
+                domain::settings::COHERE_RERANK
+            })
+        );
         let text = "Cedar was trained using annotated samples in Hà Nội.";
         let (doc, paras) = document(format!("  {text} "), vec![], &[])?;
         let id = index(&svc, topic, "Test", &doc).await?;

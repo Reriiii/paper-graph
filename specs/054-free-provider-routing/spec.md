@@ -17,6 +17,7 @@ Stale paid model selection, invalid settings, missing key, billed plan with the 
 - FR3 Retain citation checks, allow separate reader and reviewer choices, bound short-window and daily quota consumption and preserve errors.
 - FR4 Provide a reproducible offline comparison and optional zero-budget live testing using synthetic data only.
 - FR5 Withhold a near-verbatim single-source claim that inserts an unsupported detail into the quoted wording, even if a reviewer would approve. Preserve ordinary paraphrases and report pre-review rejections separately.
+- FR6 Allow the operator to run the existing QASPER chat diagnostic unattended on up to 200 public dev questions using NVIDIA alone. Reuse case-by-case progress, saved results and timeouts. Never start a network benchmark during setup or access private sources.
 
 ## Success criteria
 No blocked route reaches a transport in regression tests. Test role selection, quota boundaries, invalid responses, supported and unsupported citations. Report observed calls separately from simulated tests and explain remaining risk.

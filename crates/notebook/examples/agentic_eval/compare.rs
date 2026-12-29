@@ -36,7 +36,7 @@ impl Run {
         if manifest["run"]["dataset"] != DEV
             || manifest["run"]["split"] != "dev"
             || manifest["run"]["arm"] != "chat"
-            || !(1..=50).contains(&plan.len())
+            || !(1..=super::chat_limit(manifest["free_nvidia"] == true)).contains(&plan.len())
             || manifest["limit"] != plan.len()
             || !manifest["timeout_s"].is_u64()
         {
@@ -135,6 +135,9 @@ fn report(a: &Run, b: &Run) -> Result<Value, RunError> {
     if a.rows.keys().ne(b.rows.keys()) || a.manifest["timeout_s"] != b.manifest["timeout_s"] {
         return Err("different question IDs or deadlines".into());
     }
+    if (a.manifest["free_nvidia"] == true) != (b.manifest["free_nvidia"] == true) {
+        return Err("different retrieval providers".into());
+    }
     let mut full = Totals::default();
     let mut paired = Totals::default();
     let mut changes = Vec::new();
@@ -206,13 +209,15 @@ mod tests {
         let old = parse(&first, &second)?;
         first["predicted_evidence"] = json!(["Cedar won."]);
         second["outcome"] = json!("timeout");
-        let new = parse(&second, &first)?;
+        let mut new = parse(&second, &first)?;
         let r = report(&old, &new)?;
         assert_eq!(r["completed_pairs"]["n"], 1);
         assert_eq!(r["completed_pairs"]["evidence_f1"]["delta"], 0.);
         assert_eq!(r["full_slice"]["raw_evidence_f1"]["control"], 0.);
         assert_eq!(r["full_slice"]["answer_f1"]["delta"], -50.);
         assert_eq!(r["full_slice"]["evidence_f1"]["delta"], -50.);
+        new.manifest["free_nvidia"] = json!(true);
+        assert!(report(&old, &new).is_err());
         second["question"] = json!("Other?");
         assert!(report(&old, &parse(&second, &first)?).is_err());
         second["question_id"] = json!("3");
