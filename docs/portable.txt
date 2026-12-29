@@ -13,6 +13,11 @@ Restart and choose Check saved models in Settings. Indexing can send text
 from existing PDFs at startup. Auto can send queries and evidence to other
 configured providers. Never share your .env file or a folder containing it.
 
+To restrict hosted inference, set free_only = true under [models] in
+paper-graph.toml with provider = "nvidia" and bge_cohere = false. Restart
+the server. Check that your accounts have no paid billing first. Auto stays
+on NVIDIA. A different reviewer receives the question and evidence.
+
 The data folder is separate. Back it up before upgrading. To use a fresh
 workspace, run .\paper-graph.exe --data-dir .\my-workspace in PowerShell.
 Optional OCR model files are separate downloads.
