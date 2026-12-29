@@ -1,0 +1,9 @@
+# Plan · Free provider routing
+## Technical context
+Rust workspace, existing typed chat interface and metering. No dependency or storage migration. A server-owned models.free_only flag is an operator assertion that configured Groq, Google and NVIDIA accounts have no paid billing. The application cannot inspect account billing. Keep the default for existing installations unchanged. Turn it on for this user's active configuration.
+## Architecture
+Domain owns model IDs and allowlist. Apply policy to metered calls and exclude direct alternate vision paths at startup. In free mode use NVIDIA-only automatic discovery and explicit selection for other hosted services. Filter menu and reject stale selections server-side. Keep paid OpenRouter outside free mode. Configure fixed Gemini and GLM routes in the hosted client. Limit free chat requests in process and preserve upstream throttling. Reuse the existing independent reading protocol before cross-model review. Compare with synthetic questions through the same typed reviewer.
+## Constitution check
+I and V use existing Rust crates. II retains proof validation. III isolates untrusted content and disallows provider redirects. IV adds local regressions, scripted cross-model tests and optional network comparisons. Rechecked after design. No exceptions.
+## Deliverables
+crates/domain, crates/llm, crates/web, crates/notebook, docs/configuration.md, .env.example, synthetic observations and report in this feature directory.
