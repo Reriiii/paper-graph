@@ -41,7 +41,7 @@ fn title(word: &str) -> bool {
         })
 }
 
-fn contains_phrase(text: &str, phrase: &str) -> bool {
+pub(crate) fn contains_phrase(text: &str, phrase: &str) -> bool {
     !phrase.is_empty()
         && text.match_indices(phrase).any(|(start, _)| {
             let (before, rest) = text.split_at(start);

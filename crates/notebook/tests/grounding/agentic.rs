@@ -87,6 +87,199 @@ async fn interactive(
     Err("missing completion".into())
 }
 
+const MULTIPART_SOURCE: &str =
+    include_str!("../../../../fixtures/grounding/agentic/sources/multipart.md");
+const MULTIPART_QUESTION: &str = "Which sensor did the optical team use? Where did the pilot run?";
+
+#[tokio::test]
+async fn multipart_surfaces_methods_beyond_repeated_summaries() -> Result<(), Box<dyn Error>> {
+    let intro = format!(
+        "Models for audio and video are discussed here. {}. ",
+        "context ".repeat(26)
+    );
+    let source = format!(
+        "{}For audio we use the Cedar model.\n\nFor video we experimented with the Birch model.",
+        intro.repeat(36)
+    );
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"abstain","value":"","ids":[]}))
+            .with_json(json!({"action":"abstain","value":"","ids":[]})),
+    );
+    interactive(
+        model.clone(),
+        &source,
+        "What models are used for audio and what for video?",
+    )
+    .await?;
+    let calls = model.requests();
+    let [llm::traits::InputMessage::User(body)] = calls[0].request.input.as_slice() else {
+        return Err("missing first read".into());
+    };
+    let data: serde_json::Value = serde_json::from_str(body)?;
+    let items = data["evidence"].as_array().ok_or("missing evidence")?;
+    assert!(items.len() <= 32);
+    for name in ["Cedar", "Birch"] {
+        assert!(
+            items
+                .iter()
+                .any(|e| e["quote"].as_str().is_some_and(|s| s.contains(name))),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_repairs_a_partial_answer_before_review() -> Result<(), Box<dyn Error>> {
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
+            .with_json(json!({"action":"answer","value":"Cedar [S1]\nOslo [S1]","ids":[1]}))
+            .with_json(json!({"verdict":"publish","gap":"","part_claims":[1,2]})),
+    );
+    let (outcome, proof) = interactive(model.clone(), MULTIPART_SOURCE, MULTIPART_QUESTION).await?;
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(proof.len(), 1);
+    assert!(proof[0].quote.contains("Oslo"));
+    let calls = model.requests();
+    assert_eq!(calls.len(), 3);
+    for call in calls {
+        let [llm::traits::InputMessage::User(body)] = call.request.input.as_slice() else {
+            return Err("missing packet".into());
+        };
+        let packet: serde_json::Value = serde_json::from_str(body)?;
+        assert_eq!(
+            packet["question_parts"],
+            json!([
+                "Which sensor did the optical team use",
+                "Where did the pilot run"
+            ])
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_never_publishes_a_repeated_partial_answer() -> Result<(), Box<dyn Error>> {
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"Cedar","ids":[1]}))
+            .with_json(json!({"action":"answer","value":"Cedar sensor","ids":[1]})),
+    );
+    let (outcome, proof) = interactive(model, MULTIPART_SOURCE, MULTIPART_QUESTION).await?;
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(proof.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_rejects_blanket_approval() -> Result<(), Box<dyn Error>> {
+    let model = Arc::new(StubLanguageModel::new()
+        .with_json(json!({"action":"answer","value":"Cedar [S1]\nThe optical team used Cedar [S1]","ids":[1]}))
+        .with_json(json!({"verdict":"publish","gap":""})));
+    let (outcome, proof) = interactive(model, MULTIPART_SOURCE, MULTIPART_QUESTION).await?;
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(proof.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_allows_details_in_the_claims_own_evidence() -> Result<(), Box<dyn Error>> {
+    let source =
+        "The optical team used Cedar with narrow band filters.\n\nThe pilot run was in Oslo.";
+    let model = Arc::new(StubLanguageModel::new()
+        .with_json(json!({"action":"answer","value":"Cedar (narrow band) [S1]\nOslo [S2]","ids":[1,2]}))
+        .with_json(json!({"verdict":"publish","gap":"","part_claims":[1,2]})));
+    let (outcome, proof) = interactive(model, source, MULTIPART_QUESTION).await?;
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(proof.len(), 2);
+    assert!(proof[0].quote.contains("narrow band"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_requires_local_support_for_borrowed_details() -> Result<(), Box<dyn Error>> {
+    let source = "The optical team used Cedar.\n\nThe pilot run was in Oslo. The control team used narrow band filters.";
+    for fixed in [true, false] {
+        let correction = if fixed {
+            "Cedar [S1]\nOslo [S2]"
+        } else {
+            "Cedar (narrow band filters) [S1]\nOslo [S2]"
+        };
+        let model = Arc::new(StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"Cedar (narrow band) [S1]\nOslo [S2]","ids":[1,2]}))
+            .with_json(json!({"action":"answer","value":correction,"ids":[1,2]}))
+            .with_json(json!({"verdict":"publish","gap":"","part_claims":[1,2]})));
+        let (outcome, proof) = interactive(model.clone(), source, MULTIPART_QUESTION).await?;
+        assert_eq!(outcome == Outcome::Answered, fixed);
+        assert_eq!(proof.len(), if fixed { 2 } else { 0 });
+        assert_eq!(model.requests().len(), if fixed { 3 } else { 2 });
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_rejects_duplicates_and_honors_a_veto() -> Result<(), Box<dyn Error>> {
+    for (answer, verdict) in [
+        ("Cedar [S1]\nCEDAR [S1]", "publish"),
+        ("Cedar [S1]\nOslo [S1]", "abstain"),
+    ] {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":answer,"ids":[1]}))
+                .with_json(json!({"verdict":verdict,"gap":"","part_claims":[1,2]})),
+        );
+        let (outcome, proof) = interactive(model, MULTIPART_SOURCE, MULTIPART_QUESTION).await?;
+        assert_eq!(outcome, Outcome::NotFound);
+        assert!(proof.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_binary_cannot_bypass_the_second_question() -> Result<(), Box<dyn Error>> {
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"Yes","ids":[1]}))
+            .with_json(json!({"action":"abstain","value":"","ids":[]})),
+    );
+    let (outcome, proof) = interactive(
+        model.clone(),
+        MULTIPART_SOURCE,
+        "Did the optical team use Cedar? Where did the pilot run?",
+    )
+    .await?;
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(proof.is_empty());
+    assert_eq!(model.requests().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn multipart_requires_distinct_reviewed_claims() -> Result<(), Box<dyn Error>> {
+    for map in [
+        json!([]),
+        json!([1]),
+        json!([1, 1]),
+        json!([0, 1]),
+        json!([1, 3]),
+        json!([1, 2, 1]),
+        json!([2, 1]),
+    ] {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Oslo [S1]\nCedar [S1]","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":"","part_claims":map})),
+        );
+        let (outcome, proof) = interactive(model, MULTIPART_SOURCE, MULTIPART_QUESTION).await?;
+        let approved = map == json!([2, 1]);
+        assert_eq!(outcome == Outcome::Answered, approved, "{map}");
+        assert_eq!(proof.len(), usize::from(approved));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn answer_coverage_prefers_detailed_lists_outside_the_first_window()
 -> Result<(), Box<dyn Error>> {

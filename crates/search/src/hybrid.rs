@@ -2,7 +2,7 @@
 
 mod adaptive;
 mod local;
-pub use adaptive::{missing_part_question, question_part_count};
+pub use adaptive::{missing_part_question, question_part_count, question_parts};
 
 use std::{
     cmp::Ordering,

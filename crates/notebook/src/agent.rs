@@ -75,6 +75,8 @@ struct Decision {
 struct Verdict {
     verdict: Review,
     gap: String,
+    #[serde(default)]
+    part_claims: Vec<usize>,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -291,20 +293,23 @@ const COMPARISONS: &str = "When explaining differences between papers, use the m
 enum Step {
     Read,
     FinalRead,
-    Review { search: bool },
+    Review { search: bool, multipart: bool },
 }
 
 fn schema(step: Step) -> JsonSchema {
-    let (name, properties, required) = if let Step::Review { search } = step {
+    let (name, properties, required) = if let Step::Review { search, multipart } = step {
         let mut verdicts = vec!["publish", "abstain", "revise"];
         if search {
             verdicts.push("search");
         }
-        (
-            "review",
-            json!({"verdict":{"type":"string","enum":verdicts},"gap":{"type":"string"}}),
-            json!(["verdict", "gap"]),
-        )
+        let mut properties =
+            json!({"verdict":{"type":"string","enum":verdicts},"gap":{"type":"string"}});
+        let mut required = vec!["verdict", "gap"];
+        if multipart {
+            properties["part_claims"] = json!({"type":"array","items":{"type":"integer"}});
+            required.push("part_claims");
+        }
+        ("review", properties, json!(required))
     } else {
         let actions = if matches!(step, Step::FinalRead) {
             json!(["calculate", "answer", "abstain"])
@@ -561,7 +566,13 @@ impl AskService {
             evidence::prefer_comparators(&all, &mut visible);
         }
         let list = single_paper && !provenance && coverage::requested(question);
-        let focused = single_paper && direct_fact(question) && !baseline && !list;
+        let parts = if single_paper && !provenance {
+            search::hybrid::question_parts(question)
+        } else {
+            Vec::new()
+        };
+        let multipart = !parts.is_empty();
+        let focused = single_paper && direct_fact(question) && !baseline && !list && !multipart;
         let mut searches = Vec::new();
         let mut stalled = 0;
         let mut reads = 0;
@@ -589,7 +600,15 @@ impl AskService {
                 visible =
                     evidence::first_window(&all, &visible, if direct { 12 } else { 32 }, question);
                 if list {
-                    coverage::prioritize(question, &all, &mut visible);
+                    coverage::prioritize(question, multipart, &all, &mut visible);
+                    visible = evidence::window(&all, &visible, 32);
+                }
+                if multipart && visible.len() < 32 {
+                    for part in &parts {
+                        let unseen = all.iter().filter(|e| !visible.iter().any(|v| v.id == e.id));
+                        let leads = evidence::matching_leads(part, unseen);
+                        visible.extend(leads);
+                    }
                     visible = evidence::window(&all, &visible, 32);
                 }
             } else if interactive {
@@ -610,6 +629,9 @@ impl AskService {
             };
             if interactive {
                 instructions.push_str(CONDITION);
+                if multipart {
+                    instructions.push_str("\nAnswer every entry in question_parts separately in order. In value use one line per part, ending each line with its own [S17] style citations. Include all cited IDs in ids. Name the subject on each line. Omit unsupported modifiers. If any part lacks support, search or abstain.");
+                }
                 if list {
                     instructions.push_str(coverage::CHECK);
                 }
@@ -626,9 +648,12 @@ impl AskService {
                 if visible.is_empty() {
                     return Ok(decline("empty_window"));
                 }
-                let data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),
+                let mut data = json!({"question":question,"partial_index":partial,"excerpt_count":all.len(),
                     "feedback":feedback,"recent_searches":searches,"unseen_count":all.iter().filter(|e| !seen.contains(&e.id) && !visible.iter().any(|v| v.id==e.id)).count(),
                     "evidence":visible.iter().map(|s|if interactive {s.typed_data()} else {s.data()}).collect::<Vec<_>>()});
+                if multipart {
+                    data["question_parts"] = json!(parts);
+                }
                 let req = request(topic, name, &instructions, &data);
                 if reader.fits_prompt(&req).await {
                     break (req, data);
@@ -828,6 +853,15 @@ impl AskService {
             }
             data["candidate"] = json!({"action":step.action,"result":proposal.claim,
                 "cited_ids":proposal.proof,"program":if step.action=="calculate"{step.value.as_str()}else{""}});
+            if multipart && proposal.claim_count() < parts.len() {
+                if last_read {
+                    return Ok(decline("incomplete_parts"));
+                }
+                progress("repair");
+                diagnostics::replay(|| json!({"repair":"incomplete_parts"}));
+                feedback = json!({"gap":"Answer every question part on a separate line with its own [S#] evidence markers or abstain."});
+                continue;
+            }
             if interactive && !proposal.prepare_review(question, &all, &mut data["candidate"]) {
                 progress("abstained");
                 return Ok(decline("unsupported_claim"));
@@ -851,18 +885,32 @@ impl AskService {
                     continue;
                 }
                 let mut leads = proposal.missing_names(question, &all);
+                let (reason, gap) = if multipart && let Some(lead) = proposal.misplaced_detail(&all)
+                {
+                    leads.retain(|e| e.id != lead.id);
+                    leads.insert(0, lead);
+                    (
+                        "misplaced_detail",
+                        "A parenthetical detail occurs elsewhere but not in its claim's cited excerpts. Remove the detail or cite direct support. Do not borrow another subject's property.",
+                    )
+                } else {
+                    (
+                        "missing_name",
+                        "Cite the evidence linking names to their labels as well as the fact. Remove unsupported details or abstain.",
+                    )
+                };
                 if !leads.is_empty() {
                     if last_read {
                         progress("abstained");
-                        return Ok(decline("missing_name"));
+                        return Ok(decline(reason));
                     }
-                    diagnostics::replay(|| json!({"repair":"missing_name"}));
+                    diagnostics::replay(|| json!({"repair":reason}));
                     progress("repair");
                     visible.retain(|e| !leads.iter().any(|lead| lead.id == e.id));
                     visible.sort_by_key(|e| !proposal.proof.contains(&e.id));
                     leads.extend(visible);
                     visible = leads;
-                    feedback = json!({"gap":"Cite the evidence linking names to their labels as well as the fact. Remove unsupported details or abstain."});
+                    feedback = json!({"gap":gap});
                     continue;
                 }
             }
@@ -870,6 +918,9 @@ impl AskService {
             progress("review");
             let search = interactive && !last_read;
             let mut audit = REVIEW.to_owned();
+            if multipart {
+                audit.push_str("\nFor each question_parts entry in order, put the 1-based index of its answering candidate.claims entry in part_claims. Use claim positions, never excerpt IDs. Each part needs a distinct claim fully supported by its own citations, including parenthetical details. If any is missing, return part_claims [] and revise or abstain.");
+            }
             if list {
                 audit.push_str(coverage::CHECK);
                 audit.push_str(" If a requested item or condition is missing, revise with the specific omission and excerpt ID, or abstain on the final read.");
@@ -970,10 +1021,13 @@ impl AskService {
                 }
                 self.check_budget().await?;
             }
-            let verdict =
-                generate_typed::<Verdict>(reviewer, review, schema(Step::Review { search }))
-                    .await?
-                    .value;
+            let verdict = generate_typed::<Verdict>(
+                reviewer,
+                review,
+                schema(Step::Review { search, multipart }),
+            )
+            .await?
+            .value;
             diagnostics::replay(
                 || json!({"stage":"review","verdict":verdict.verdict,"cited_ids":proposal.proof}),
             );
@@ -982,6 +1036,9 @@ impl AskService {
                     if !proposal.proof.is_empty()
                         && (!interactive || verdict.gap.trim().is_empty()) =>
                 {
+                    if !proposal.covers(parts.len(), &verdict.part_claims) {
+                        return Ok(decline("unverified_parts"));
+                    }
                     progress("approved");
                     return Ok(proposal.answer);
                 }

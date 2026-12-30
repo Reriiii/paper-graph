@@ -319,8 +319,41 @@ pub fn question_part_count(query: &str) -> usize {
     question_facets(query).len().max(1)
 }
 
+/// Explicit subquestions for per-claim review. A premise before a semicolon
+/// may help retrieval without being a separate question.
+#[must_use]
+pub fn question_parts(query: &str) -> Vec<&str> {
+    if query.contains(';')
+        && !query
+            .split(';')
+            .all(|s| starts_question(&s.to_ascii_lowercase()))
+    {
+        return Vec::new();
+    }
+    question_facets(query)
+        .into_iter()
+        .map(|f| f.clause.trim_end_matches('?'))
+        .collect()
+}
+
 fn starts_question(text: &str) -> bool {
     let text = text.trim_start();
+    if [
+        "khi nào ",
+        "ở đâu ",
+        "vì sao ",
+        "tại sao ",
+        "làm thế nào ",
+        "Ở đâu ",
+        "ai đã ",
+        "ai là ",
+        "bao nhiêu ",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+    {
+        return true;
+    }
     let text = text.strip_prefix("and ").unwrap_or(text);
     let text = text.strip_prefix("please ").unwrap_or(text);
     let text = if ["according to ", "based on "]
@@ -614,6 +647,31 @@ fn adjacent_passage(
 #[cfg(test)]
 mod facet_tests {
     use super::*;
+
+    #[test]
+    fn multipart_review_keeps_premises_and_options_together() {
+        for q in [
+            "The device is optical; is it waterproof?",
+            "Which sensor was used; answer briefly.",
+            "Which tool is better? AI or search?",
+            "Which sensors measured heat and light?",
+            "Which model? Cedar or Birch?",
+        ] {
+            assert!(question_parts(q).is_empty(), "{q}");
+        }
+        assert_eq!(
+            question_parts("Which model was used and how was it tested?"),
+            ["Which model was used", "how was it tested"]
+        );
+        assert_eq!(
+            question_parts("Ai xây dựng? Khi nào thử nghiệm?"),
+            ["Ai xây dựng", "Khi nào thử nghiệm"]
+        );
+        assert_eq!(
+            question_parts("Ai đã thử? Ở đâu diễn ra? Vì sao dừng lại?"),
+            ["Ai đã thử", "Ở đâu diễn ra", "Vì sao dừng lại"]
+        );
+    }
 
     #[test]
     fn instructions_and_options_stay_with_the_question() {

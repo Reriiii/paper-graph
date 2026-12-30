@@ -64,6 +64,7 @@ fn example(text: &str) -> Option<usize> {
 // top passages. Leads are never citations until the reader chooses their IDs.
 pub(super) fn prioritize<'a>(
     question: &str,
+    multipart: bool,
     all: &'a [Excerpt<'a>],
     visible: &mut Vec<&'a Excerpt<'a>>,
 ) {
@@ -90,6 +91,25 @@ pub(super) fn prioritize<'a>(
             continue;
         }
         let comparison = text.contains("we compare ") || text.contains("we evaluate ");
+        let method = multipart
+            && [
+                "we use ",
+                "we used ",
+                "we experimented with ",
+                "chúng tôi sử dụng ",
+            ]
+            .iter()
+            .any(|s| text.contains(s))
+            && terms.iter().any(|term| {
+                let noun = term.strip_suffix('s').unwrap_or(term);
+                noun.len() >= 4
+                    && (text.contains(noun)
+                        || item
+                            .row
+                            .section
+                            .as_ref()
+                            .is_some_and(|s| s.to_lowercase().contains(noun)))
+            });
         let compound = joined.iter().any(|pair| text.contains(pair));
         let explanation = terms.first().is_some_and(|term| text.contains(term))
             && [
@@ -104,14 +124,18 @@ pub(super) fn prioritize<'a>(
             .any(|m| text.contains(m));
         let enumeration = text.contains(": ")
             || text.contains(',') && (text.contains(" and ") || text.contains(" và "));
-        if !comparison && !enumeration && !compound && !explanation {
+        if !method && !comparison && !enumeration && !compound && !explanation {
             continue;
         }
         let shared = terms.iter().filter(|w| text.contains(**w)).count();
-        if shared == 0 && !(variants && comparison) {
+        if shared == 0 && !method && !(variants && comparison) {
             continue;
         }
-        let score = (compound || (variants && comparison) || explanation, shared);
+        let score = (
+            method,
+            compound || (variants && comparison) || explanation,
+            shared,
+        );
         let i = best.partition_point(|(s, _)| *s >= score);
         if i < 6 {
             best.insert(i, (score, item));
@@ -119,6 +143,10 @@ pub(super) fn prioritize<'a>(
         }
     }
     let mut leads: Vec<&Excerpt<'_>> = Vec::new();
+    // Give separate methods a slot before one passage's neighbors fill the window.
+    if multipart {
+        leads.extend(best.iter().map(|(_, item)| *item));
+    }
     for (_, item) in best {
         // An enumeration can continue in the next overlapping passage.
         for e in all

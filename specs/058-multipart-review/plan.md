@@ -7,3 +7,7 @@ I Rust workspace only. II Preserve local claim checks and reviewer veto. III No 
 
 ## Scope
 crates/search/src/hybrid, crates/notebook/src/agent, crates/notebook/tests/grounding. No public HTTP changes. Keep one-part and experimental flows intact.
+
+For multi-part model lists, reserve some of 057's existing priority slots for first-person method descriptions. Include the section title when matching the requested object. Keep the 32-excerpt window, grouping and IDs. Test against repeated summaries hiding two methods.
+
+The live diagnostic exposed a parenthetical detail borrowed from an uncited passage. Check literal phrases inside parentheses against each claim's own excerpts and recover the relevant passage within the existing repair limit. Never add a citation automatically.

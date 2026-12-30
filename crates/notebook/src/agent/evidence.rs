@@ -629,7 +629,7 @@ pub(super) fn recovery_leads<'a>(
     window(all, &leads, 20)
 }
 
-fn matching_leads<'a>(
+pub(super) fn matching_leads<'a>(
     question: &str,
     unseen: impl Iterator<Item = &'a Excerpt<'a>> + Clone,
 ) -> Vec<&'a Excerpt<'a>> {
@@ -784,12 +784,67 @@ pub(crate) fn negative_evidence(question: &str, quote: &str) -> bool {
 }
 
 impl Proposal {
+    pub(super) fn claim_count(&self) -> usize {
+        self.claims.len().max(1)
+    }
+
+    pub(super) fn covers(&self, parts: usize, assigned: &[usize]) -> bool {
+        if assigned.len() != parts {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        assigned.iter().all(|n| {
+            n.checked_sub(1)
+                .and_then(|i| self.claims.get(i))
+                .is_some_and(|c| seen.insert(c.text.to_lowercase()))
+        })
+    }
+
     pub(super) fn single_claim(&self) -> Option<&str> {
         match self.claims.as_slice() {
             [] => Some(&self.claim),
             [claim] => Some(&claim.text),
             _ => None,
         }
+    }
+
+    // shortcut: detect literal two-word details in parentheses. Paraphrases
+    // still need semantic review.
+    pub(super) fn misplaced_detail<'a>(&self, all: &'a [Excerpt<'a>]) -> Option<&'a Excerpt<'a>> {
+        let mut checked = 0;
+        for claim in &self.claims {
+            for tail in claim.text.split('(').skip(1) {
+                let Some((detail, _)) = tail.split_once(')') else {
+                    continue;
+                };
+                let words = detail
+                    .split_whitespace()
+                    .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+                for (a, b) in words.clone().zip(words.skip(1)) {
+                    if a.len() < 4 || b.len() < 4 {
+                        continue;
+                    }
+                    if checked == 8 {
+                        return None;
+                    }
+                    checked += 1;
+                    let phrase = format!("{a} {b}").to_lowercase();
+                    let matches = |e: &Excerpt<'_>| {
+                        crate::validate::scope::contains_phrase(&e.text.to_lowercase(), &phrase)
+                    };
+                    let mut cited = claim
+                        .cited_ids
+                        .iter()
+                        .filter_map(|id| id.checked_sub(1).and_then(|i| all.get(i)));
+                    if !cited.any(matches)
+                        && let Some(lead) = all.iter().find(|e| matches(e))
+                    {
+                        return Some(lead);
+                    }
+                }
+            }
+        }
+        None
     }
 
     // A name elsewhere in the paper is a lead for the reader, never an automatic citation.
