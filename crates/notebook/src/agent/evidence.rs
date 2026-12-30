@@ -304,22 +304,11 @@ pub(super) fn first_window<'a>(
     {
         return visible;
     }
-    let words: HashSet<_> = search::hybrid::query_terms(question)
+    let lower = question.to_lowercase();
+    let words: HashSet<_> = search::hybrid::query_terms(&lower)
         .filter(|w| w.len() >= 3)
-        .map(str::to_lowercase)
         .collect();
-    let scores: Vec<_> = parts
-        .iter()
-        .map(|e| {
-            e.text
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| w.len() >= 3)
-                .map(str::to_lowercase)
-                .filter(|w| words.contains(w))
-                .collect::<HashSet<_>>()
-                .len()
-        })
-        .collect();
+    let scores: Vec<_> = parts.iter().map(|e| match_count(e.text, &words)).collect();
     let mut best = 0;
     let mut score = scores[..count].iter().sum::<usize>();
     let mut high = score;
@@ -588,13 +577,107 @@ pub(super) fn prefer_comparators<'a>(all: &'a [Excerpt<'a>], ranked: &mut Vec<&'
     ranked.splice(..0, leads);
 }
 
-// Only an unseen mention in the same paper can justify reopening a list question.
-pub(super) fn list_leads<'a>(
+fn match_count(text: &str, terms: &HashSet<&str>) -> usize {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| terms.contains(word))
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+// Only reopen a clean abstention for new evidence. Give the existing list
+// search priority, then look beyond the clipped window for specific matches.
+pub(super) fn recovery_leads<'a>(
     question: &str,
     all: &'a [Excerpt<'a>],
+    hits: &[RetrievedPassage],
     seen: &HashSet<usize>,
 ) -> Vec<&'a Excerpt<'a>> {
+    let previous: HashSet<_> = all
+        .iter()
+        .filter(|e| seen.contains(&e.id))
+        .map(|e| e.text)
+        .collect();
+    let unseen = all.iter().filter(|e| !previous.contains(e.text));
+    // A selected passage may never have reached the reader. Give each
+    // passage a turn before taking a second excerpt from the same one.
+    let mut pending: Vec<_> = hits
+        .iter()
+        .map(|hit| {
+            all.iter()
+                .filter(move |e| e.row.passage_id == hit.passage_id)
+                .filter(|e| !previous.contains(e.text))
+        })
+        .collect();
+    let mut clipped = Vec::new();
+    while clipped.len() < 20 {
+        let before = clipped.len();
+        clipped.extend(
+            pending
+                .iter_mut()
+                .filter_map(Iterator::next)
+                .take(20 - before),
+        );
+        if clipped.len() == before {
+            break;
+        }
+    }
+    let mut leads = matching_leads(question, unseen);
+    clipped.retain(|e| !leads.iter().any(|lead| lead.id == e.id));
+    leads.extend(clipped);
+    // Leave room for the reader's earlier context in the final 32 excerpts.
+    window(all, &leads, 20)
+}
+
+fn matching_leads<'a>(
+    question: &str,
+    unseen: impl Iterator<Item = &'a Excerpt<'a>> + Clone,
+) -> Vec<&'a Excerpt<'a>> {
     let q = question.to_lowercase();
+    let list = list_terms(&q);
+    if !list.is_empty() {
+        let leads: Vec<_> = unseen
+            .clone()
+            .filter(|e| {
+                let text = e.text.to_lowercase();
+                list.iter().any(|term| text.contains(term))
+            })
+            .take(8)
+            .collect();
+        if !leads.is_empty() {
+            return leads;
+        }
+    }
+
+    const GENERIC: &[&str] = &[
+        "did", "does", "they", "their", "this", "that", "used", "use", "many", "much", "were",
+        "paper", "study", "authors", "model", "nào", "không", "của", "được", "trong", "này",
+    ];
+    let terms: HashSet<_> = search::hybrid::query_terms(&q)
+        .filter(|w| w.chars().count() >= 3 && !GENERIC.contains(w))
+        .collect();
+    if terms.len() < 2 {
+        return Vec::new();
+    }
+    // For longer questions require at least half the distinct content words.
+    // Keep only the eight best leads, in document order for ties.
+    let minimum = terms.len().div_ceil(2).max(2);
+    let mut best = Vec::new();
+    for e in unseen {
+        let score = match_count(e.text, &terms);
+        if score < minimum {
+            continue;
+        }
+        let index = best.partition_point(|(other, _)| *other >= score);
+        if index < 8 {
+            best.insert(index, (score, e));
+            best.truncate(8);
+        }
+    }
+    best.into_iter().map(|(_, e)| e).collect()
+}
+
+fn list_terms(q: &str) -> &'static [&'static str] {
     if !["what ", "which ", "list ", "identify ", "name "]
         .iter()
         .any(|prefix| q.starts_with(prefix))
@@ -602,29 +685,16 @@ pub(super) fn list_leads<'a>(
             .iter()
             .any(|phrase| q.contains(phrase))
     {
-        return vec![];
+        return &[];
     }
-    let terms: &[&str] = if baseline(question) {
+    const DATA: &[&str] = &["dataset", "data set", "corpus", "corpora", "bộ dữ liệu"];
+    if baseline(q) {
         &["baseline", "for comparison", "mô hình cơ sở"]
-    } else if ["dataset", "data set", "bộ dữ liệu", "corpus", "corpora"]
-        .iter()
-        .any(|term| q.contains(term))
-    {
-        &["dataset", "data set", "corpus", "corpora", "bộ dữ liệu"]
+    } else if DATA.iter().any(|term| q.contains(term)) {
+        DATA
     } else {
-        return vec![];
-    };
-    let leads: Vec<_> = all
-        .iter()
-        .filter(|e| {
-            !seen.contains(&e.id) && {
-                let text = e.text.to_lowercase();
-                terms.iter().any(|t| text.contains(t))
-            }
-        })
-        .take(8)
-        .collect();
-    window(all, &leads, 12)
+        &[]
+    }
 }
 
 pub(super) fn grep<'a>(
@@ -864,7 +934,11 @@ impl Proposal {
                         return false;
                     }
                 }
-                !negative || negative_evidence(&lower, e.text)
+                if negative {
+                    negative_evidence(&lower, e.text)
+                } else {
+                    crate::validate::scope::affirmative_condition(&lower, claim, e.text)
+                }
             })
         };
         if self.claims.is_empty() {

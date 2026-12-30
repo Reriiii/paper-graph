@@ -52,6 +52,96 @@ fn contains_phrase(text: &str, phrase: &str) -> bool {
         })
 }
 
+// A short affirmative inherits the relation in the question. These cues can
+// veto a mismatch, but the reviewer still has to establish the whole claim.
+pub(crate) fn affirmative_condition(question: &str, claim: &str, quote: &str) -> bool {
+    const SHIFT: &[&str] = &[
+        "cross-domain",
+        "cross domain",
+        "out-of-domain",
+        "out of domain",
+        "another domain",
+        "different domain",
+        "different domains",
+        "unseen domain",
+        "miền khác",
+        "khác miền",
+        "liên miền",
+        "ngoài miền",
+    ];
+    const ADD: &[&str] = &[
+        "add",
+        "added",
+        "adding",
+        "addition",
+        "incorporate",
+        "incorporated",
+        "incorporating",
+        "integrate",
+        "integrated",
+        "integrating",
+        "thêm",
+        "tích hợp",
+    ];
+    const UNSUPPORTED: &[&str] = &[
+        "no",
+        "not",
+        "never",
+        "without",
+        "future work",
+        "plan to",
+        "không",
+        "chưa",
+        "dự kiến",
+    ];
+    let first = claim
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .split([',', '.', '!', '?', ':', '—'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    if !matches!(first.as_str(), "yes" | "có" | "đúng") {
+        return true;
+    }
+    let q = question.to_lowercase();
+    let mentions = |text: &str, phrases: &[&str]| phrases.iter().any(|p| contains_phrase(text, p));
+    let needs_domain = mentions(&q, SHIFT);
+    let intervention = [
+        "when incorporating ",
+        "when adding ",
+        "after adding ",
+        "by incorporating ",
+        "by adding ",
+        "khi thêm ",
+        "khi tích hợp ",
+    ]
+    .iter()
+    .find_map(|prefix| q.split_once(prefix).map(|(_, target)| target));
+    if !needs_domain && intervention.is_none() {
+        return true;
+    }
+    quote
+        .to_lowercase()
+        .split(['.', '!', '?', ';', '\n'])
+        .any(|sentence| {
+            if (needs_domain && !mentions(sentence, SHIFT)) || mentions(sentence, UNSUPPORTED) {
+                return false;
+            }
+            intervention.is_none_or(|target| {
+                // Require the argument of the operation in that same sentence.
+                let mut words = search::hybrid::query_terms(target)
+                    .take_while(|w| !matches!(*w, "into" | "during" | "không" | "vào"))
+                    .filter(|w| w.chars().count() >= 2)
+                    .take(2)
+                    .peekable();
+                mentions(sentence, ADD)
+                    && words.peek().is_some()
+                    && words.all(|word| contains_phrase(sentence, word))
+            })
+        })
+}
+
 // Require a single explicit name or capitalized list qualifier to be
 // present locally. Do not infer identities from a shared surname.
 fn lookup_anchor(question: &str) -> Option<String> {

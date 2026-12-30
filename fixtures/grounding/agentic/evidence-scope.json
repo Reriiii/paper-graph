@@ -1,0 +1,86 @@
+[
+  {
+    "question": "Did accuracy drop when adding sensor weights?",
+    "source": "Adding sensor noise reduced accuracy.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Did they evaluate on a different domain?",
+    "source": "We ran no cross-domain evaluation.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Did they evaluate on a different domain?",
+    "source": "We used the same data for evaluation. Cross-domain testing is future work.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Độ chính xác có giảm khi thêm trọng số không?",
+    "source": "Khi thêm trọng số, độ chính xác giảm năm điểm.",
+    "answer": "Có",
+    "publish": true
+  },
+  {
+    "question": "Did they use a dataset from another domain for evaluation?",
+    "source": "We trained on the Cedar dataset and used the Birch dataset for evaluation.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Did they use a dataset from another domain for evaluation?",
+    "source": "The evaluation used a second dataset from a different domain.",
+    "answer": "Yes",
+    "publish": true
+  },
+  {
+    "question": "Did accuracy drop when incorporating sensor weights?",
+    "source": "We measure the accuracy drop when perturbing the sensors with the highest weights.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Did accuracy drop when incorporating sensor weights?",
+    "source": "Adding sensor weights reduced accuracy by four points.",
+    "answer": "Yes",
+    "publish": true
+  },
+  {
+    "question": "Did accuracy drop when incorporating sensor weights?",
+    "source": "We added a control group. Dropping sensor weights reduced accuracy.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Họ có đánh giá trên dữ liệu từ miền khác không?",
+    "source": "Nhóm dùng bộ dữ liệu B để đánh giá sau khi huấn luyện trên bộ A.",
+    "answer": "Có",
+    "publish": false
+  },
+  {
+    "question": "Họ có đánh giá trên dữ liệu từ miền khác không?",
+    "source": "We performed cross-domain evaluation on a held-out corpus.",
+    "answer": "Có",
+    "publish": true
+  },
+  {
+    "question": "Did they evaluate on a different domain?",
+    "source": "We did not evaluate on a different domain.",
+    "answer": "Yes",
+    "publish": false
+  },
+  {
+    "question": "Did they evaluate on a different domain?",
+    "source": "We did not evaluate on a different domain.",
+    "answer": "No",
+    "publish": true
+  },
+  {
+    "question": "Did they evaluate on a different dataset?",
+    "source": "We used a different dataset at evaluation time.",
+    "answer": "Yes",
+    "publish": true
+  }
+]

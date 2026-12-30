@@ -88,6 +88,36 @@ async fn interactive(
 }
 
 #[tokio::test]
+async fn evidence_scope_reopens_the_clipped_tail_even_without_shared_terms()
+-> Result<(), Box<dyn Error>> {
+    let prefix = format!(
+        "The Pelican telescope weight report {}. ",
+        "background ".repeat(23)
+    );
+    let fact = "Its measured mass was 450 kilograms.";
+    let source = format!("{}{fact}", prefix.repeat(14));
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"abstain","value":"","ids":[]}))
+            .with_json(json!({"action":"answer","value":"450 kilograms","ids":[15]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (outcome, proof) = interactive(
+        reader.clone(),
+        &source,
+        "What is the weight of the Pelican telescope?",
+    )
+    .await?;
+    let calls = reader.requests();
+    assert!(!format!("{:?}", calls[0].request.input).contains(fact));
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(calls.len(), 3);
+    assert!(format!("{:?}", calls[1].request.input).contains(fact));
+    assert_eq!(proof.first().map(|p| p.quote.as_str()), Some(fact));
+    Ok(())
+}
+
+#[tokio::test]
 async fn clipped_passage_keeps_the_answer_sentence_and_original_id() -> Result<(), Box<dyn Error>> {
     let prefix = format!("{}.", "background ".repeat(24));
     let fact = "The Pelican telescope weighs 450 kilograms.";
@@ -1460,6 +1490,94 @@ async fn completeness_recovers_only_unseen_baselines() -> Result<(), Box<dyn Err
 }
 
 #[tokio::test]
+async fn evidence_scope_checks_the_condition_even_if_review_would_publish()
+-> Result<(), Box<dyn Error>> {
+    #[derive(Deserialize)]
+    struct Case {
+        question: String,
+        source: String,
+        answer: String,
+        publish: bool,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!(
+        "../../../../fixtures/grounding/agentic/evidence-scope.json"
+    ))?;
+    for case in cases {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":case.answer,"ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, cites) = interactive(reader.clone(), &case.source, &case.question).await?;
+        assert_eq!(
+            outcome == Outcome::Answered,
+            case.publish,
+            "{}",
+            case.source
+        );
+        assert_eq!(reader.requests().len(), if case.publish { 2 } else { 1 });
+        if case.publish {
+            assert_eq!(cites.len(), 1);
+            assert_eq!(cites[0].quote, case.source);
+        } else {
+            assert!(cites.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn evidence_scope_rechecks_new_specific_text_once_and_respects_review()
+-> Result<(), Box<dyn Error>> {
+    let lead =
+        "The Cedar activation function and Cedar activation function settings are discussed later.";
+    let fact = "The activation function was tanh.";
+    for (extra, action, verdict, expected_calls) in [
+        (fact, "answer", "publish", 3),
+        (fact, "answer", "abstain", 3),
+        (fact, "abstain", "publish", 2),
+        (
+            "Another Cedar project used different settings.",
+            "answer",
+            "publish",
+            1,
+        ),
+    ] {
+        let reader = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                .with_json(if action == "answer" {
+                    json!({"action":"answer","value":"tanh","ids":[2]})
+                } else {
+                    json!({"action":"abstain","value":"","ids":[]})
+                })
+                .with_json(json!({"verdict":verdict,"gap":""})),
+        );
+        let (outcome, cites) = interactive(
+            reader.clone(),
+            &format!("{lead}\n\n{extra}"),
+            "What is the Cedar activation function?",
+        )
+        .await?;
+        let calls = reader.requests();
+        assert!(!format!("{:?}", calls[0].request.input).contains(extra));
+        assert_eq!(calls.len(), expected_calls);
+        if expected_calls > 1 {
+            assert!(format!("{:?}", calls[1].request.input).contains(extra));
+        }
+        if expected_calls == 3 && verdict == "publish" {
+            assert_eq!(outcome, Outcome::Answered);
+            assert_eq!(cites.len(), 1);
+            assert_eq!(cites[0].quote, fact);
+        } else {
+            assert_eq!(outcome, Outcome::NotFound);
+            assert!(cites.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn reliability_negative_requires_evidence_even_when_review_would_publish()
 -> Result<(), Box<dyn Error>> {
     for (source, supported) in [
@@ -1570,7 +1688,7 @@ async fn interactive_graph_uses_only_authorized_links_when_enabled() -> Result<(
         let reader = Arc::new(
             StubLanguageModel::new()
                 .with_json(json!({"action":"abstain","ids":[],"value":""}))
-                .with_json(json!({"verdict":"abstain","gap":""})),
+                .with_json(json!({"action":"abstain","ids":[],"value":""})),
         );
         let service = AskService {
             db: corpus.db.clone(),
@@ -1590,15 +1708,16 @@ async fn interactive_graph_uses_only_authorized_links_when_enabled() -> Result<(
             .run(corpus.topic, None, question.into(), scope, None, &tx)
             .await?;
         let requests = reader.requests();
-        let input = format!(
-            "{:?}",
-            requests.first().ok_or("missing reader")?.request.input
-        );
-        assert_eq!(
-            input.contains("Juniper Follow-Up"),
-            expected,
-            "graph={enabled} fixed={fixed}"
-        );
+        // Only a fixed scope has the complete paper for a second read.
+        assert_eq!(requests.len(), if fixed { 2 } else { 1 });
+        for request in requests {
+            let input = format!("{:?}", request.request.input);
+            assert_eq!(
+                input.contains("Juniper Follow-Up"),
+                expected,
+                "graph={enabled} fixed={fixed}"
+            );
+        }
     }
     Ok(())
 }

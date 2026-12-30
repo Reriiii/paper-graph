@@ -109,6 +109,9 @@ impl Check {
         if !structured && !text.starts_with("> ") && claim != text {
             return false;
         }
+        if !crate::validate::scope::affirmative_condition(question, claim, &self.quote) {
+            return false;
+        }
         let lower = claim.to_lowercase();
         let mut words = lower.split(|c: char| !c.is_alphanumeric());
         if words
@@ -127,6 +130,20 @@ impl Check {
             && !quote.contains("caus")
             && !quote.contains("gây"))
     }
+}
+
+#[test]
+fn evidence_scope_ordinary_review_checks_the_copied_quote() {
+    let question = "Was the evaluation cross-domain?";
+    let mut check = Check {
+        claim: "Yes".into(),
+        quote: "Evaluation used a second dataset.".into(),
+        marker: "S1".into(),
+        supported: true,
+    };
+    assert!(!check.matches(&check.claim, question, false));
+    check.quote = "The evaluation used another domain.".into();
+    assert!(check.matches(&check.claim, question, false));
 }
 
 #[test]
