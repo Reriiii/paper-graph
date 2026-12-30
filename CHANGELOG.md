@@ -1,5 +1,22 @@
 # Paper Graph releases
 
+## v0.6.1 — 2026-12-30
+
+Paper Graph v0.6.1 fixes cases where Chat accepted a claim about the wrong experiment or missed evidence later in a passage. Free-only Chat can keep searching when NVIDIA retrieval services are unavailable.
+
+### Fixes
+
+- Chat checks that the cited text supports the conditions in the question. For standalone yes/no answers, the reviewer reads the question and excerpts without seeing the draft. Chat withholds the answer when it cannot verify the conclusion and quotes.
+- When the first reading finds too little evidence, Chat can revisit parts of the selected paper it missed, including text cut off at the end of an excerpt.
+- In [free-only mode](docs/configuration.md#free-only-mode), Auto can use **Local sparse vectors** and **Local term ranking** when an index or retrieval service is unavailable. These options use the existing text index and require no model download. Hosted readers and reviewers still receive the question and evidence.
+- For a single paper with labelled table rows, Chat can look up a numeric cell by table number, row and column in English or Vietnamese. It declines ambiguous matches. A caption alone cannot supply missing values.
+
+### Installation and limits
+
+Stop Paper Graph, back up your data directory and verify the Windows x64 ZIP against `SHA256SUMS.txt`. Extract the whole archive into a new folder and run `paper-graph.exe`. The unsigned package includes ONNX Runtime. API keys and optional OCR weights are separate.
+
+Saved answers are unchanged. Check important claims in the cited passages. Chat can still omit items from a list or decline an answerable question. The [evaluation report in Vietnamese](specs/056-grounded-retrieval/results.vi.md) and [benchmark instructions](specs/056-grounded-retrieval/quickstart.md) distinguish retrieval tests from end-to-end answer quality.
+
 ## v0.6.0 — 2026-12-29
 
 Paper Graph v0.6.0 improves how Chat checks claims against their sources and keeps the QASPER diagnostic running when NVIDIA embeddings are unavailable.
