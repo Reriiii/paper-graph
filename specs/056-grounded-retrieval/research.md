@@ -1,0 +1,2 @@
+# Decisions
+Reviewer anchoring can preserve a wrong binary relation even with real citations. A separate decision in the review slot avoids an extra call. Free-only forbids automatic Cloudflare or Kaggle use. Generate sparse vectors from authorized text on demand instead. Avoid treating lexical cosine as dense confidence. The current table comparison parser already binds rows to a single caption and page. Reuse its checks for direct cells.
