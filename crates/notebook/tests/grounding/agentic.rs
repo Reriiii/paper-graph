@@ -214,7 +214,9 @@ async fn review_keeps_split_evidence_within_the_cited_passage() -> Result<(), Bo
         let reader = Arc::new(
             StubLanguageModel::new()
                 .with_json(json!({"action":"answer","ids":[id],"value":value}))
-                .with_json(json!({"verdict":"publish","gap":""})),
+                .with_json(if value=="Cedar" {json!({"verdict":"publish","gap":""})} else {
+                    json!({"conclusion":if id==1 {"yes"}else{"no"},"scope_matches":true,"conflict":false,"evidence":[{"id":2,"quote":"Cedar completed all the trials"}]})
+                }),
         );
         let (_, cites) = interactive(reader.clone(), &source, question).await?;
         let calls = reader.requests();
@@ -228,7 +230,18 @@ async fn review_keeps_split_evidence_within_the_cited_passage() -> Result<(), Bo
         } else {
             json!([2, 1])
         };
-        assert_eq!(data["candidate"]["cited_ids"], expected);
+        if value == "Cedar" {
+            assert_eq!(data["candidate"]["cited_ids"], expected);
+        } else {
+            assert!(data.get("candidate").is_none());
+            for id in [1, 2] {
+                assert!(
+                    data["evidence"]
+                        .as_array()
+                        .is_some_and(|es| es.iter().any(|e| e["id"] == id))
+                );
+            }
+        }
         assert_eq!(cites.len(), 2, "{question}");
         assert!(cites[1].quote.contains(missing));
         assert_eq!(cites[0].passage_id, cites[1].passage_id);
@@ -466,7 +479,9 @@ async fn linked_proof_reviews_referenced_table_and_split_list() -> Result<(), Bo
         let r = Arc::new(
             StubLanguageModel::new()
                 .with_json(json!({"action":"answer","value":answer,"ids":[id]}))
-                .with_json(json!({"verdict":"publish","gap":""})),
+                .with_json(if answer=="Yes" {
+                    json!({"conclusion":"yes","scope_matches":true,"conflict":false,"evidence":[{"id":2,"quote":"“last”"},{"id":1,"quote":"exceptions:"}]})
+                } else {json!({"verdict":"publish","gap":""})}),
         );
         let (_, cites) = interactive(r.clone(), &source, question).await?;
         assert!(cites.iter().any(|c| c.quote.contains(context)), "{cites:?}");
@@ -1490,6 +1505,164 @@ async fn completeness_recovers_only_unseen_baselines() -> Result<(), Box<dyn Err
 }
 
 #[tokio::test]
+async fn grounded_retrieval_binary_judge_sees_no_draft_and_must_prove_agreement()
+-> Result<(), Box<dyn Error>> {
+    let source = "Cedar participated in the follow-up trial.";
+    for (conclusion, scope, conflict, id, quote, ok) in [
+        ("yes", true, false, 1, source, true),
+        ("no", true, false, 1, source, false),
+        ("unknown", true, false, 1, source, false),
+        ("yes", false, false, 1, source, false),
+        ("yes", true, true, 1, source, false),
+        ("yes", true, false, 99, source, false),
+        ("yes", true, false, 1, "Invented results", false),
+    ] {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Yes","ids":[1]}))
+                .with_json(
+                    json!({"conclusion":conclusion,"scope_matches":scope,"conflict":conflict,
+                "evidence":[{"id":id,"quote":quote}]}),
+                ),
+        );
+        let (outcome, cites) = interactive(
+            model.clone(),
+            source,
+            "Did Cedar participate in the follow-up trial?",
+        )
+        .await?;
+        assert_eq!(outcome == Outcome::Answered, ok);
+        assert_eq!(cites.len(), usize::from(ok));
+        let calls = model.requests();
+        assert_eq!(calls.len(), 2);
+        let [llm::traits::InputMessage::User(input)] = calls[1].request.input.as_slice() else {
+            return Err("judge input".into());
+        };
+        let packet: serde_json::Value = serde_json::from_str(input)?;
+        assert_eq!(packet.as_object().map(|o| o.len()), Some(2));
+        assert!(packet.get("candidate").is_none() && packet["evidence"][0]["quote"] == source);
+    }
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"Yes","ids":[1,2]}))
+            .with_json(
+                json!({"conclusion":"yes","scope_matches":true,"conflict":false,
+            "evidence":[{"id":1,"quote":source}]}),
+            ),
+    );
+    let (outcome, cites) = interactive(
+        model.clone(),
+        &format!(
+            "{source} {}",
+            "Cedar also entered a different trial. ".repeat(9)
+        ),
+        "Did Cedar participate in the follow-up trial?",
+    )
+    .await?;
+    assert_eq!(model.requests().len(), 2);
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(cites.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounded_retrieval_cells_use_exact_row_metric_and_no_provider()
+-> Result<(), Box<dyn Error>> {
+    let rows = include_str!("../../../../fixtures/grounding/agentic/sources/cell-lookup.md")
+        .replace("\r\n", "\n");
+    for (question, expected) in [
+        ("In Table 4, what is ROUGE-2 for Cedar?", Some("20.34")),
+        ("Trong bảng 4, Error của Birch là bao nhiêu?", Some("7.1%")),
+        ("In Table 4, what is ROUGE for Cedar?", None),
+        ("In Table 4, what is ROUGE-2 for Pine?", None),
+        ("In Table 8, what is ROUGE-2 for Cedar?", None),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (mut service, corpus, _) = setup_source(reader.clone(), &rows).await?;
+        Arc::make_mut(&mut service.settings).models.provider =
+            domain::settings::ModelProvider::Nvidia;
+        let (tx, mut rx) = mpsc::channel(30);
+        service
+            .run(
+                corpus.topic,
+                None,
+                question.into(),
+                vec![corpus.paper_ids["origin.md"]],
+                None,
+                &tx,
+            )
+            .await?;
+        let mut answer = String::new();
+        let mut result = None;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                AnswerEvent::Delta { text } => answer.push_str(&text),
+                AnswerEvent::Completed {
+                    outcome, citations, ..
+                } => result = Some((outcome, citations)),
+                _ => {}
+            }
+        }
+        let (outcome, cites) = result.ok_or("missing cell result")?;
+        assert!(reader.requests().is_empty());
+        assert_eq!(outcome == Outcome::Answered, expected.is_some());
+        assert_eq!(cites.len(), usize::from(expected.is_some()));
+        if let Some(value) = expected {
+            assert_eq!(answer, format!("{value} [S1]"));
+            assert!(cites[0].quote.contains(value) && rows.contains(&cites[0].quote));
+            assert_eq!(cites[0].paper_id, Some(corpus.paper_ids["origin.md"]));
+        }
+    }
+    for bad in [
+        rows.replace("Birch", "Cedar"),
+        rows.replace("20.34", "NaN"),
+        rows.replace("ROUGE-1", "ROUGE-2"),
+        "Table 4: Held-out evaluation".into(),
+    ] {
+        let reader = Arc::new(StubLanguageModel::new());
+        let (outcome, cites) = interactive(
+            reader.clone(),
+            &bad,
+            "In Table 4, what is ROUGE-2 for Cedar?",
+        )
+        .await?;
+        assert_eq!(outcome, Outcome::NotFound);
+        assert!(cites.is_empty() && reader.requests().is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn grounded_retrieval_metric_prompt_keeps_headers_and_requires_review()
+-> Result<(), Box<dyn Error>> {
+    let rows = include_str!("../../../../fixtures/grounding/agentic/sources/cell-lookup.md")
+        .replace("\r\n", "\n");
+    let source = format!(
+        "The Cedar ROUGE score and Cedar ROUGE evaluation results are discussed below.\n\n{rows}"
+    );
+    let reader = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"20.34","ids":[2]}))
+            .with_json(json!({"verdict":"abstain","gap":""})),
+    );
+    let (outcome, cites) = interactive(
+        reader.clone(),
+        &source,
+        "What ROUGE-2 score did Cedar achieve?",
+    )
+    .await?;
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(cites.is_empty());
+    let calls = reader.requests();
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        let text = format!("{:?}", call.request.input);
+        assert!(text.contains("ROUGE-2: 20.34") && text.contains("ROUGE-2: 16.50"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn evidence_scope_checks_the_condition_even_if_review_would_publish()
 -> Result<(), Box<dyn Error>> {
     #[derive(Deserialize)]
@@ -1506,7 +1679,7 @@ async fn evidence_scope_checks_the_condition_even_if_review_would_publish()
         let reader = Arc::new(
             StubLanguageModel::new()
                 .with_json(json!({"action":"answer","value":case.answer,"ids":[1]}))
-                .with_json(json!({"verdict":"publish","gap":""})),
+                .with_json(json!({"conclusion":if case.answer=="No" {"no"}else{"yes"},"scope_matches":true,"conflict":false,"evidence":[{"id":1,"quote":case.source}]})),
         );
         let (outcome, cites) = interactive(reader.clone(), &case.source, &case.question).await?;
         assert_eq!(
@@ -1591,7 +1764,7 @@ async fn reliability_negative_requires_evidence_even_when_review_would_publish()
         let reader = Arc::new(
             StubLanguageModel::new()
                 .with_json(json!({"action":"answer","value":"No","ids":[1]}))
-                .with_json(json!({"verdict":"publish","gap":""})),
+                .with_json(json!({"conclusion":"no","scope_matches":true,"conflict":false,"evidence":[{"id":1,"quote":source}]})),
         );
         let (outcome, cites) = interactive(
             reader,

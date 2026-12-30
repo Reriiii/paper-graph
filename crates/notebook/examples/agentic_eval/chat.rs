@@ -39,7 +39,7 @@ use store::{
 use tokio::sync::mpsc;
 
 const DEV: &str = "2ae7ee62a65b1c4225791c70de80c2aad4e8998cf1fd4f09a53103db4f21af93";
-const USAGE: &str = "agentic_eval --chat [--offset 0] [--timeout 140] (--free-nvidia [--keyword] --limit 1..200 | --limit 1..50 [--visuals | --replay FILE.jsonl])";
+const USAGE: &str = "agentic_eval --chat [--offset 0] [--timeout 140] (--free-nvidia [--keyword | --local-retrieval] --limit 1..200 | --limit 1..50 [--visuals | --replay FILE.jsonl])";
 
 fn chat_limit(free_nvidia: bool) -> usize {
     if free_nvidia { 200 } else { 50 }
@@ -53,6 +53,7 @@ struct Options {
     visuals: bool,
     free_nvidia: bool,
     keyword: bool,
+    local: bool,
 }
 
 impl Options {
@@ -65,8 +66,13 @@ impl Options {
             visuals: false,
             free_nvidia: false,
             keyword: false,
+            local: false,
         };
         while let Some(flag) = args.next() {
+            if flag == "--local-retrieval" {
+                o.local = true;
+                continue;
+            }
             if flag == "--keyword" {
                 o.keyword = true;
                 continue;
@@ -90,6 +96,7 @@ impl Options {
         }
         if (o.visuals && o.replay.is_some())
             || (o.keyword && !o.free_nvidia)
+            || (o.local && (!o.free_nvidia || o.keyword))
             || (o.free_nvidia && (o.visuals || o.replay.is_some()))
             || !(1..=chat_limit(o.free_nvidia)).contains(&o.limit)
             || !(1..=300).contains(&o.timeout)
@@ -109,6 +116,8 @@ struct Stats {
     errors: usize,
     mapping_errors: usize,
     keyword_questions: usize,
+    local_questions: usize,
+    local_reranks: usize,
     raw_evidence: f64,
     categories: BTreeMap<String, usize>,
     locations: BTreeMap<String, usize>,
@@ -144,7 +153,7 @@ impl Stats {
 
     fn summary(&self, total: usize) -> Value {
         let valid = self.answered + self.refused;
-        json!({"planned":total,"processed":self.done,"keyword_questions":self.keyword_questions,"categories":self.categories,"reference_locations":self.locations,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
+        json!({"planned":total,"processed":self.done,"keyword_questions":self.keyword_questions,"local_questions":self.local_questions,"local_reranks":self.local_reranks,"categories":self.categories,"reference_locations":self.locations,"raw_evidence_f1":self.raw_evidence / total as f64,"scored":valid,"answered":self.answered,
             "refused":self.refused,"timeouts":self.timeouts,"errors":self.errors,"mapping_errors":self.mapping_errors,
             "completed_only":self.scores(valid),"full_slice":self.scores(total)})
     }
@@ -242,20 +251,28 @@ async fn service(
     ))
 }
 
-fn use_keywords(service: &mut AskService) {
+fn use_local(service: &mut AskService, keyword: bool) {
     let settings = Arc::make_mut(&mut service.settings);
     settings.retrieval.chat = Some(ChatRetrieval {
-        embedding: ChatEmbedding::Keyword,
-        reranker: ChatReranker::Off,
+        embedding: if keyword {
+            ChatEmbedding::Keyword
+        } else {
+            ChatEmbedding::Sparse
+        },
+        reranker: if keyword {
+            ChatReranker::Off
+        } else {
+            ChatReranker::Local
+        },
         ..ChatRetrieval::automatic(settings.retrieval.passages_per_answer)
     });
 }
 
-fn keyword_only(service: &AskService) -> bool {
+fn local_index(service: &AskService) -> bool {
     service
         .settings
         .chat_retrieval()
-        .is_some_and(|c| c.embedding == ChatEmbedding::Keyword)
+        .is_some_and(|c| matches!(c.embedding, ChatEmbedding::Keyword | ChatEmbedding::Sparse))
 }
 
 async fn index(
@@ -280,7 +297,7 @@ async fn index(
     passages
         .replace_for_paper(paper, chunk(doc, &ChunkConfig::default())?)
         .await?;
-    if !keyword_only(service) {
+    if !local_index(service) {
         let policy = service
             .settings
             .chat_retrieval()
@@ -305,7 +322,7 @@ async fn index(
             | Err(_)
                 if free =>
             {
-                use_keywords(service)
+                use_local(service, false)
             }
             Ok(Ok(_)) => return Err("incomplete vector index".into()),
             Ok(Err(error)) => return Err(error.into()),
@@ -546,8 +563,8 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
             Arc::new(BgeCohere::new(Some(&key("COHERE_API_KEY")?))?)
         };
         let (mut svc, topic) = service(client, embedder, o.free_nvidia).await?;
-        if o.keyword {
-            use_keywords(&mut svc);
+        if o.keyword || o.local {
+            use_local(&mut svc, o.keyword);
         }
         Some((svc, topic))
     };
@@ -567,6 +584,8 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
     let run = json!({"arm":arm,"dataset":DEV,"split":"dev","executable":identity::fingerprint(&std::env::current_exe()?)?});
     let (embedding, rerank) = if o.keyword {
         ("keyword", "off")
+    } else if o.local {
+        (ChatEmbedding::Sparse.id(), "local-terms")
     } else if o.free_nvidia {
         (NVIDIA_EMBED, NVIDIA_RERANK)
     } else {
@@ -651,7 +670,7 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
         {
             let start = Instant::now();
             monitor.event(paper, "Indexing", start, Value::Null)?;
-            let previous = keyword_only(service);
+            let previous = local_index(service);
             let (res, timing) = llm::timing::capture(index(
                 service,
                 *topic,
@@ -663,11 +682,11 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
             let phase = match res {
                 Ok(id) => {
                     indexed = Some(id);
-                    if !previous && keyword_only(service) {
+                    if !previous && local_index(service) {
                         eprintln!(
-                            "Embedding unavailable. Switching to local keyword search without reranking for the remaining run."
+                            "Embedding unavailable. Switching to local sparse retrieval and ranking for the remaining run."
                         );
-                        "Index keyword fallback"
+                        "Index local fallback"
                     } else {
                         "Indexed"
                     }
@@ -730,7 +749,19 @@ pub(super) async fn run(args: impl Iterator<Item = String>) -> Result<(), RunErr
             };
             row["paper"] = json!(paper);
             if let Some((svc, _)) = target {
-                let keyword = keyword_only(svc);
+                let policy = svc.settings.chat_retrieval().ok_or("missing chat policy")?;
+                let keyword = policy.embedding == ChatEmbedding::Keyword;
+                let used = |stage: &str| {
+                    row["decisions"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item["stage"] == stage))
+                };
+                let sparse = policy.embedding == ChatEmbedding::Sparse || used("local_sparse");
+                let local_rank = used("local_rerank");
+                row["local_sparse"] = json!(sparse);
+                row["local_rerank"] = json!(local_rank);
+                monitor.stats.local_questions += usize::from(sparse);
+                monitor.stats.local_reranks += usize::from(local_rank);
                 row["keyword_only"] = json!(keyword);
                 monitor.stats.keyword_questions += usize::from(keyword);
             }
@@ -845,6 +876,84 @@ mod tests {
     use super::*;
     use llm::stub::{HashEmbedder, StubLanguageModel};
 
+    #[tokio::test]
+    #[ignore = "requires the public QASPER dev v0.3 corpus"]
+    async fn compare_local_retrieval_offline() -> Result<(), RunError> {
+        use search::hybrid::{Retrieval, RetrievalConfig, Retriever};
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(identity::corpus("dev"));
+        assert_eq!(identity::fingerprint(&corpus)?, DEV);
+        let docs: BTreeMap<String, Value> = serde_json::from_slice(&fs::read(corpus)?)?;
+        let (mut svc, topic) = service(
+            Arc::new(StubLanguageModel::new()),
+            Arc::new(HashEmbedder),
+            true,
+        )
+        .await?;
+        use_local(&mut svc, true);
+        let mut offset = 0;
+        let mut labeled = 0;
+        let mut counts = [[0usize; 2]; 2];
+        for doc in docs.values() {
+            let qas = doc["qas"].as_array().ok_or("missing questions")?;
+            let start = offset;
+            offset += qas.len();
+            if start >= 800 {
+                break;
+            }
+            if offset <= 600 {
+                continue;
+            }
+            let a: Article = serde_json::from_value(doc.clone())?;
+            let (body, paragraphs) = document(a.summary, a.full_text, &[])?;
+            let id = index(&mut svc, topic, &a.title, &body, Duration::from_secs(5)).await?;
+            for (i, qa) in qas.iter().enumerate() {
+                if !(600..800).contains(&(start + i)) {
+                    continue;
+                }
+                let query = qa["question"].as_str().ok_or("missing question")?;
+                let mut hits = [0; 2];
+                for (j, keyword) in [true, false].into_iter().enumerate() {
+                    use_local(&mut svc, keyword);
+                    let retriever = Retriever::new(
+                        svc.db.clone(),
+                        svc.embedder.clone(),
+                        RetrievalConfig::from(svc.settings.as_ref()),
+                    );
+                    let rows = match retriever.retrieve(topic, &[id], query).await? {
+                        Retrieval::Hits { passages, .. } => passages,
+                        Retrieval::NotRelevant { .. } => Vec::new(),
+                    };
+                    let spans = rows
+                        .iter()
+                        .map(|p| json!({"start":p.char_start,"end":p.char_end}))
+                        .collect::<Vec<_>>();
+                    let turn = json!({"decisions":[{"stage":"selected","rows":spans}]});
+                    let audit = audit::diagnose(
+                        &turn,
+                        qa["answers"].as_array().ok_or("missing answers")?,
+                        &paragraphs,
+                    )?;
+                    let labels = audit["locations"].as_array().ok_or("missing locations")?;
+                    if j == 0 && !labels.is_empty() {
+                        labeled += 1;
+                    }
+                    hits[j] = usize::from(labels.iter().any(|v| v["selected"] == true));
+                }
+                counts[hits[0]][hits[1]] += 1;
+            }
+        }
+        assert_eq!(counts.iter().flatten().sum::<usize>(), 200);
+        assert_eq!(labeled, 189);
+        assert_eq!(counts[1][0], 0, "lost a keyword evidence hit");
+        eprintln!(
+            "labeled={labeled} both={} keyword_only={} local_only={} neither={}",
+            counts[1][1], counts[1][0], counts[0][1], counts[0][0]
+        );
+        Ok(())
+    }
+
     #[test]
     fn selection_is_bounded() -> Result<(), RunError> {
         let parse = |args: &str| Options::parse(args.split_whitespace().map(str::to_owned));
@@ -854,6 +963,8 @@ mod tests {
             "--limit 2 --replay input --visuals",
             "--limit 51",
             "--keyword --limit 1",
+            "--local-retrieval --limit 1",
+            "--free-nvidia --keyword --local-retrieval --limit 1",
             "--keyword --free-nvidia --limit 1 --visuals",
             "--free-nvidia --limit 201",
             "--free-nvidia --limit 1 --visuals",
@@ -865,6 +976,7 @@ mod tests {
             assert!(parse(args).is_err());
         }
         let free = parse("--free-nvidia --limit 200 --offset 600 --timeout 180")?;
+        assert!(parse("--free-nvidia --local-retrieval --limit 1")?.local);
         assert!(parse("--free-nvidia --keyword --limit 200 --offset 600 --timeout 180")?.keyword);
         assert_eq!((free.limit, free.offset, free.timeout), (200, 600, 180));
         let options = parse("--limit 2 --offset 190")?;
@@ -920,10 +1032,10 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(!keyword_only(&svc));
+        assert!(!local_index(&svc));
         for title in ["First", "Second"] {
             let id = index(&mut svc, topic, title, &doc, deadline).await?;
-            assert!(keyword_only(&svc));
+            assert!(local_index(&svc));
             assert!(
                 PassageRepo::new(svc.db.clone())
                     .missing_model_count(topic, &[id], NVIDIA_EMBED)
@@ -969,10 +1081,11 @@ mod tests {
             svc.embedder = Arc::new(Nvidia::new(None)?);
         }
         let id = index(&mut svc, topic, "Test", &doc, Duration::from_secs(10)).await?;
-        assert_eq!(keyword_only(&svc), outage);
+        assert_eq!(local_index(&svc), outage);
         if outage {
             let policy = svc.settings.chat_retrieval().ok_or("missing fallback")?;
-            assert_eq!(policy.reranker, ChatReranker::Off);
+            assert_eq!(policy.reranker, ChatReranker::Local);
+            assert_eq!(policy.embedding, ChatEmbedding::Sparse);
         }
         let q = super::super::Question {
             question_id: "case".into(),

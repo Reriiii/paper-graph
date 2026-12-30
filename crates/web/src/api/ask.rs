@@ -120,10 +120,16 @@ pub async fn ask(
                 || retrieval.is_some_and(|c| {
                     !matches!(
                         c.embedding,
-                        ChatEmbedding::Nvidia | ChatEmbedding::Keyword | ChatEmbedding::Auto
+                        ChatEmbedding::Nvidia
+                            | ChatEmbedding::Keyword
+                            | ChatEmbedding::Auto
+                            | ChatEmbedding::Sparse
                     ) || !matches!(
                         c.reranker,
-                        ChatReranker::Nvidia | ChatReranker::Off | ChatReranker::Auto
+                        ChatReranker::Nvidia
+                            | ChatReranker::Off
+                            | ChatReranker::Auto
+                            | ChatReranker::Local
                     ) || [c.reviewer, c.synthesis]
                         .into_iter()
                         .flatten()

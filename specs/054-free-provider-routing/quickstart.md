@@ -11,7 +11,7 @@ cargo run --locked -p notebook --example agentic_eval -- --chat --free-nvidia --
 
 This sends public QASPER dev v0.3 text to NVIDIA only. It reads `NVIDIA_API_KEY` from the environment or the root `.env`. NVIDIA Super reads and reviews. The timeout applies separately to vector creation for each paper and to each question. This test has no private library, images, Groq reviewer or paid fallback. The account owner must verify billing.
 
-The command starts with NVIDIA embeddings and reranking. If passage embeddings are unavailable, incomplete, malformed or exceed the deadline, the diagnostic keeps the local text and uses keyword retrieval without reranking for this and subsequent papers. This limits repeated calls to a degraded service. It still needs NVIDIA chat. Other indexing failures stop the free run at the current offset. An unavailable reranker preserves the existing order.
+The command starts with NVIDIA embeddings and reranking. As of [056](../056-grounded-retrieval/quickstart.md), an unavailable, incomplete, malformed or timed-out passage index switches this and subsequent papers to local sparse retrieval and term ranking. This limits repeated calls to a degraded service. The run still needs NVIDIA chat. Other indexing failures stop the free run at the current offset. An unavailable NVIDIA reranker can use local ranking.
 
 For a reproducible keyword-only run, skip vector creation and reranking from the start.
 
@@ -19,7 +19,7 @@ For a reproducible keyword-only run, skip vector creation and reranking from the
 cargo run --locked -p notebook --example agentic_eval -- --chat --free-nvidia --keyword --offset 600 --limit 200 --timeout 180
 ```
 
-`run.json` describes the initial configuration. Look for `Index keyword fallback` in `events.jsonl`, `keyword_only` per question in `results.jsonl` and `keyword_questions` in `summary.json`. These describe the configured search mode. Direct lookups can skip retrieval. The comparison command rejects pairs where only one side used keyword mode. Do not resume an old run that scored zero cases because indexing failed. Restart the full sample in a fresh run.
+`run.json` describes the initial configuration. Look for `Index local fallback` in `events.jsonl`, `local_sparse`, `local_rerank` and `keyword_only` in `results.jsonl`. Direct lookups can skip retrieval. The comparison command rejects mismatched retrieval modes. Restart in a fresh run if indexing failed.
 
 The sample is questions 601–800 in the CLI's sorted paper order. Each invocation creates a new `data/benchmarks/qasper/runs/dev-600-200-<timestamp>` directory for these arguments. It writes `results.jsonl` and refreshes `summary.json` after each case. Errors and timeouts contribute zero to full-slice F1. A nonzero exit can mean some questions failed even if all were processed. F1 measures overlap with annotations and cannot certify factual correctness.
 

@@ -65,6 +65,100 @@ fn rows<'a>(all: &'a [Excerpt<'a>], key: &str) -> Option<Vec<Row<'a>>> {
     Some(result)
 }
 
+pub(super) struct Cell<'a> {
+    key: String,
+    metric: &'a str,
+    row: &'a str,
+}
+
+pub(super) fn cell_request(lower: &str) -> Option<Cell<'_>> {
+    let q = lower.trim_end_matches('?');
+    let (number, metric, row) = if let Some(rest) = q.strip_prefix("in table ") {
+        let (number, rest) = rest.split_once(", what is ")?;
+        let (metric, row) = rest.split_once(" for ")?;
+        (number, metric.strip_prefix("the ").unwrap_or(metric), row)
+    } else {
+        let (number, rest) = q.strip_prefix("trong bảng ")?.split_once(", ")?;
+        let (metric, row) = rest.strip_suffix(" là bao nhiêu")?.split_once(" của ")?;
+        (number, metric, row)
+    };
+    Some(Cell {
+        key: domain::dto::visual_caption_key("table", number)?,
+        metric,
+        row,
+    })
+}
+
+fn header(label: &str) -> &str {
+    label.trim_end_matches(['↑', '↓']).trim()
+}
+
+pub(super) fn cell(query: &Cell<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedAnswer> {
+    let table = rows(all, &query.key)?;
+    let mut matches = table
+        .iter()
+        .filter(|row| row.name.trim().to_lowercase() == query.row);
+    let row = matches.next()?;
+    let mut cells = row
+        .scores
+        .iter()
+        .filter(|(name, _)| header(name).to_lowercase() == query.metric);
+    let (_, value) = cells.next()?;
+    if matches.next().is_some() || cells.next().is_some() {
+        return None;
+    }
+    let number = value.strip_suffix('%').unwrap_or(value);
+    decimal(number.strip_prefix(['-', '−', '+']).unwrap_or(number))?;
+    let visible: Vec<_> = row.parts.iter().collect();
+    let step = Decision {
+        action: "answer".into(),
+        value: (*value).into(),
+        ids: visible.iter().map(|e| e.id).collect(),
+    };
+    Some(propose(&step, &visible).ok()?.answer)
+}
+
+// A generic metric such as ROUGE can refer to several columns. Show rows
+// together with their headers, leaving interpretation to the reviewed path.
+pub(super) fn prefer_metric<'a>(
+    question: &str,
+    all: &'a [Excerpt<'a>],
+    visible: &mut Vec<&'a Excerpt<'a>>,
+) {
+    let q = question.to_lowercase();
+    if q.contains("table ") || q.contains("bảng ") {
+        return;
+    }
+    let terms: Vec<_> = search::hybrid::query_terms(&q)
+        .filter(|w| w.len() >= 3)
+        .collect();
+    let leads: Vec<_> = all
+        .iter()
+        .filter(|e| {
+            if e.row_id != Some(e.id) {
+                return false;
+            }
+            let Some((caption, line)) = e.row.text.trim().split_once('\n') else {
+                return false;
+            };
+            caption.to_lowercase().starts_with("table ")
+                && line.split(" | ").skip(1).any(|field| {
+                    let Some((label, _)) = field.split_once(": ") else {
+                        return false;
+                    };
+                    let label = header(label).to_lowercase();
+                    let base = label
+                        .split_once('-')
+                        .map_or(label.as_str(), |(name, _)| name);
+                    terms.contains(&base)
+                })
+        })
+        .take(6)
+        .collect();
+    visible.retain(|e| !leads.iter().any(|lead| e.row_id == lead.row_id));
+    visible.splice(..0, leads);
+}
+
 pub(super) struct Column<'a> {
     key: String,
     axis: &'a str,
@@ -127,11 +221,11 @@ pub(super) fn rank(query: &Column<'_>, all: &[Excerpt<'_>]) -> Option<ValidatedA
     if !first.axis.eq_ignore_ascii_case(query.axis) {
         return None;
     }
-    let mut columns = first.scores.iter().enumerate().filter(|(_, (name, _))| {
-        name.trim_end_matches(['↑', '↓'])
-            .trim_end()
-            .eq_ignore_ascii_case(query.measure)
-    });
+    let mut columns = first
+        .scores
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| header(name).eq_ignore_ascii_case(query.measure));
     let (index, (_, example)) = columns.next()?;
     if columns.next().is_some() {
         return None;

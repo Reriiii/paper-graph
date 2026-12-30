@@ -1330,6 +1330,7 @@ fn stage_label(stage: AnswerStage) -> String {
     match stage {
         AnswerStage::CheckingModels => "Auto · Checking models and indexes",
         AnswerStage::KeywordFallback => "Auto selected keyword search. Check embedding availability or prepare an index in Chat settings.",
+        AnswerStage::SparseFallback => "Auto selected local sparse vectors. No hosted embedding index is required.",
         AnswerStage::Searching => "Finding passages",
         AnswerStage::Matched(0) => "No initial matches",
         AnswerStage::Matched(1) => "Found 1 passage",

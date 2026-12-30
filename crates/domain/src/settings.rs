@@ -626,6 +626,8 @@ impl Default for IngestSettings {
 #[serde(rename_all = "lowercase")]
 pub enum ChatEmbedding {
     Auto,
+    /// On-demand lexical vectors, with no remote calls or persisted index.
+    Sparse,
     Nvidia,
     Bge,
     Large,
@@ -646,6 +648,7 @@ impl ChatEmbedding {
         match self {
             Self::Auto => "auto",
             Self::Nvidia => NVIDIA_EMBED,
+            Self::Sparse => "local-sparse",
             Self::Bge => BGE_M3,
             Self::Large => BGE_LARGE,
             Self::Kaggle => KAGGLE_EMBED,
@@ -658,6 +661,7 @@ impl ChatEmbedding {
 #[serde(rename_all = "lowercase")]
 pub enum ChatReranker {
     Auto,
+    Local,
     Nvidia,
     Cohere,
     Bge,
@@ -670,6 +674,7 @@ impl ChatReranker {
     /// Keyword fallback may share candidates only with the opted-in workspace ranker.
     pub fn priority(bge_cohere: bool, embedding: ChatEmbedding) -> &'static [Self] {
         match (bge_cohere, embedding) {
+            (_, ChatEmbedding::Sparse) => &[Self::Local],
             (true, ChatEmbedding::Keyword) => &[Self::Cohere],
             (false, ChatEmbedding::Keyword) => &[],
             (true, _) => &[Self::Cohere, Self::Nvidia, Self::Bge, Self::Kaggle],
@@ -679,6 +684,7 @@ impl ChatReranker {
     pub fn id(self) -> Option<&'static str> {
         match self {
             Self::Auto => Some("auto"),
+            Self::Local => Some("local-terms"),
             Self::Bge => Some(BGE_RERANK),
             Self::Kaggle => Some(KAGGLE_RERANK),
             Self::Nvidia => Some(NVIDIA_RERANK),

@@ -303,6 +303,7 @@ pub enum AnswerStage {
     CheckingModels,
     /// Auto found no complete responsive embedding index in this scope.
     KeywordFallback,
+    SparseFallback,
     /// Looking for relevant passages in the authorized scope.
     Searching,
     /// Number of passages returned by the initial search.

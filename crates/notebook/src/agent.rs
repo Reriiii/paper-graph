@@ -1,4 +1,5 @@
 //! Opt-in, single-turn evidence search with model review.
+mod binary;
 mod comparison;
 pub(crate) use comparison::maximum_difference;
 mod evidence;
@@ -155,12 +156,14 @@ pub(crate) async fn pdf_comparison(
         return Ok(Some(answer.unwrap_or_else(ValidatedAnswer::not_found)));
     }
     let explicit = comparison::parse(&lower);
+    let cell = table::cell_request(&lower);
     let rank = comparison::rank_request(&lower);
     let caption = evidence::caption_request(question);
     let group = comparison::group(&lower);
     let role = table::request(&lower);
     let gain = table::gain_unit(&lower);
     if role.is_none()
+        && cell.is_none()
         && gain.is_none()
         && column.is_none()
         && rank.is_none()
@@ -172,9 +175,15 @@ pub(crate) async fn pdf_comparison(
         return Ok(None);
     }
     let Some(body) = retriever.ordered_body(topic, scope).await? else {
-        return Ok(None);
+        return Ok(cell.map(|_| ValidatedAnswer::not_found()));
     };
     let mut excerpts = evidence::excerpts(&body);
+    if let Some(query) = cell {
+        evidence::group_rows(&mut excerpts);
+        return Ok(Some(
+            table::cell(&query, &excerpts).unwrap_or_else(ValidatedAnswer::not_found),
+        ));
+    }
     if let Some(unit) = gain {
         evidence::group_rows(&mut excerpts);
         return Ok(Some(
@@ -539,6 +548,7 @@ impl AskService {
         }
         if interactive && !partial && selected.len() == 1 {
             evidence::prefer_equation(question, &all, &mut visible);
+            table::prefer_metric(question, &all, &mut visible);
         }
         evidence::prefer_caption(question, &all, &mut visible);
         let mut seen = HashSet::new();
@@ -846,10 +856,22 @@ impl AskService {
             } else if last_read {
                 audit.push_str("\nNo recovery remains. Publish or abstain.");
             }
-            let independent = interactive && self.settings.models.free_only && review_name != name;
+            let binary = proposal
+                .single_claim()
+                .and_then(binary::direction)
+                .filter(|_| interactive);
+            let independent = binary.is_none()
+                && interactive
+                && self.settings.models.free_only
+                && review_name != name;
             if independent {
                 audit.push_str(experiment::witness::CHECK);
                 audit.push_str(" Reject added qualifiers and check the time and group of each action separately.");
+            }
+            if binary.is_some() {
+                // Strip candidate, tools and search feedback before even checking prompt fit.
+                data = json!({"question":question,"evidence":data["evidence"].take()});
+                audit = format!("{}{CONDITION}", binary::INSTRUCTIONS);
             }
             let mut review = loop {
                 let review = request(topic, review_name, &audit, &data);
@@ -876,6 +898,21 @@ impl AskService {
                     items.retain(|item| item.get("row_id") != Some(group));
                 }
             };
+            if let Some(expected) = binary {
+                let reading = generate_typed::<binary::Reading>(reviewer, review, binary::schema())
+                    .await?
+                    .value;
+                let supported = reading.supports(expected, &step.ids, &proposal, &data["evidence"]);
+                diagnostics::replay(
+                    || json!({"stage":"review","blind_binary":true,"verdict":if supported {"publish"} else {"abstain"},"cited_ids":proposal.proof}),
+                );
+                if !supported {
+                    progress("reviewer abstained");
+                    return Ok(decline("binary_unverified"));
+                }
+                progress("approved");
+                return Ok(proposal.answer);
+            }
             if independent {
                 let reading = Box::pin(experiment::witness::read_evidence(
                     topic,

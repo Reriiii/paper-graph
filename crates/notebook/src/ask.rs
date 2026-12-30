@@ -828,7 +828,9 @@ impl AskService {
         if let Some(choice) = self.settings.retrieval.chat
             && !matches!(
                 choice.embedding,
-                domain::settings::ChatEmbedding::Keyword | domain::settings::ChatEmbedding::Auto
+                domain::settings::ChatEmbedding::Keyword
+                    | domain::settings::ChatEmbedding::Auto
+                    | domain::settings::ChatEmbedding::Sparse
             )
             && Some(choice.embedding.id()) != self.settings.models.local_vector_model()
             && PassageRepo::new(self.db.clone())
@@ -1014,12 +1016,17 @@ impl AskService {
                     .settings
                     .chat_retrieval()
                     .is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Auto)
-                    && resolved
-                        .settings
-                        .chat_retrieval()
-                        .is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Keyword)
+                    && let Some(choice) = resolved.settings.chat_retrieval()
                 {
-                    output.progress(AnswerStage::KeywordFallback);
+                    match choice.embedding {
+                        domain::settings::ChatEmbedding::Keyword => {
+                            output.progress(AnswerStage::KeywordFallback)
+                        }
+                        domain::settings::ChatEmbedding::Sparse => {
+                            output.progress(AnswerStage::SparseFallback)
+                        }
+                        _ => {}
+                    }
                 }
                 output.progress(AnswerStage::Searching);
             }

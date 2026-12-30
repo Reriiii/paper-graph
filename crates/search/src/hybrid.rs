@@ -1,6 +1,7 @@
 //! Topic-scoped keyword and semantic retrieval for grounded answers.
 
 mod adaptive;
+mod local;
 pub use adaptive::{missing_part_question, question_part_count};
 
 use std::{
@@ -13,7 +14,7 @@ use domain::{
     enums::UsageOperation,
     ids::{PaperId, PassageId, TopicId},
     search::{SearchFilter, SearchMode},
-    settings::Settings,
+    settings::{ChatEmbedding, ChatReranker, Settings},
 };
 use llm::traits::{CallContext, Embedder, EmbeddingRequest, check_embeddings};
 use rusqlite::{Connection, Row, params, types::ValueRef};
@@ -45,6 +46,8 @@ pub struct RetrievalConfig {
     pub rerank_model: Option<&'static str>,
     /// Search only the text index when the workspace runs without embeddings.
     pub keyword_only: bool,
+    /// Allow in-memory lexical backup for a failed free NVIDIA service.
+    pub local_backup: bool,
     /// Select the local vector namespace, if configured.
     pub local_vector_model: Option<String>,
 }
@@ -66,6 +69,7 @@ impl From<&Settings> for RetrievalConfig {
             embedding_model: index.unwrap_or(&settings.models.embedding_model).to_owned(),
             keyword_only: (settings.models.is_local() && index.is_none())
                 || chat.is_some_and(|c| c.embedding == domain::settings::ChatEmbedding::Keyword),
+            local_backup: settings.models.free_only && settings.models.is_nvidia(),
             local_vector_model: index.map(str::to_owned),
         }
     }
@@ -517,7 +521,8 @@ impl Retriever {
         use_graph: bool,
     ) -> Result<GraphRetrieval, SearchError> {
         let started = std::time::Instant::now();
-        let vector = if self.config.keyword_only {
+        let sparse = self.config.embedding_model == ChatEmbedding::Sparse.id();
+        let vector = if self.config.keyword_only || sparse {
             None
         } else {
             embed_query(
@@ -529,8 +534,9 @@ impl Retriever {
             .await
         };
         let embedded = std::time::Instant::now();
-        let mut degraded = vector.is_none() && !self.config.keyword_only;
+        let mut degraded = vector.is_none() && !self.config.keyword_only && !sparse;
         let mut config = self.config.clone();
+        let depth = config.top_n;
         // A pinned reranker can also score keyword candidates without a vector index.
         let rerank = config.rerank_model;
         if rerank.is_some() && !use_graph {
@@ -546,7 +552,7 @@ impl Retriever {
                 .iter()
                 .any(|word| COMPARISON_DETAIL.contains(&word.as_str()));
         let scope = scope.to_vec();
-        let (mut ranked, assisted, comparison_papers, blend) = self.db.call(move |conn| {
+        let (mut ranked, assisted, comparison_papers, blend, local_vectors) = self.db.call(move |conn| {
             let tx = conn.transaction()?;
             let vector = vector.as_deref();
             let limit = config.top_n;
@@ -555,8 +561,14 @@ impl Retriever {
                 config.top_n = config.fts_k.saturating_add(config.vector_k);
             }
             let mut ranked = rank_in_snapshot(&tx, &filter, &expression, vector, &config)?;
-            config.top_n = limit;
-            let blend = adaptive && ranked.passages.first().is_some_and(|first|
+            let backup = config.local_backup && config.embedding_model == domain::settings::NVIDIA_EMBED
+                && ranked.best_cosine.is_none();
+            if sparse || backup {
+                config.top_n = depth;
+                ranked = local::rank(&tx, &filter, &query, &config, ranked.passages)?;
+            }
+            config.top_n = if sparse || backup { depth } else { limit };
+            let blend = adaptive && !backup && ranked.passages.first().is_some_and(|first|
                 ranked.passages.iter().any(|p|p.paper_id != first.paper_id));
             if blend && rerank.is_some() {
                 protect_papers(&mut ranked.passages, limit, config.refusal_threshold);
@@ -583,8 +595,13 @@ impl Retriever {
                 }
             }
             tx.commit()?;
-            Ok((ranked, assisted, comparison_papers, blend))
+            Ok((ranked, assisted, comparison_papers, blend, sparse || backup))
         }).await?;
+        if local_vectors {
+            degraded |= !sparse;
+            let _ =
+                OBSERVER.try_with(|sink| sink(original_query, "local_sparse", &ranked.passages));
+        }
         let relevant = assisted || ranked.relevant(self.config.refusal_threshold);
         let _ = OBSERVER.try_with(|sink| sink(original_query, "hybrid", &ranked.passages));
         let fused = std::time::Instant::now();
@@ -592,19 +609,30 @@ impl Retriever {
         if let Some(model) = rerank
             && relevant
         {
-            let ranked_ok = rerank_passages(
-                self.embedder.as_ref(),
-                model,
-                topic,
-                original_query,
-                &mut ranked.passages,
-            )
-            .await;
-            degraded |= !ranked_ok;
+            let use_local = Some(model) == ChatReranker::Local.id()
+                || (local_vectors
+                    && self.config.local_backup
+                    && model == domain::settings::NVIDIA_RERANK);
+            let ranked_ok = !use_local
+                && rerank_passages(
+                    self.embedder.as_ref(),
+                    model,
+                    topic,
+                    original_query,
+                    &mut ranked.passages,
+                )
+                .await;
+            let local_rank = use_local || (!ranked_ok && self.config.local_backup);
+            if local_rank {
+                local::rerank(original_query, &mut ranked.passages);
+            }
+            degraded |= !ranked_ok && Some(model) != ChatReranker::Local.id();
             let _ = OBSERVER.try_with(|sink| {
                 sink(
                     original_query,
-                    if ranked_ok {
+                    if local_rank {
+                        "local_rerank"
+                    } else if ranked_ok {
                         "reranked"
                     } else {
                         "rerank_failed"
@@ -745,6 +773,10 @@ pub(crate) async fn rerank_passages(
     query: &str,
     passages: &mut Vec<RetrievedPassage>,
 ) -> bool {
+    if Some(model) == ChatReranker::Local.id() {
+        local::rerank(query, passages);
+        return true;
+    }
     if passages.len() < 2 {
         return true;
     }
@@ -792,6 +824,9 @@ pub(crate) async fn embed_query(
     model: &str,
     query: &str,
 ) -> Option<Vec<f32>> {
+    if model == ChatEmbedding::Sparse.id() {
+        return None;
+    }
     let request = EmbeddingRequest {
         context: CallContext {
             topic_id: Some(topic),
@@ -1863,6 +1898,52 @@ mod tests {
             Ok(())
         }).await?;
         Ok(Retriever::new(db, Arc::new(HashEmbedder), config))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn grounded_retrieval_local_rank_prefers_coverage_then_adjacency_and_preserves_ties()
+    -> TestResult {
+        let search = fixture().await?;
+        let Retrieval::Hits { mut passages, .. } = search.retrieve(TOPIC, &[], "solar").await?
+        else {
+            return Err("missing fixture".into());
+        };
+        let mut separate = passages[1].clone();
+        separate.text = "solar activity and flare".into();
+        passages.insert(0, separate);
+        local::rerank("solar flares", &mut passages);
+        assert_eq!(passages[0].text, "solar flare");
+        assert_eq!(passages[1].text, "solar activity and flare");
+        let order = passages.clone();
+        local::rerank("unrelated question", &mut passages);
+        assert_eq!(passages, order);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn grounded_retrieval_free_outage_finds_word_forms_without_crossing_scope() -> TestResult
+    {
+        let mut search = fixture().await?;
+        let mut settings = Settings::default();
+        settings.models.provider = domain::settings::ModelProvider::Nvidia;
+        settings.models.free_only = true;
+        search.config = RetrievalConfig::from(&settings);
+        search.embedder = Arc::new(llm::nvidia::Nvidia::new(None)?);
+        let Retrieval::Hits {
+            passages,
+            degraded: true,
+        } = search.retrieve(TOPIC, &[PaperId::new(2)], "flares").await?
+        else {
+            return Err("missing local fallback".into());
+        };
+        assert_eq!(passages.len(), 1);
+        assert_eq!(passages[0].paper_id, PaperId::new(2));
+        assert_eq!(passages[0].text, "solar flare");
+        assert!(matches!(
+            search.retrieve(TOPIC, &[PaperId::new(1)], "flares").await?,
+            Retrieval::NotRelevant { .. }
+        ));
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]

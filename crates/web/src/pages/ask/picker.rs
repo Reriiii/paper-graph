@@ -9,6 +9,7 @@ pub(super) fn embedding_name(model: ChatEmbedding) -> &'static str {
         ChatEmbedding::Large => "Cloudflare · BGE Large EN",
         ChatEmbedding::Kaggle => "Kaggle · Qwen3 Embed 0.6B",
         ChatEmbedding::Keyword => "Keyword search",
+        ChatEmbedding::Sparse => "Local sparse vectors",
     }
 }
 
@@ -20,6 +21,7 @@ pub(super) fn reranker_name(model: ChatReranker) -> &'static str {
         ChatReranker::Cohere => "Cohere · Rerank v5.0 Pro",
         ChatReranker::Kaggle => "Kaggle · BGE Reranker",
         ChatReranker::Off => "Off",
+        ChatReranker::Local => "Local term ranking",
     }
 }
 
@@ -277,6 +279,7 @@ pub(super) fn ModelPicker(
             Embedding => {
                 c.embedding = ChatEmbedding::CHOICES
                     .into_iter()
+                    .chain([ChatEmbedding::Sparse])
                     .find(|v| v.id() == id)
                     .unwrap_or(ChatEmbedding::Auto)
             }
@@ -286,6 +289,7 @@ pub(super) fn ModelPicker(
                 } else {
                     ChatReranker::CHOICES
                         .into_iter()
+                        .chain([ChatReranker::Local])
                         .find(|v| v.id() == Some(id))
                         .unwrap_or(ChatReranker::Auto)
                 }
@@ -314,7 +318,13 @@ pub(super) fn ModelPicker(
                 rows.extend(
                     ChatEmbedding::priority(prefer_bge).map(|v| (v.id(), embedding_name(v))),
                 );
-                if prefer_bge {
+                if free_only {
+                    rows.push((
+                        ChatEmbedding::Sparse.id(),
+                        embedding_name(ChatEmbedding::Sparse),
+                    ));
+                    "Use a ready NVIDIA index, then local sparse vectors"
+                } else if prefer_bge {
                     "Prefer a ready BGE-M3 index, then other indexes or keywords"
                 } else {
                     "Use a ready index, then keyword search"
@@ -327,9 +337,12 @@ pub(super) fn ModelPicker(
                         .iter()
                         .map(|&v| (v.id().unwrap_or("off"), reranker_name(v))),
                 );
+                if free_only {
+                    rows.push(("local-terms", reranker_name(ChatReranker::Local)));
+                }
                 rows.push(("off", "Off"));
                 if free_only {
-                    "NVIDIA or Off"
+                    "NVIDIA, then local term ranking"
                 } else if prefer_cohere {
                     "Cohere first, including for keyword matches. Off skips reranking."
                 } else {
@@ -347,7 +360,7 @@ pub(super) fn ModelPicker(
             }
         };
         view! {
-            {rows.into_iter().filter(move |(id,_)| !free_only || matches!(*id,"auto"|"keyword"|"off") || domain::settings::free_route(id)).map(move |(id,name)|view!{
+            {rows.into_iter().filter(move |(id,_)| !free_only || matches!(*id,"auto"|"keyword"|"off"|"local-sparse"|"local-terms") || domain::settings::free_route(id)).map(move |(id,name)|view!{
                 <button type="button" aria-pressed=move ||(pending.get().unwrap_or_else(selected)==id).to_string()
                     on:click=move |_|pending.set((id!=untrack(selected)).then_some(id))>
                     <span>{name}{(id=="auto").then(||view!{<em>{hint}</em>})}</span>

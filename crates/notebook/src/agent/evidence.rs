@@ -784,6 +784,14 @@ pub(crate) fn negative_evidence(question: &str, quote: &str) -> bool {
 }
 
 impl Proposal {
+    pub(super) fn single_claim(&self) -> Option<&str> {
+        match self.claims.as_slice() {
+            [] => Some(&self.claim),
+            [claim] => Some(&claim.text),
+            _ => None,
+        }
+    }
+
     // A name elsewhere in the paper is a lead for the reader, never an automatic citation.
     pub(super) fn missing_names<'a>(
         &self,

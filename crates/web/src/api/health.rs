@@ -345,10 +345,17 @@ pub(crate) mod probes {
                 return Ok(candidate);
             }
         }
-        Ok(ChatEmbedding::Keyword)
+        Ok(if app.settings.models.free_only {
+            ChatEmbedding::Sparse
+        } else {
+            ChatEmbedding::Keyword
+        })
     }
 
     pub(crate) async fn ranking(app: &AppState, embedding: ChatEmbedding) -> ChatReranker {
+        if embedding == ChatEmbedding::Sparse {
+            return ChatReranker::Local;
+        }
         for &candidate in ChatReranker::priority(app.settings.models.uses_bge(), embedding) {
             if let Some(id) = candidate.id()
                 && check(app, id).await.status == "Active"
@@ -356,7 +363,11 @@ pub(crate) mod probes {
                 return candidate;
             }
         }
-        ChatReranker::Off
+        if app.settings.models.free_only && embedding != ChatEmbedding::Keyword {
+            ChatReranker::Local
+        } else {
+            ChatReranker::Off
+        }
     }
 
     pub(crate) async fn check(app: &AppState, id: &'static str) -> ModelCheck {

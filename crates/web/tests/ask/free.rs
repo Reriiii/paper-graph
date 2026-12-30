@@ -15,6 +15,28 @@ fn request(topic: TopicId, paper: PaperId, reviewer: ChatModel, question: &str) 
 }
 
 #[tokio::test]
+async fn free_auto_keeps_unindexed_retrieval_on_device() -> TestResult {
+    let _router = CHAT_RENDER.read().await;
+    let app = TestApp::builder()
+        .settings(free_settings)
+        .stub_model(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Solar flare","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        )
+        .build()?;
+    let (topic, paper) = seed(&app).await?;
+    let out=events(&app,json!({"topic_id":topic,"question":"What does the solar flare paper discuss?",
+        "scope_paper_ids":[paper],"model":NVIDIA_SUPER,"retrieval":{"embedding":"auto","reranker":"auto","passages":5}})).await?;
+    assert!(out.iter().any(|e|matches!(e,AnswerEvent::Progress{step} if step.stage==domain::dto::AnswerStage::SparseFallback)),"{out:?}");
+    assert!(
+        matches!(out.last(),Some(AnswerEvent::Completed{outcome:Outcome::Answered,citations,..}) if citations.len()==1 && citations[0].paper_id==Some(paper))
+    );
+    assert_eq!(app.stub_model.requests().len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn free_only_blocks_stale_routes_and_keeps_auto_on_nvidia() -> TestResult {
     let _router = CHAT_RENDER.read().await;
     let app = TestApp::builder()
