@@ -1,5 +1,21 @@
 # Paper Graph releases
 
+## v0.6.2 — 2026-12-30
+
+Paper Graph v0.6.2 improves how Chat checks answers to lists and multi-part questions in a single selected paper.
+
+### Fixes
+
+- Chat looks for detailed lists and descriptions of methods beyond the first matching passages. It can ask the reader to revise a list that cites only examples or omits a name from a short, explicitly counted list.
+- When Chat detects two or three separate questions, the reviewer must identify a distinct cited claim for each part. A single passage can support more than one claim. Chat withholds the answer if it cannot verify coverage.
+- Chat checks some parenthetical details against the citations for the specific claim. A detail found elsewhere in the paper can prompt a correction. Chat still allows at most two reads.
+
+### Installation and limits
+
+Stop Paper Graph and back up your data directory. Check the Windows x64 ZIP against `SHA256SUMS.txt`, extract it into a new folder and run `paper-graph.exe`. The unsigned package includes ONNX Runtime. API keys and optional OCR weights are separate.
+
+These checks apply to new answers and can still miss important details. In both live trials of the final build on one multi-part question, the answer omitted a method named in the paper. Verify important claims against the source. See the [list evaluation](specs/057-answer-coverage/results.vi.md) and [multi-part evaluation](specs/058-multipart-review/results.vi.md) in Vietnamese.
+
 ## v0.6.1 — 2026-12-30
 
 Paper Graph v0.6.1 fixes cases where Chat accepted a claim about the wrong experiment or missed evidence later in a passage. Free-only Chat can keep searching when NVIDIA retrieval services are unavailable.
