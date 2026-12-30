@@ -12,6 +12,7 @@
 - FR2 Use bounded local vectors and local ranking when hosted text services are unavailable in free mode. Respect explicit keyword and disabled reranking. Never use another model's vector space, mutate the index or weaken source filters. Expose local mode to users and diagnostics.
 - FR3 Read uniquely labelled numeric cells with signs, units and exact row citations. Offer relevant labelled table evidence in the ordinary reader window. Keep complete rows, original IDs and existing comparison checks.
 - FR4 Preserve private data, deadline, billing and citation checks. Distinguish offline gates, targeted live diagnostics and full evaluation.
+- Release regression RUSTSEC-2026-0733. Streaming OpenAI responses must accept a leading UTF-8 byte order mark across chunk boundaries without dropping the first event or panicking.
 
 ## Success criteria
 Fixtures cover matching and rejected binary readings, independent local retrieval and ranking without provider access, exact row and column lookup and ambiguity refusal. All must pass with existing workspace tests. No new payment or index preparation.

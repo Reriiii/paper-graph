@@ -10,6 +10,7 @@ Paper Graph v0.6.1 fixes cases where Chat accepted a claim about the wrong exper
 - When the first reading finds too little evidence, Chat can revisit parts of the selected paper it missed, including text cut off at the end of an excerpt.
 - In [free-only mode](docs/configuration.md#free-only-mode), Auto can use **Local sparse vectors** and **Local term ranking** when an index or retrieval service is unavailable. These options use the existing text index and require no model download. Hosted readers and reviewers still receive the question and evidence.
 - For a single paper with labelled table rows, Chat can look up a numeric cell by table number, row and column in English or Vietnamese. It declines ambiguous matches. A caption alone cannot supply missing values.
+- OpenAI streaming now handles a leading UTF-8 byte order mark, even when split across network chunks. This addresses [RUSTSEC-2026-0733](https://rustsec.org/advisories/RUSTSEC-2026-0733.html) using the [upstream fix](https://github.com/jpopesculian/eventsource-stream/pull/10).
 
 ### Installation and limits
 

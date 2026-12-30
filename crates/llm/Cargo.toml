@@ -24,4 +24,5 @@ tracing = { workspace = true }
 domain = { path = "../domain" }
 
 [dev-dependencies]
+eventsource-stream = { workspace = true }
 tokio = { workspace = true }

@@ -503,6 +503,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streaming_parser_keeps_first_event_after_utf8_bom() {
+        let response = "\u{feff}data: first\n\ndata: second\n\n".as_bytes();
+        for split in 0..=3 {
+            let chunks = stream::iter([Ok::<_, ()>(&response[..split]), Ok(&response[split..])]);
+            let events = eventsource_stream::EventStream::new(chunks)
+                .map(|event| event.map(|item| item.data))
+                .collect::<Vec<_>>()
+                .await;
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].as_deref().ok(), Some("first"));
+            assert_eq!(events[1].as_deref().ok(), Some("second"));
+        }
+    }
+
+    #[tokio::test]
     async fn stream_stops_at_first_completion() -> serde_json::Result<()> {
         let delta = Event::ResponseOutputTextDelta(ResponseTextDeltaEvent {
             delta: "part".into(),

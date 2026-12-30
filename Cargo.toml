@@ -17,6 +17,7 @@ async-openai = { version = "0.43", default-features = false, features = [
 axum = { version = "0.8", features = ["multipart", "ws"] }
 console_error_panic_hook = "0.1"
 directories = "6"
+eventsource-stream = "0.2.3"
 futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 http-body-util = "0.1"
 leptos = "0.8"
@@ -92,6 +93,10 @@ lib-profile-release = "wasm-release"
 # Keep repeated dependency builds and Windows linker inputs small. Tests inherit this profile.
 debug = 0
 incremental = false
+
+# RUSTSEC-2026-0733. Remove the pin when a fixed registry release is available.
+[patch.crates-io]
+eventsource-stream = { git = "https://github.com/jpopesculian/eventsource-stream", rev = "665393df292ced43b7932b67d54c79a68bebe301" }
 
 [profile.wasm-release]
 inherits = "release"
