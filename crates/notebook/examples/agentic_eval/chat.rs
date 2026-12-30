@@ -895,6 +895,8 @@ mod tests {
         let mut offset = 0;
         let mut labeled = 0;
         let mut counts = [[0usize; 2]; 2];
+        let mut visible = [0usize; 2];
+        let mut paragraphs_seen = [0usize; 2];
         for doc in docs.values() {
             let qas = doc["qas"].as_array().ok_or("missing questions")?;
             let start = offset;
@@ -916,6 +918,28 @@ mod tests {
                 let mut hits = [0; 2];
                 for (j, keyword) in [true, false].into_iter().enumerate() {
                     use_local(&mut svc, keyword);
+                    // Force abstention so the first read can be measured without a provider.
+                    svc.model = Arc::new(
+                        StubLanguageModel::new()
+                            .with_json(json!({"action":"abstain","value":"","ids":[]}))
+                            .with_json(json!({"action":"abstain","value":"","ids":[]})),
+                    );
+                    let (tx, _rx) = mpsc::channel(128);
+                    let (outcome, events) = diagnostics::capture(diagnostics::with_replay(
+                        svc.run(topic, None, query.into(), vec![id], None, &tx),
+                    ))
+                    .await;
+                    outcome?;
+                    let gold = qa["answers"].as_array().ok_or("missing answers")?;
+                    let read = audit::diagnose(&json!({"decisions":events}), gold, &paragraphs)?;
+                    let matched = read["locations"]
+                        .as_array()
+                        .ok_or("missing locations")?
+                        .iter()
+                        .filter(|l| l["windows"][0] == true)
+                        .count();
+                    visible[j] += usize::from(matched > 0);
+                    paragraphs_seen[j] += matched;
                     let retriever = Retriever::new(
                         svc.db.clone(),
                         svc.embedder.clone(),
@@ -930,11 +954,7 @@ mod tests {
                         .map(|p| json!({"start":p.char_start,"end":p.char_end}))
                         .collect::<Vec<_>>();
                     let turn = json!({"decisions":[{"stage":"selected","rows":spans}]});
-                    let audit = audit::diagnose(
-                        &turn,
-                        qa["answers"].as_array().ok_or("missing answers")?,
-                        &paragraphs,
-                    )?;
+                    let audit = audit::diagnose(&turn, gold, &paragraphs)?;
                     let labels = audit["locations"].as_array().ok_or("missing locations")?;
                     if j == 0 && !labels.is_empty() {
                         labeled += 1;
@@ -947,6 +967,10 @@ mod tests {
         assert_eq!(counts.iter().flatten().sum::<usize>(), 200);
         assert_eq!(labeled, 189);
         assert_eq!(counts[1][0], 0, "lost a keyword evidence hit");
+        eprintln!(
+            "first window [keyword, local] questions={visible:?} paragraphs={paragraphs_seen:?}"
+        );
+        assert!(visible.iter().all(|&n| n >= 146), "first read below v0.6.1");
         eprintln!(
             "labeled={labeled} both={} keyword_only={} local_only={} neither={}",
             counts[1][1], counts[1][0], counts[0][1], counts[0][0]

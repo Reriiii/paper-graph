@@ -88,6 +88,189 @@ async fn interactive(
 }
 
 #[tokio::test]
+async fn answer_coverage_prefers_detailed_lists_outside_the_first_window()
+-> Result<(), Box<dyn Error>> {
+    let intro = format!(
+        "The variations of our optical approach are discussed here. {}. ",
+        "background ".repeat(20)
+    );
+    let detail = "We compare four models in our experiments. Each optical variant runs with and without a filter.";
+    let source = format!("{}{detail}", intro.repeat(36));
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"with and without a filter","ids":[37]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let (result, cites) = interactive(
+        model.clone(),
+        &source,
+        "Which variations of the optical approach are examined?",
+    )
+    .await?;
+    let calls = model.requests();
+    let [llm::traits::InputMessage::User(input)] = calls[0].request.input.as_slice() else {
+        return Err("missing reader".into());
+    };
+    let packet: serde_json::Value = serde_json::from_str(input)?;
+    let items = packet["evidence"].as_array().ok_or("missing excerpts")?;
+    assert!(items.len() <= 32 && items.iter().any(|e| e["id"] == 37 && e["quote"] == detail));
+    assert_eq!(result, Outcome::Answered);
+    assert_eq!(cites[0].quote, detail);
+    Ok(())
+}
+
+#[tokio::test]
+async fn answer_coverage_rechecks_examples_and_refuses_repeated_omissions()
+-> Result<(), Box<dyn Error>> {
+    let source = include_str!("../../../../fixtures/grounding/agentic/sources/coverage.md")
+        .replace("\r\n", "\n");
+    for (answer, verdict, approved) in [
+        ("Cedar, Birch and Elm", "publish", true),
+        ("Cedar, Birch", "publish", false),
+        ("Cedar, Birch and Elm", "abstain", false),
+    ] {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Cedar and Birch","ids":[1]}))
+                .with_json(json!({"action":"answer","value":answer,"ids":[2]}))
+                .with_json(json!({"verdict":verdict,"gap":""})),
+        );
+        let (outcome, proof) =
+            interactive(model.clone(), &source, "Which sensors were tested?").await?;
+        assert_eq!(outcome == Outcome::Answered, approved);
+        assert_eq!(proof.len(), usize::from(approved));
+        if approved {
+            assert!(proof[0].quote.contains("Elm"));
+        }
+        let calls = model.requests();
+        assert!(format!("{:?}", calls[1].request.input).contains("Elm"));
+        assert_eq!(calls.len(), if answer.ends_with("Elm") { 3 } else { 2 });
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn answer_coverage_separates_variants_from_totals() -> Result<(), Box<dyn Error>> {
+    let source = "We compare eight models. Four base models run with and without a filter.\n\nThe filter is optical.";
+    let reader = Arc::new(StubLanguageModel::new()
+        .with_json(json!({"action":"answer","value":"With and without a filter (four models in total)","ids":[1]}))
+        .with_json(json!({"action":"answer","value":"Each base model with and without a filter","ids":[1]}))
+        .with_json(json!({"verdict":"publish","gap":""})));
+    let (outcome, _) = interactive(
+        reader.clone(),
+        source,
+        "Which model variations were tested?",
+    )
+    .await?;
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(reader.requests().len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn answer_coverage_recovers_details_from_a_summary() -> Result<(), Box<dyn Error>> {
+    let source = "Our system detects some defects in sampling.\n\nThe sampling defects are due to dropped frames and duplicate timestamps.";
+    let reader = Arc::new(StubLanguageModel::new()
+        .with_json(json!({"action":"answer","value":"defects in sampling","ids":[1]}))
+        .with_json(json!({"action":"answer","value":"dropped frames and duplicate timestamps","ids":[2]}))
+        .with_json(json!({"verdict":"publish","gap":""})));
+    let (outcome, proof) = interactive(
+        reader.clone(),
+        source,
+        "What defects does the system detect?",
+    )
+    .await?;
+    assert_eq!(outcome, Outcome::Answered);
+    assert_eq!(reader.requests().len(), 3);
+    assert_eq!(
+        proof[0].quote,
+        "The sampling defects are due to dropped frames and duplicate timestamps."
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn answer_coverage_repeated_examples_cannot_verify_a_list() -> Result<(), Box<dyn Error>> {
+    let model = Arc::new(
+        StubLanguageModel::new()
+            .with_json(json!({"action":"answer","value":"Cedar, Birch","ids":[1,2]}))
+            .with_json(json!({"verdict":"publish","gap":""})),
+    );
+    let source = format!(
+        "{}Sensors such as Cedar were tested. We tested sensors like Birch.",
+        "background ".repeat(24)
+    );
+    let (outcome, proof) =
+        interactive(model.clone(), &source, "Which sensors were tested?").await?;
+    assert_eq!(outcome, Outcome::NotFound);
+    assert!(proof.is_empty());
+    assert_eq!(model.requests().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn answer_coverage_distinguishes_example_requests_in_both_languages()
+-> Result<(), Box<dyn Error>> {
+    for (question, source, approved) in [
+        (
+            "Which sensors were tested?",
+            "Sensors tested included, for example, Cedar and Birch.",
+            false,
+        ),
+        (
+            "Give examples of sensors tested.",
+            "Sensors tested included, for example, Cedar and Birch.",
+            true,
+        ),
+        (
+            "Các cảm biến nào được kiểm tra?",
+            "Các cảm biến được kiểm tra, ví dụ Cedar và Birch.",
+            false,
+        ),
+        (
+            "Nêu ví dụ về các cảm biến được kiểm tra.",
+            "Các cảm biến được kiểm tra, ví dụ Cedar và Birch.",
+            true,
+        ),
+        (
+            "Which sensors were tested?",
+            "We tested Cedar and Birch. Other experiments used metals such as iron.",
+            true,
+        ),
+        (
+            "Which sensors were tested in winter?",
+            "Only Cedar and Birch ran in winter. Overall we tested three sensors: Cedar, Birch and Elm.",
+            true,
+        ),
+        (
+            "Which sensors were tested?",
+            "We tried metals such as iron. We tested Cedar and Birch.",
+            true,
+        ),
+        (
+            "Which sensors were tested?",
+            "Some sensors were tested. The full set was Cedar and Birch.",
+            true,
+        ),
+        (
+            "Which sensors were tested?",
+            "We tested some sensors including Cedar and Birch.",
+            false,
+        ),
+    ] {
+        let model = Arc::new(
+            StubLanguageModel::new()
+                .with_json(json!({"action":"answer","value":"Cedar, Birch","ids":[1]}))
+                .with_json(json!({"verdict":"publish","gap":""})),
+        );
+        let (outcome, proof) = interactive(model, source, question).await?;
+        assert_eq!(outcome == Outcome::Answered, approved, "{question}");
+        assert_eq!(proof.len(), usize::from(approved));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn evidence_scope_reopens_the_clipped_tail_even_without_shared_terms()
 -> Result<(), Box<dyn Error>> {
     let prefix = format!(

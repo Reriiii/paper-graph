@@ -1,6 +1,7 @@
 //! Opt-in, single-turn evidence search with model review.
 mod binary;
 mod comparison;
+mod coverage;
 pub(crate) use comparison::maximum_difference;
 mod evidence;
 pub(crate) use evidence::negative_evidence;
@@ -559,7 +560,8 @@ impl AskService {
         if baseline {
             evidence::prefer_comparators(&all, &mut visible);
         }
-        let focused = single_paper && direct_fact(question) && !baseline;
+        let list = single_paper && !provenance && coverage::requested(question);
+        let focused = single_paper && direct_fact(question) && !baseline && !list;
         let mut searches = Vec::new();
         let mut stalled = 0;
         let mut reads = 0;
@@ -586,6 +588,10 @@ impl AskService {
             if interactive && reads == 0 && !hits.is_empty() {
                 visible =
                     evidence::first_window(&all, &visible, if direct { 12 } else { 32 }, question);
+                if list {
+                    coverage::prioritize(question, &all, &mut visible);
+                    visible = evidence::window(&all, &visible, 32);
+                }
             } else if interactive {
                 visible = evidence::window(&all, &visible, 32);
             } else {
@@ -604,6 +610,9 @@ impl AskService {
             };
             if interactive {
                 instructions.push_str(CONDITION);
+                if list {
+                    instructions.push_str(coverage::CHECK);
+                }
                 instructions.push_str("\nFor independent claims use separate lines, each ending in its own [S17] style evidence IDs. For the study's own methods or findings cite the authors' work, not background descriptions. For lists check all datasets or baselines used in the requested setting. Cite the link from labels to names. Missing information requires abstention.");
                 if baseline {
                     instructions.push_str("\nDistinguish external comparison systems from internal training controls. Name any explicitly reported comparison system with its citation. If both apply, label each separately.");
@@ -824,6 +833,23 @@ impl AskService {
                 return Ok(decline("unsupported_claim"));
             }
             if single_paper && step.action == "answer" {
+                if list && coverage::incomplete(question, &proposal) {
+                    if last_read {
+                        return Ok(decline("incomplete_list"));
+                    }
+                    if visible.iter().all(|e| proposal.proof.contains(&e.id)) {
+                        let mut leads = evidence::recovery_leads(question, &all, &hits, &seen);
+                        if leads.is_empty() {
+                            return Ok(decline("incomplete_list"));
+                        }
+                        leads.extend(visible);
+                        visible = leads;
+                    }
+                    diagnostics::replay(|| json!({"repair":"incomplete_list"}));
+                    progress("repair");
+                    feedback = json!({"gap":"Give the detailed list instead of examples, broad labels or totals. For variants, separate base systems from settings. Cite the specific items and conditions or abstain."});
+                    continue;
+                }
                 let mut leads = proposal.missing_names(question, &all);
                 if !leads.is_empty() {
                     if last_read {
@@ -844,6 +870,10 @@ impl AskService {
             progress("review");
             let search = interactive && !last_read;
             let mut audit = REVIEW.to_owned();
+            if list {
+                audit.push_str(coverage::CHECK);
+                audit.push_str(" If a requested item or condition is missing, revise with the specific omission and excerpt ID, or abstain on the final read.");
+            }
             if interactive {
                 audit.push_str(CONDITION);
                 audit.push_str("\nCheck each entry in claims only against its own cited_ids. Reject the whole answer if any assertion lacks support. Check who performed each action, and whether a negation refers to the exact property asked about. Require evidence mapping each named entity to its label. Check for omitted datasets and baselines in the requested setting.");
